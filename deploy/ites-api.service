@@ -1,0 +1,23 @@
+[Unit]
+Description=ITES Flask API
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/ites-server
+EnvironmentFile=-/etc/ites-server.env
+Environment="PYTHONPATH=/var/www/ites-server"
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=/var/www/ites-server/.venv/bin/gunicorn --chdir /var/www/ites-server --workers 3 --bind 127.0.0.1:8000 --access-logfile - --error-logfile - wsgi:app
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/ites-server
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

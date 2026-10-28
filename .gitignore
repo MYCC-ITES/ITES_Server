@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+backend/instance/
+instance/
+frontend/node_modules/
+frontend/dist/
+.env
+.env.*
+!.env.example
+.DS_Store
+npm-debug.log*
+
+# 只读参考资料目录，不进入仓库
+docs/实验室资料/

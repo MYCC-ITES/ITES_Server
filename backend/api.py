@@ -1,0 +1,171 @@
+"""JSON API for the ITES site."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict, deque
+from time import monotonic
+
+from flask import Blueprint, jsonify, request
+
+from . import content
+from .db import get_db
+
+api_bp = Blueprint("api", __name__)
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# A small in-process limit is enough for a low-traffic club site. If the API
+# runs behind multiple workers, use a shared store (SQLite/Redis) instead.
+RATE_LIMIT = 5
+RATE_WINDOW_SECONDS = 60
+_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+
+
+def ok(data, status: int = 200):
+    return jsonify(ok=True, data=data), status
+
+
+def fail(code: str, message: str, status: int = 400, fields: dict | None = None):
+    error = {"code": code, "message": message}
+    if fields:
+        error["fields"] = fields
+    return jsonify(ok=False, error=error), status
+
+
+def _rate_limited(key: str) -> bool:
+    now = monotonic()
+    bucket = _rate_buckets[key]
+    while bucket and now - bucket[0] > RATE_WINDOW_SECONDS:
+        bucket.popleft()
+    if len(bucket) >= RATE_LIMIT:
+        return True
+    bucket.append(now)
+    return False
+
+
+@api_bp.get("/health")
+def health():
+    return ok({"status": "ok"})
+
+
+@api_bp.get("/site")
+def site():
+    return ok(content.site_payload())
+
+
+@api_bp.get("/home")
+def home():
+    return ok(content.home_payload())
+
+
+@api_bp.get("/about")
+def about():
+    return ok(content.ABOUT)
+
+
+@api_bp.get("/achievements")
+def achievements():
+    return ok(content.ACHIEVEMENTS)
+
+
+@api_bp.get("/works")
+def works():
+    tag = request.args.get("tag", "").strip() or None
+    return ok(content.works_payload(tag))
+
+
+@api_bp.get("/works/<slug>")
+def work_detail(slug: str):
+    data = content.work_detail(slug)
+    if data is None:
+        return fail("not_found", "作品不存在", 404)
+    return ok(data)
+
+
+@api_bp.get("/news")
+def news():
+    category = request.args.get("category", "").strip() or None
+    return ok(content.news_payload(category))
+
+
+@api_bp.get("/news/<slug>")
+def news_detail(slug: str):
+    data = content.news_detail(slug)
+    if data is None:
+        return fail("not_found", "消息不存在", 404)
+    return ok(data)
+
+
+@api_bp.get("/team")
+def team():
+    return ok(content.team_payload())
+
+
+@api_bp.get("/team/<slug>")
+def team_detail(slug: str):
+    data = content.team_detail(slug)
+    if data is None:
+        return fail("not_found", "成员不存在", 404)
+    return ok(data)
+
+
+@api_bp.post("/contact")
+def contact():
+    if not request.is_json:
+        return fail("invalid_content_type", "请使用 application/json 提交", 415)
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return fail("invalid_json", "请求体必须是 JSON 对象", 400)
+
+    # Hidden field: real users never fill this in.
+    if str(payload.get("website", "")).strip():
+        return ok({"id": None}, 201)
+
+    name = str(payload.get("name", "")).strip()
+    email = str(payload.get("email", "")).strip()
+    subject = str(payload.get("subject", "")).strip()
+    message = str(payload.get("message", "")).strip()
+
+    fields: dict[str, str] = {}
+    if not name:
+        fields["name"] = "请填写姓名"
+    elif len(name) > 50:
+        fields["name"] = "姓名不能超过 50 个字符"
+
+    if not email:
+        fields["email"] = "请填写邮箱"
+    elif len(email) > 254 or not EMAIL_RE.match(email):
+        fields["email"] = "请输入有效的邮箱地址"
+
+    if not subject:
+        fields["subject"] = "请填写主题"
+    elif len(subject) > 100:
+        fields["subject"] = "主题不能超过 100 个字符"
+
+    if not message:
+        fields["message"] = "请填写留言内容"
+    elif len(message) < 10:
+        fields["message"] = "留言至少 10 个字符"
+    elif len(message) > 2000:
+        fields["message"] = "留言不能超过 2000 个字符"
+
+    if fields:
+        return fail("validation_error", "请检查表单内容", 400, fields)
+
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    client_ip = forwarded.split(",")[0].strip() or request.remote_addr or "unknown"
+    if _rate_limited(client_ip):
+        return fail("rate_limited", "提交过于频繁，请稍后再试", 429)
+
+    db = get_db()
+    cursor = db.execute(
+        """
+        INSERT INTO messages (name, email, subject, message)
+        VALUES (?, ?, ?, ?)
+        """,
+        (name, email, subject, message),
+    )
+    db.commit()
+    return ok({"id": cursor.lastrowid}, 201)

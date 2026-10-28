@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <!-- @include head -->
+    <meta
+      name="description"
+      content="查看信息技术探索者社的迎新、年度总结、技能培训、竞赛选题与科博会活动消息。"
+    />
+    <link rel="canonical" href="https://www.mycc-ites.top/news" />
+    <title>最新消息 · 信息技术探索者社</title>
+    <script type="module" src="/src/js/pages/news.js"></script>
+  </head>
+  <body data-page="news">
+    <!-- @include header -->
+
+    <main id="main">
+      <section class="page-hero" aria-labelledby="news-title">
+        <div class="container page-hero-grid">
+          <div>
+            <p class="eyebrow">LATEST NEWS</p>
+            <h1 id="news-title">社团正在发生什么</h1>
+            <p class="page-lead">
+              2026 迎新会、2025 年度总结、技能培训、嵌入式选题评估与科博会参观。所有消息都保留完整正文与相关链接。
+            </p>
+          </div>
+          <div class="page-hero-art">
+            <!-- @include page-art -->
+          </div>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="news-list-title">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">UPDATES</p>
+              <h2 id="news-list-title" class="section-title">全部消息</h2>
+            </div>
+            <p class="section-note">共 <span data-news-count>—</span> 条消息</p>
+          </div>
+          <div class="filter-bar" data-news-filters aria-label="按分类筛选消息"></div>
+          <div class="news-list" data-news-list aria-busy="true">
+            <div class="card skeleton-card skeleton-row" aria-hidden="true"></div>
+            <div class="card skeleton-card skeleton-row" aria-hidden="true"></div>
+            <div class="card skeleton-card skeleton-row" aria-hidden="true"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-band" aria-labelledby="news-cta-title">
+        <div class="container cta-inner">
+          <div>
+            <p class="eyebrow">STAY IN LOOP</p>
+            <h2 id="news-cta-title">想第一时间知道培训与竞赛通知？</h2>
+            <p>加入 QQ 招新群 959471303，或通过联系页留言。</p>
+          </div>
+          <a class="btn btn-primary" href="/contact">保持联系</a>
+        </div>
+      </section>
+    </main>
+
+    <!-- @include footer -->
+  </body>
+</html>

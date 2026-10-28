@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import os
+import sqlite3
+import tempfile
+import unittest
+
+from backend import create_app
+from backend.api import _rate_buckets
+
+
+class ApiTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "test.db")
+        self.app = create_app({"TESTING": True, "DATABASE": self.db_path})
+        self.client = self.app.test_client()
+        _rate_buckets.clear()
+
+    def tearDown(self) -> None:
+        _rate_buckets.clear()
+        self.tmp.cleanup()
+
+    def test_health(self) -> None:
+        response = self.client.get("/api/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["data"]["status"], "ok")
+
+    def test_site_metadata(self) -> None:
+        data = self.client.get("/api/site").get_json()["data"]
+        self.assertEqual(data["name"], "信息技术探索者社")
+        self.assertFalse(data["mock"])
+        self.assertEqual(data["founded"], "2023-09")
+        self.assertEqual(data["qq_group"], "959471303")
+        self.assertEqual(data["domain"], "www.mycc-ites.top")
+
+    def test_works_list_and_detail(self) -> None:
+        payload = self.client.get("/api/works").get_json()["data"]
+        self.assertGreaterEqual(len(payload["items"]), 5)
+        self.assertIn("边缘AI", payload["tags"])
+
+        response = self.client.get("/api/works/ai-laser-engraver")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()["data"]
+        self.assertEqual(data["slug"], "ai-laser-engraver")
+        self.assertIn("body", data)
+        self.assertIn("related", data)
+
+    def test_work_detail_404(self) -> None:
+        response = self.client.get("/api/works/does-not-exist")
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(response.get_json()["ok"])
+
+    def test_news_and_team(self) -> None:
+        news = self.client.get("/api/news").get_json()["data"]
+        self.assertGreaterEqual(len(news["items"]), 5)
+        self.assertIn("招新", news["categories"])
+
+        news_detail = self.client.get("/api/news/2026-welcome")
+        self.assertEqual(news_detail.status_code, 200)
+        self.assertIn("body", news_detail.get_json()["data"])
+
+        team = self.client.get("/api/team").get_json()["data"]
+        self.assertGreaterEqual(len(team), 6)
+
+        team_detail = self.client.get("/api/team/yu-yiru")
+        self.assertEqual(team_detail.status_code, 200)
+        self.assertIn("projects", team_detail.get_json()["data"])
+
+    def test_all_list_items_have_detail_pages(self) -> None:
+        works = self.client.get("/api/works").get_json()["data"]["items"]
+        for item in works:
+            response = self.client.get(f"/api/works/{item['slug']}")
+            self.assertEqual(response.status_code, 200, item["slug"])
+
+        news = self.client.get("/api/news").get_json()["data"]["items"]
+        for item in news:
+            response = self.client.get(f"/api/news/{item['slug']}")
+            self.assertEqual(response.status_code, 200, item["slug"])
+
+        team = self.client.get("/api/team").get_json()["data"]
+        for member in team:
+            response = self.client.get(f"/api/team/{member['slug']}")
+            self.assertEqual(response.status_code, 200, member["slug"])
+
+    def test_api_404(self) -> None:
+        response = self.client.get("/api/not-a-route")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.get_json()["error"]["code"], "not_found")
+
+    def test_contact_validation(self) -> None:
+        response = self.client.post(
+            "/api/contact",
+            json={"name": "", "email": "bad", "subject": "", "message": "短"},
+        )
+        self.assertEqual(response.status_code, 400)
+        fields = response.get_json()["error"]["fields"]
+        self.assertIn("name", fields)
+        self.assertIn("email", fields)
+        self.assertIn("subject", fields)
+        self.assertIn("message", fields)
+
+    def test_contact_requires_json(self) -> None:
+        response = self.client.post(
+            "/api/contact",
+            data="name=test",
+            content_type="application/x-www-form-urlencoded",
+        )
+        self.assertEqual(response.status_code, 415)
+
+    def test_contact_success_persists(self) -> None:
+        payload = {
+            "name": "测试同学",
+            "email": "test@example.com",
+            "subject": "想加入社团",
+            "message": "你好，我是一名大一学生，想了解训练营的安排。",
+        }
+        response = self.client.post("/api/contact", json=payload)
+        self.assertEqual(response.status_code, 201)
+        message_id = response.get_json()["data"]["id"]
+        self.assertIsInstance(message_id, int)
+
+        with sqlite3.connect(self.db_path) as connection:
+            row = connection.execute(
+                "SELECT name, email, subject, message FROM messages WHERE id = ?",
+                (message_id,),
+            ).fetchone()
+        self.assertEqual(row[0], "测试同学")
+        self.assertEqual(row[1], "test@example.com")
+
+    def test_contact_honeypot_does_not_persist(self) -> None:
+        response = self.client.post(
+            "/api/contact",
+            json={
+                "website": "spam",
+                "name": "bot",
+                "email": "bot@example.com",
+                "subject": "spam",
+                "message": "this is a spam message",
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+        with sqlite3.connect(self.db_path) as connection:
+            count = connection.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_contact_rate_limit(self) -> None:
+        payload = {
+            "name": "测试同学",
+            "email": "test@example.com",
+            "subject": "测试限流",
+            "message": "这是一条用于测试限流的合法留言内容。",
+        }
+        for _ in range(5):
+            response = self.client.post("/api/contact", json=payload)
+            self.assertEqual(response.status_code, 201)
+        response = self.client.post("/api/contact", json=payload)
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["error"]["code"], "rate_limited")
+
+
+if __name__ == "__main__":
+    unittest.main()

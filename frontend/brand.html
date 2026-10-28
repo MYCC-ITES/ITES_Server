@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <!-- @include head -->
+    <meta name="description" content="信息技术探索者社的孟菲斯设计规范：色彩、字体、按钮、控件与阴影。" />
+    <link rel="canonical" href="https://www.mycc-ites.top/brand" />
+    <title>品牌规范 · 信息技术探索者社</title>
+    <script type="module" src="/src/js/pages/brand.js"></script>
+  </head>
+  <body data-page="brand">
+    <!-- @include header -->
+
+    <main id="main">
+      <section class="page-hero" aria-labelledby="brand-title">
+        <div class="container page-hero-grid">
+          <div>
+            <p class="eyebrow">DESIGN SYSTEM</p>
+            <h1 id="brand-title">孟菲斯设计规范</h1>
+            <p class="page-lead">
+              粗黑边框、硬偏移阴影、8px 圆角、高饱和色块与超粗标题。这一页把站内使用的视觉语言集中展示，便于后续扩展时保持一致。
+            </p>
+          </div>
+          <div class="page-hero-art">
+            <!-- @include page-art -->
+          </div>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="brand-color-title">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">COLOR</p>
+              <h2 id="brand-color-title" class="section-title">色彩</h2>
+            </div>
+            <p class="section-note">主色 #111111 · 背景 #FFF9EE</p>
+          </div>
+          <div class="swatch-grid">
+            <div class="swatch">
+              <div class="swatch-color" style="background: #ff71ce"></div>
+              <div class="swatch-info"><span>Memphis Pink</span><code>#FF71CE</code></div>
+            </div>
+            <div class="swatch">
+              <div class="swatch-color" style="background: #ffce5c"></div>
+              <div class="swatch-info"><span>Memphis Yellow</span><code>#FFCE5C</code></div>
+            </div>
+            <div class="swatch">
+              <div class="swatch-color" style="background: #86ccca"></div>
+              <div class="swatch-info"><span>Memphis Teal</span><code>#86CCCA</code></div>
+            </div>
+            <div class="swatch">
+              <div class="swatch-color" style="background: #6a7bb4"></div>
+              <div class="swatch-info"><span>Memphis Purple</span><code>#6A7BB4</code></div>
+            </div>
+            <div class="swatch">
+              <div class="swatch-color" style="background: #111111"></div>
+              <div class="swatch-info"><span>Ink</span><code>#111111</code></div>
+            </div>
+            <div class="swatch">
+              <div class="swatch-color" style="background: #fff9ee"></div>
+              <div class="swatch-info"><span>Paper</span><code>#FFF9EE</code></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="brand-type-title">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">TYPE</p>
+              <h2 id="brand-type-title" class="section-title">字体层级</h2>
+            </div>
+            <p class="section-note">Archivo Black + Archivo</p>
+          </div>
+          <div class="type-scale">
+            <div class="type-row">
+              <code>Hero / clamp(2rem, 5vw, 4rem)</code>
+              <span style="font-family: var(--font-display); font-size: clamp(2rem, 5vw, 4rem); font-weight: 900; line-height: 1.05">育才报国</span>
+            </div>
+            <div class="type-row">
+              <code>Section / 1.5–2rem</code>
+              <span style="font-family: var(--font-display); font-size: clamp(1.5rem, 3vw, 2rem); font-weight: 900">章节标题</span>
+            </div>
+            <div class="type-row">
+              <code>Card / 18px / 700</code>
+              <span style="font-size: 18px; font-weight: 700">卡片标题</span>
+            </div>
+            <div class="type-row">
+              <code>Body / 16px / 400</code>
+              <span>正文使用 Archivo 400，段落最大宽度约 34em。</span>
+            </div>
+            <div class="type-row">
+              <code>Label / 13px / 500</code>
+              <span style="font-size: 13px; font-weight: 500; letter-spacing: 0.08em">标签与小字</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="brand-button-title">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">BUTTONS</p>
+              <h2 id="brand-button-title" class="section-title">按钮状态</h2>
+            </div>
+            <p class="section-note">hover 位移 + 阴影塌陷 · active 按压</p>
+          </div>
+          <div class="component-row">
+            <button class="btn btn-primary" type="button">主按钮</button>
+            <button class="btn btn-secondary" type="button">次按钮</button>
+            <button class="btn btn-ghost" type="button">幽灵按钮</button>
+            <button class="btn btn-primary" type="button" disabled>禁用状态</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="brand-control-title">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">CONTROLS</p>
+              <h2 id="brand-control-title" class="section-title">开关、徽标与标签</h2>
+            </div>
+          </div>
+          <div class="component-row">
+            <button
+              class="toggle"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              data-demo-toggle
+            >
+              <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+              <span class="toggle-label">接收活动通知</span>
+            </button>
+            <span class="badge badge-pink">NEW</span>
+            <span class="badge badge-yellow">2026</span>
+            <span class="badge badge-teal">OPEN SOURCE</span>
+            <span class="badge badge-purple">WEB</span>
+          </div>
+          <div class="component-row" style="margin-top: 16px">
+            <span class="chip"><span class="chip-key">类别</span> 校园技术社团</span>
+            <span class="chip"><span class="chip-key">方向</span> Web · 数据 · AI</span>
+            <span class="chip"><span class="chip-key">适合</span> 所有愿意动手的人</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="brand-form-title">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">FORM</p>
+              <h2 id="brand-form-title" class="section-title">表单控件</h2>
+            </div>
+            <p class="section-note">可见 label · focus-visible 焦点环</p>
+          </div>
+          <form class="contact-form" style="max-width: 640px" data-brand-form>
+            <div class="form-field">
+              <label for="brand-input">示例输入框</label>
+              <input id="brand-input" type="text" placeholder="输入一些内容" />
+              <p class="field-hint">输入框在移动端高度不低于 48px。</p>
+            </div>
+            <div class="form-field">
+              <label for="brand-textarea">示例文本域</label>
+              <textarea id="brand-textarea" rows="4" placeholder="多行内容"></textarea>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="brand-shape-title">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">SHAPE</p>
+              <h2 id="brand-shape-title" class="section-title">圆角、边框与阴影</h2>
+            </div>
+          </div>
+          <div class="token-grid">
+            <div class="token-card">
+              <p class="eyebrow">RADIUS</p>
+              <p style="font-family: var(--font-display); font-size: 32px; font-weight: 900">8px</p>
+              <p>全站统一圆角，不随组件随意更改。</p>
+            </div>
+            <div class="token-card">
+              <p class="eyebrow">BORDER</p>
+              <p style="font-family: var(--font-display); font-size: 24px; font-weight: 900">3px solid</p>
+              <p>粗黑边框是孟菲斯风格的核心指纹。</p>
+            </div>
+            <div class="token-card" style="box-shadow: 8px 8px 0 var(--memphis-pink)">
+              <p class="eyebrow">SHADOW</p>
+              <p style="font-family: var(--font-display); font-size: 24px; font-weight: 900">8px 8px 0</p>
+              <p>硬偏移阴影，不使用模糊阴影。</p>
+            </div>
+            <div class="token-card">
+              <p class="eyebrow">SPACING</p>
+              <p style="font-family: var(--font-display); font-size: 32px; font-weight: 900">8px</p>
+              <p>间距遵循 8px 模数，形成稳定节奏。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- @include footer -->
+  </body>
+</html>
