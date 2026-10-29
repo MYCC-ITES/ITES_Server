@@ -1,6 +1,6 @@
 # 信息技术探索者社官网（ITES）
 
-> 域名：`www.mycc-ites.top` · 类型：校园专业社团 · 设计：孟菲斯（Memphis Design）
+> 域名：`www.mycc-ites.top` · 类型：校园专业社团 · 设计：孟菲斯（Memphis Design）（docs/设计资料）
 
 ## 技术栈
 

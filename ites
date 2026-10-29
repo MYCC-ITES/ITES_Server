@@ -15,7 +15,7 @@
 #   sudo ites logs -f
 
 # 脚本版本号（手动维护，每次修改后更新）
-ITES_VERSION="V0.1.0"
+ITES_VERSION="V0.1.2"
 
 set -euo pipefail
 
@@ -29,6 +29,8 @@ if [[ "$SCRIPT_PATH" != /* ]]; then
     [ -n "$_resolved" ] && SCRIPT_PATH="$(readlink -f "$_resolved" 2>/dev/null || printf '%s' "$_resolved")"
 fi
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" 2>/dev/null && pwd || printf '%s' "$(dirname "$SCRIPT_PATH")")"
+# 调用命令时的当前目录（sudo 下 PWD 环境变量可能被重置，这里取真实工作目录）
+CALL_PWD="$(pwd -P 2>/dev/null || true)"
 
 show_help() {
     cat <<'EOF'
@@ -208,6 +210,8 @@ resolve_root() {
     fi
 
     local candidates=()
+    # 优先使用调用命令时所在的目录（在项目根里执行 sudo ites 即可直接识别）
+    candidates+=("$CALL_PWD")
     candidates+=("$SCRIPT_DIR")
     candidates+=("$(dirname "$SCRIPT_DIR")")
     if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
@@ -217,6 +221,13 @@ resolve_root() {
     local d
     for d in /home/*/ites-server /www/wwwroot/*; do
         if [ -d "$d" ]; then
+            candidates+=("$d")
+        fi
+    done
+    # 仓库目录不一定叫 ites-server（例如 ITES_Server），再扫一层用户主目录
+    for d in /home/*/*; do
+        [ -d "$d" ] || continue
+        if is_project_root "$d"; then
             candidates+=("$d")
         fi
     done
@@ -451,6 +462,10 @@ resolve_site_and_web_root() {
     fi
     if [ -z "$WEB_ROOT" ] && [ -n "$SITE" ] && [ -z "${ITES_SITE:-}" ]; then
         WEB_ROOT="/www/wwwroot/$SITE"
+    fi
+    # 站点根必须是绝对路径，否则 rsync 会相对当前目录创建目录
+    if [ -n "$WEB_ROOT" ] && [ "${WEB_ROOT#/}" = "$WEB_ROOT" ]; then
+        die "ITES_WEB_ROOT 必须是绝对路径（当前: $WEB_ROOT）；若这是站点域名，请改用 ITES_SITE=$WEB_ROOT"
     fi
     DEPLOY_MODE="$(resolve_deploy_mode "$ROOT" "$WEB_ROOT")" || exit 1
 }
@@ -784,7 +799,18 @@ deploy_frontend() {
     assert_web_root_ownership
 
     if [ -z "$WEB_ROOT" ] || [ "$WEB_ROOT" = "/" ]; then
-        die "copy 模式需要 ITES_WEB_ROOT（当前为空）"
+        echo "[ites] 错误：copy 模式需要站点根，但自动探测失败（宝塔里不止一个 html 站点，脚本不替你做选择）。" >&2
+        local sites
+        sites="$(list_bt_html_sites || true)"
+        if [ -n "$sites" ]; then
+            echo "[ites] 可选站点（站点名<TAB>站点根）：" >&2
+            printf '%s\n' "$sites" | sed 's/^/       /' >&2
+        fi
+        echo "[ites] 处理方式（任选一种）：" >&2
+        echo "       1) echo 'ITES_SITE=<站点名>' | sudo tee -a $ITES_CONFIG  （或 ITES_WEB_ROOT=/www/wwwroot/<站点名>）" >&2
+        echo "       2) sudo ITES_SITE=<站点名> ites $CMD" >&2
+        echo "       注意：sudo 默认不继承 shell 环境变量，需要保留时用 sudo -E。" >&2
+        return 1
     fi
     case "$WEB_ROOT" in
         "$ROOT"|"$ROOT"/*)
