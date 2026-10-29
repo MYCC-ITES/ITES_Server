@@ -15,6 +15,16 @@
   min-height: var(--header-height);
 }
 
+.admin-hotspot {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: default;
+  appearance: none;
+}
+
 .brand {
   display: inline-flex;
   align-items: center;
@@ -25,14 +35,26 @@
 }
 
 .brand-mark {
+  display: block;
   width: 44px;
   height: 44px;
   flex: none;
+  object-fit: contain;
+}
+
+[data-theme='dark'] .brand-mark {
+  padding: 3px;
+  background: #fff9ee;
+  border-radius: 10px;
 }
 
 .brand-text {
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
+  align-self: stretch;
+  padding-top: 8px;
+  padding-bottom: 2px;
   line-height: 1.05;
 }
 

@@ -46,6 +46,33 @@ document.querySelectorAll('[data-year]').forEach((node) => {
   node.textContent = String(new Date().getFullYear());
 });
 
+const adminEntry = document.querySelector('[data-admin-entry]');
+
+if (adminEntry) {
+  const requiredClicks = 5;
+  const resetDelay = 900;
+  const adminHref = adminEntry.dataset.adminHref;
+  let clickCount = 0;
+  let resetTimer = 0;
+
+  adminEntry.addEventListener('click', () => {
+    clickCount += 1;
+    window.clearTimeout(resetTimer);
+
+    if (clickCount >= requiredClicks) {
+      clickCount = 0;
+      if (adminHref) {
+        window.location.assign(adminHref);
+      }
+      return;
+    }
+
+    resetTimer = window.setTimeout(() => {
+      clickCount = 0;
+    }, resetDelay);
+  });
+}
+
 const path =
   window.location.pathname === '/' ? '/' : window.location.pathname.replace(/\/+$/, '');
 

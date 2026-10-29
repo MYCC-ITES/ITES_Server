@@ -94,10 +94,6 @@ def create_app(test_config: dict | None = None) -> Flask:
     def assets(filename: str):
         return send_from_directory(str(DIST_DIR / "assets"), filename)
 
-    @app.get("/favicon.svg")
-    def favicon():
-        return send_from_directory(str(DIST_DIR), "favicon.svg")
-
     @app.get("/robots.txt")
     def robots():
         return send_from_directory(str(DIST_DIR), "robots.txt")
