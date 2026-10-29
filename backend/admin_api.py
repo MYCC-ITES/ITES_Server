@@ -1,0 +1,1163 @@
+"""Admin API: WebAuthn registration/login, sessions, invites and audit."""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from urllib.parse import quote
+
+from flask import Blueprint, current_app, g, jsonify, request
+from psycopg.errors import UniqueViolation
+from webauthn import (
+    base64url_to_bytes,
+    generate_authentication_options,
+    generate_registration_options,
+    options_to_json,
+    verify_authentication_response,
+    verify_registration_response,
+)
+from webauthn.helpers.structs import (
+    AttestationConveyancePreference,
+    AuthenticatorSelectionCriteria,
+    AuthenticatorTransport,
+    CredentialDeviceType,
+    PublicKeyCredentialDescriptor,
+    ResidentKeyRequirement,
+    UserVerificationRequirement,
+)
+
+from . import auth, db
+from . import content_repo as repo
+from .api import fail, ok
+from .richtext import clean_body
+
+admin_bp = Blueprint("admin_api", __name__, url_prefix="/api/admin")
+
+
+# ---------- helpers ----------
+
+
+def _body() -> dict:
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        raise auth.AuthError("invalid_json", "请求体必须是 JSON 对象", 400)
+    return payload
+
+
+def _ceremony_id(value) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError) as exc:
+        raise auth.AuthError("invalid_ceremony", "校验会话无效", 400) from exc
+
+
+def _origin_guard() -> None:
+    auth.require_origin()
+
+
+def _rate(key: str, limit: int = 20, window: int = 60) -> None:
+    if auth.rate_limited(f"{key}:{auth.client_ip()}", limit, window):
+        raise auth.AuthError("rate_limited", "操作过于频繁，请稍后再试", 429)
+
+
+def _create_ceremony(
+    conn,
+    kind: str,
+    challenge: bytes,
+    *,
+    admin_id: uuid.UUID | None = None,
+    invite_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    ceremony_id = uuid.uuid4()
+    conn.execute(
+        """
+        INSERT INTO webauthn_ceremonies
+            (id, kind, challenge, admin_id, invite_id, ip, user_agent, expires_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            ceremony_id,
+            kind,
+            challenge,
+            admin_id,
+            invite_id,
+            auth.client_ip() or None,
+            auth.user_agent() or None,
+            datetime.now(timezone.utc) + timedelta(seconds=auth.CEREMONY_TTL_SECONDS),
+        ),
+    )
+    return ceremony_id
+
+
+def _consume_ceremony(conn, ceremony_id: uuid.UUID, kind: str) -> dict:
+    row = conn.execute(
+        """
+        UPDATE webauthn_ceremonies
+           SET used_at = now()
+         WHERE id = %s AND kind = %s AND used_at IS NULL AND expires_at > now()
+        RETURNING id, challenge, admin_id, invite_id
+        """,
+        (ceremony_id, kind),
+    ).fetchone()
+    if row is None:
+        raise auth.AuthError("invalid_ceremony", "校验会话已失效，请重试", 400)
+    return row
+
+
+def _credential_descriptors(rows) -> list[PublicKeyCredentialDescriptor]:
+    descriptors = []
+    allowed = {item.value for item in AuthenticatorTransport}
+    for row in rows:
+        transports = []
+        for transport in row.get("transports") or []:
+            if transport in allowed:
+                transports.append(AuthenticatorTransport(transport))
+        descriptors.append(
+            PublicKeyCredentialDescriptor(
+                id=bytes(row["credential_id"]),
+                transports=transports or None,
+            )
+        )
+    return descriptors
+
+
+def _aaguid(value) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _transports(credential: dict) -> list[str]:
+    response = credential.get("response") if isinstance(credential, dict) else None
+    values = response.get("transports") if isinstance(response, dict) else None
+    if not isinstance(values, list):
+        return []
+    return [str(item) for item in values if isinstance(item, str)][:8]
+
+
+def _credential_public_key(value) -> bytes:
+    if isinstance(value, memoryview):
+        return value.tobytes()
+    if isinstance(value, bytearray):
+        return bytes(value)
+    return value
+
+
+def _audit_failure(action: str, detail: dict) -> None:
+    # 失败审计必须独立提交，否则会被登录事务回滚掉。
+    with db._connect(db._dsn(), autocommit=True) as audit_conn:
+        auth.audit(
+            audit_conn,
+            action,
+            detail=detail,
+            ip=auth.client_ip() or None,
+            ua=auth.user_agent() or None,
+        )
+
+
+def _fail_from(exc: auth.AuthError):
+    return fail(exc.code, exc.message, exc.status)
+
+
+# ---------- WebAuthn registration ----------
+
+
+@admin_bp.post("/webauthn/register/options")
+def register_options():
+    try:
+        _origin_guard()
+        _rate("admin-register-options", 20, 60)
+        payload = _body()
+        token = str(payload.get("token", "")).strip()
+        if not token:
+            raise auth.AuthError("invalid_invite", "绑定链接无效或已过期", 400)
+        if not auth.rp_id():
+            raise auth.AuthError("server_config", "管理台未配置 RP ID", 500)
+
+        conn = db.get_db()
+        invite = conn.execute(
+            """
+            SELECT i.id AS invite_id, i.admin_id, a.handle, a.display_name, a.role
+            FROM admin_invites i
+            JOIN admins a ON a.id = i.admin_id
+            WHERE i.token_hash = %s
+              AND i.used_at IS NULL
+              AND i.revoked_at IS NULL
+              AND i.expires_at > now()
+              AND a.status = 'active'
+            """,
+            (auth.hash_token(token),),
+        ).fetchone()
+        if invite is None:
+            raise auth.AuthError("invalid_invite", "绑定链接无效或已过期", 400)
+
+        existing = conn.execute(
+            "SELECT credential_id, transports FROM admin_credentials WHERE admin_id = %s",
+            (invite["admin_id"],),
+        ).fetchall()
+        options = generate_registration_options(
+            rp_id=auth.rp_id(),
+            rp_name=auth.rp_name(),
+            user_id=invite["admin_id"].bytes,
+            user_name=invite["handle"],
+            user_display_name=invite["display_name"],
+            exclude_credentials=_credential_descriptors(existing),
+            authenticator_selection=AuthenticatorSelectionCriteria(
+                resident_key=ResidentKeyRequirement.REQUIRED,
+                require_resident_key=True,
+                user_verification=UserVerificationRequirement.REQUIRED,
+            ),
+            attestation=AttestationConveyancePreference.NONE,
+        )
+        ceremony_id = _create_ceremony(
+            conn,
+            "register",
+            options.challenge,
+            admin_id=invite["admin_id"],
+            invite_id=invite["invite_id"],
+        )
+        conn.commit()
+        return ok(
+            {
+                "ceremony_id": str(ceremony_id),
+                "publicKey": json.loads(options_to_json(options)),
+            }
+        )
+    except auth.AuthError as exc:
+        return _fail_from(exc)
+
+
+@admin_bp.post("/webauthn/register/verify")
+def register_verify():
+    try:
+        _origin_guard()
+        _rate("admin-register-verify", 30, 60)
+        payload = _body()
+        ceremony_id = _ceremony_id(payload.get("ceremony_id"))
+        credential = payload.get("credential")
+        if not isinstance(credential, dict):
+            raise auth.AuthError("invalid_credential", "注册凭据格式错误", 400)
+        label = str(payload.get("label", "")).strip()[:64] or "通行密钥"
+
+        conn = db.get_db()
+        try:
+            with conn.transaction():
+                ceremony = _consume_ceremony(conn, ceremony_id, "register")
+                if ceremony["invite_id"] is None or ceremony["admin_id"] is None:
+                    raise auth.AuthError("invalid_ceremony", "校验会话无效", 400)
+                invite = conn.execute(
+                    """
+                    SELECT i.id, i.admin_id, a.handle, a.display_name, a.role
+                    FROM admin_invites i
+                    JOIN admins a ON a.id = i.admin_id
+                    WHERE i.id = %s
+                      AND i.used_at IS NULL
+                      AND i.revoked_at IS NULL
+                      AND i.expires_at > now()
+                      AND a.status = 'active'
+                    FOR UPDATE OF i
+                    """,
+                    (ceremony["invite_id"],),
+                ).fetchone()
+                if invite is None:
+                    raise auth.AuthError("invalid_invite", "绑定链接已失效", 409)
+
+                verified = verify_registration_response(
+                    credential=credential,
+                    expected_challenge=bytes(ceremony["challenge"]),
+                    expected_rp_id=auth.rp_id(),
+                    expected_origin=auth.origins(),
+                    require_user_verification=True,
+                )
+
+                inserted = conn.execute(
+                    """
+                    INSERT INTO admin_credentials
+                        (admin_id, credential_id, public_key, sign_count, transports,
+                         aaguid, backup_eligible, backup_state, label)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (credential_id) DO NOTHING
+                    RETURNING id
+                    """,
+                    (
+                        invite["admin_id"],
+                        verified.credential_id,
+                        verified.credential_public_key,
+                        verified.sign_count,
+                        _transports(credential),
+                        _aaguid(verified.aaguid),
+                        verified.credential_device_type == CredentialDeviceType.MULTI_DEVICE,
+                        bool(verified.credential_backed_up),
+                        label,
+                    ),
+                ).fetchone()
+                if inserted is None:
+                    raise auth.AuthError("credential_exists", "这把密钥已经绑定过", 409)
+
+                used = conn.execute(
+                    """
+                    UPDATE admin_invites
+                       SET used_at = now()
+                     WHERE id = %s AND used_at IS NULL
+                    RETURNING id
+                    """,
+                    (invite["id"],),
+                ).fetchone()
+                if used is None:
+                    raise auth.AuthError("invite_used", "绑定链接已被使用", 409)
+
+                conn.execute(
+                    "UPDATE admins SET last_login_at = now() WHERE id = %s",
+                    (invite["admin_id"],),
+                )
+                token, csrf, _session_id = auth.create_session(conn, invite["admin_id"])
+                auth.audit(
+                    conn,
+                    "admin.bind_passkey",
+                    actor_admin_id=invite["admin_id"],
+                    entity="admin_credential",
+                    entity_id=str(inserted["id"]),
+                    detail={"label": label},
+                    ip=auth.client_ip() or None,
+                    ua=auth.user_agent() or None,
+                )
+                response = jsonify(
+                    ok=True,
+                    data={
+                        "csrf_token": csrf,
+                        "admin": {
+                            "id": str(invite["admin_id"]),
+                            "handle": invite["handle"],
+                            "display_name": invite["display_name"],
+                            "role": invite["role"],
+                        },
+                    },
+                )
+                auth.set_session_cookie(response, token)
+                return response, 200
+        except auth.AuthError:
+            raise
+    except auth.AuthError as exc:
+        return _fail_from(exc)
+    except Exception as exc:  # pragma: no cover - invalid WebAuthn payloads
+        current_app.logger.warning("registration failed: %s", exc)
+        return fail("webauthn_failed", "密钥注册验证失败", 400)
+
+
+# ---------- WebAuthn login ----------
+
+
+@admin_bp.post("/webauthn/login/options")
+def login_options():
+    try:
+        _origin_guard()
+        _rate("admin-login-options", 30, 60)
+        if not auth.rp_id():
+            raise auth.AuthError("server_config", "管理台未配置 RP ID", 500)
+        payload = request.get_json(silent=True) or {}
+        handle = str(payload.get("handle", "")).strip().lower() if isinstance(payload, dict) else ""
+        allow_credentials = None
+        if handle:
+            conn = db.get_db()
+            rows = conn.execute(
+                """
+                SELECT c.credential_id, c.transports
+                FROM admin_credentials c
+                JOIN admins a ON a.id = c.admin_id
+                WHERE a.handle = %s AND a.status = 'active'
+                """,
+                (handle,),
+            ).fetchall()
+            if not rows:
+                # 不区分“账号不存在”和“账号无可用密钥”，避免 handle 枚举。
+                allow_credentials = []
+            else:
+                allow_credentials = _credential_descriptors(rows)
+        options = generate_authentication_options(
+            rp_id=auth.rp_id(),
+            user_verification=UserVerificationRequirement.REQUIRED,
+            allow_credentials=allow_credentials,
+        )
+        conn = db.get_db()
+        ceremony_id = _create_ceremony(conn, "login", options.challenge)
+        conn.commit()
+        public_key = json.loads(options_to_json(options))
+        if not public_key.get("allowCredentials"):
+            public_key.pop("allowCredentials", None)
+        return ok(
+            {
+                "ceremony_id": str(ceremony_id),
+                "publicKey": public_key,
+            }
+        )
+    except auth.AuthError as exc:
+        return _fail_from(exc)
+
+
+@admin_bp.post("/webauthn/login/verify")
+def login_verify():
+    try:
+        _origin_guard()
+        _rate("admin-login-verify", 30, 60)
+        payload = _body()
+        ceremony_id = _ceremony_id(payload.get("ceremony_id"))
+        credential = payload.get("credential")
+        if not isinstance(credential, dict):
+            raise auth.AuthError("invalid_credential", "登录凭据格式错误", 400)
+        try:
+            raw_id = base64url_to_bytes(str(credential.get("rawId", "")))
+        except Exception as exc:
+            raise auth.AuthError("invalid_credential", "登录凭据格式错误", 400) from exc
+
+        conn = db.get_db()
+        try:
+            with conn.transaction():
+                ceremony = _consume_ceremony(conn, ceremony_id, "login")
+                row = conn.execute(
+                    """
+                    SELECT c.id, c.admin_id, c.public_key, c.sign_count,
+                           a.handle, a.display_name, a.role, a.status
+                    FROM admin_credentials c
+                    JOIN admins a ON a.id = c.admin_id
+                    WHERE c.credential_id = %s
+                    """,
+                    (raw_id,),
+                ).fetchone()
+                if row is None or row["status"] != "active":
+                    _audit_failure("admin.login_failed", {"reason": "unknown_credential"})
+                    raise auth.AuthError("login_failed", "密钥验证失败", 401)
+
+                try:
+                    verified = verify_authentication_response(
+                        credential=credential,
+                        expected_challenge=bytes(ceremony["challenge"]),
+                        expected_rp_id=auth.rp_id(),
+                        expected_origin=auth.origins(),
+                        credential_public_key=_credential_public_key(row["public_key"]),
+                        credential_current_sign_count=int(row["sign_count"] or 0),
+                        require_user_verification=True,
+                    )
+                except Exception as exc:
+                    _audit_failure("admin.login_failed", {"reason": "verify_error"})
+                    current_app.logger.warning("authentication failed: %s", exc)
+                    raise auth.AuthError("login_failed", "密钥验证失败", 401) from exc
+
+                stored = int(row["sign_count"] or 0)
+                new_count = int(verified.new_sign_count or 0)
+                if stored > 0 and new_count > 0 and new_count <= stored:
+                    _audit_failure("admin.login_failed", {"reason": "sign_count"})
+                    raise auth.AuthError("login_failed", "密钥验证失败", 401)
+
+                conn.execute(
+                    """
+                    UPDATE admin_credentials
+                       SET sign_count = GREATEST(sign_count, %s),
+                           last_used_at = now(),
+                           backup_state = %s
+                     WHERE id = %s
+                    """,
+                    (new_count, bool(verified.credential_backed_up), row["id"]),
+                )
+                conn.execute(
+                    "UPDATE admins SET last_login_at = now() WHERE id = %s",
+                    (row["admin_id"],),
+                )
+                token, csrf, _session_id = auth.create_session(conn, row["admin_id"])
+                auth.audit(
+                    conn,
+                    "admin.login",
+                    actor_admin_id=row["admin_id"],
+                    detail={"credential_id": str(row["id"])},
+                    ip=auth.client_ip() or None,
+                    ua=auth.user_agent() or None,
+                )
+        except auth.AuthError:
+            raise
+        response = jsonify(
+            ok=True,
+            data={
+                "csrf_token": csrf,
+                "admin": {
+                    "id": str(row["admin_id"]),
+                    "handle": row["handle"],
+                    "display_name": row["display_name"],
+                    "role": row["role"],
+                },
+            },
+        )
+        auth.set_session_cookie(response, token)
+        return response, 200
+    except auth.AuthError as exc:
+        return _fail_from(exc)
+    except Exception as exc:  # pragma: no cover - invalid WebAuthn payloads
+        current_app.logger.warning("login failed: %s", exc)
+        return fail("webauthn_failed", "密钥登录验证失败", 400)
+
+
+# ---------- session ----------
+
+
+@admin_bp.get("/session")
+@auth.session_required
+def session_info():
+    session = g.admin_session
+    return ok(
+        {
+            "admin": g.admin,
+            "csrf_token": session["csrf_token"],
+            "public_base_url": current_app.config.get("PUBLIC_BASE_URL", ""),
+            "session": {
+                "id": session["id"],
+                "created_at": session["created_at"].isoformat(),
+                "last_seen_at": session["last_seen_at"].isoformat(),
+                "idle_expires_at": session["idle_expires_at"].isoformat(),
+                "absolute_expires_at": session["absolute_expires_at"].isoformat(),
+            },
+        }
+    )
+
+
+@admin_bp.post("/logout")
+@auth.session_required
+def logout():
+    conn = db.get_db()
+    conn.execute(
+        "UPDATE admin_sessions SET revoked_at = now() WHERE id = %s",
+        (uuid.UUID(g.admin_session["id"]),),
+    )
+    auth.audit(
+        conn,
+        "admin.logout",
+        actor_admin_id=uuid.UUID(g.admin["id"]),
+        ip=auth.client_ip() or None,
+        ua=auth.user_agent() or None,
+    )
+    conn.commit()
+    response = jsonify(ok=True, data={"logged_out": True})
+    auth.clear_session_cookie(response)
+    return response
+
+
+@admin_bp.get("/sessions")
+@auth.session_required
+def sessions_list():
+    conn = db.get_db()
+    rows = conn.execute(
+        """
+        SELECT id, ip, user_agent, created_at, last_seen_at, revoked_at
+        FROM admin_sessions
+        WHERE admin_id = %s
+        ORDER BY created_at DESC
+        LIMIT 50
+        """,
+        (uuid.UUID(g.admin["id"]),),
+    ).fetchall()
+    items = []
+    for row in rows:
+        items.append(
+            {
+                "id": str(row["id"]),
+                "ip": str(row["ip"]) if row["ip"] else None,
+                "user_agent": row["user_agent"],
+                "created_at": row["created_at"].isoformat(),
+                "last_seen_at": row["last_seen_at"].isoformat(),
+                "revoked": row["revoked_at"] is not None,
+                "current": str(row["id"]) == g.admin_session["id"],
+            }
+        )
+    return ok(items)
+
+
+@admin_bp.delete("/sessions/<session_id>")
+@auth.session_required
+def session_revoke(session_id: str):
+    try:
+        target_id = uuid.UUID(session_id)
+    except ValueError:
+        return fail("invalid_session", "会话不存在", 404)
+    conn = db.get_db()
+    row = conn.execute(
+        "SELECT id, admin_id FROM admin_sessions WHERE id = %s",
+        (target_id,),
+    ).fetchone()
+    if row is None:
+        return fail("not_found", "会话不存在", 404)
+    if str(row["admin_id"]) != g.admin["id"] and g.admin["role"] != "owner":
+        return fail("forbidden", "权限不足", 403)
+    conn.execute("UPDATE admin_sessions SET revoked_at = now() WHERE id = %s", (target_id,))
+    auth.audit(
+        conn,
+        "admin.revoke_session",
+        actor_admin_id=uuid.UUID(g.admin["id"]),
+        entity="admin_session",
+        entity_id=str(target_id),
+        ip=auth.client_ip() or None,
+        ua=auth.user_agent() or None,
+    )
+    conn.commit()
+    response = jsonify(ok=True, data={"revoked": str(target_id)})
+    if str(target_id) == g.admin_session["id"]:
+        auth.clear_session_cookie(response)
+    return response
+
+
+# ---------- administrators (owner) ----------
+
+
+@admin_bp.get("/admins")
+@auth.session_required
+@auth.role_required("owner")
+def admins_list():
+    conn = db.get_db()
+    rows = conn.execute(
+        """
+        SELECT a.id, a.handle, a.display_name, a.role, a.status, a.created_at,
+               a.last_login_at,
+               (SELECT count(*) FROM admin_credentials c WHERE c.admin_id = a.id) AS keys,
+               (SELECT count(*) FROM admin_sessions s
+                 WHERE s.admin_id = a.id AND s.revoked_at IS NULL
+                   AND s.idle_expires_at > now()) AS active_sessions
+        FROM admins a
+        ORDER BY a.created_at
+        """
+    ).fetchall()
+    return ok(
+        [
+            {
+                "id": str(row["id"]),
+                "handle": row["handle"],
+                "display_name": row["display_name"],
+                "role": row["role"],
+                "status": row["status"],
+                "created_at": row["created_at"].isoformat(),
+                "last_login_at": row["last_login_at"].isoformat()
+                if row["last_login_at"]
+                else None,
+                "keys": row["keys"],
+                "active_sessions": row["active_sessions"],
+            }
+            for row in rows
+        ]
+    )
+
+
+@admin_bp.post("/invites")
+@auth.session_required
+@auth.role_required("owner")
+def invite_create():
+    try:
+        payload = _body()
+        try:
+            admin_id = uuid.UUID(str(payload.get("admin_id", "")))
+        except ValueError as exc:
+            raise auth.AuthError("invalid_admin", "管理员不存在", 404) from exc
+        conn = db.get_db()
+        row = conn.execute(
+            "SELECT id, status FROM admins WHERE id = %s",
+            (admin_id,),
+        ).fetchone()
+        if row is None or row["status"] != "active":
+            raise auth.AuthError("invalid_admin", "管理员不存在或已禁用", 404)
+        token = auth.create_invite(
+            conn,
+            admin_id,
+            purpose="rebind",
+            created_by=uuid.UUID(g.admin["id"]),
+            ttl_minutes=10,
+        )
+        auth.audit(
+            conn,
+            "admin.create_invite",
+            actor_admin_id=uuid.UUID(g.admin["id"]),
+            entity="admin",
+            entity_id=str(admin_id),
+            ip=auth.client_ip() or None,
+            ua=auth.user_agent() or None,
+        )
+        conn.commit()
+        return ok(
+            {
+                "url": auth.invite_url(token),
+                "expires_in": 600,
+            },
+            201,
+        )
+    except auth.AuthError as exc:
+        return _fail_from(exc)
+
+
+@admin_bp.get("/audit")
+@auth.session_required
+@auth.role_required("owner")
+def audit_list():
+    conn = db.get_db()
+    rows = conn.execute(
+        """
+        SELECT a.id, a.action, a.entity, a.entity_id, a.detail, a.ip,
+               a.created_at, u.handle AS actor
+        FROM admin_audit a
+        LEFT JOIN admins u ON u.id = a.actor_admin_id
+        ORDER BY a.id DESC
+        LIMIT 100
+        """
+    ).fetchall()
+    return ok(
+        [
+            {
+                "id": row["id"],
+                "actor": row["actor"],
+                "action": row["action"],
+                "entity": row["entity"],
+                "entity_id": row["entity_id"],
+                "detail": row["detail"],
+                "ip": str(row["ip"]) if row["ip"] else None,
+                "created_at": row["created_at"].isoformat(),
+            }
+            for row in rows
+        ]
+    )
+
+
+@admin_bp.post("/preview-token")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def create_preview_token():
+    payload = _body()
+    kind = str(payload.get("kind", "")).strip()
+    if kind == "pages":
+        key = str(payload.get("key", "")).strip()
+        if key not in PAGE_KEYS:
+            return fail("not_found", "页面不存在", 404)
+        item = repo.admin_page(key)
+        if item is None:
+            return fail("not_found", "页面不存在", 404)
+        path = {"site": "/", "home": "/", "about": "/about", "achievements": "/achievements"}[key]
+        base = str(current_app.config.get("PUBLIC_BASE_URL", "")).strip().rstrip("/")
+        if not base:
+            return fail("preview_unavailable", "主站地址未配置，暂时无法生成预览链接", 503)
+        token = auth.make_page_preview_token(key)
+        _content_audit("content.preview", "page", key)
+        return ok(
+            {
+                "url": f"{base}{path}?preview={quote(token)}",
+                "expires_in": auth.PREVIEW_TOKEN_TTL_SECONDS,
+            }
+        )
+
+    try:
+        content_id = int(payload.get("id"))
+    except (TypeError, ValueError) as exc:
+        raise auth.AuthError("invalid_preview", "预览内容无效", 400) from exc
+    if kind == "works":
+        item = repo.admin_work(content_id)
+        path = f"/works/{item['slug']}" if item else ""
+    elif kind == "news":
+        item = repo.admin_news_item(content_id)
+        path = f"/news/{item['slug']}" if item else ""
+    elif kind == "team":
+        item = repo.admin_team_member(content_id)
+        path = f"/team/{item['slug']}" if item else ""
+    else:
+        return fail("preview_unsupported", "该内容暂不支持网页预览", 400)
+    if item is None or item.get("deleted_at"):
+        return fail("not_found", "内容不存在", 404)
+    base = str(current_app.config.get("PUBLIC_BASE_URL", "")).strip().rstrip("/")
+    if not base:
+        return fail("preview_unavailable", "主站地址未配置，暂时无法生成预览链接", 503)
+    token = auth.make_preview_token(kind, content_id)
+    _content_audit(
+        "content.preview",
+        {"works": "work", "news": "news", "team": "team"}[kind],
+        str(content_id),
+    )
+    return ok(
+        {
+            "url": f"{base}{path}?preview={quote(token)}",
+            "expires_in": auth.PREVIEW_TOKEN_TTL_SECONDS,
+        }
+    )
+
+
+# ---------- content CRUD ----------
+
+PAGE_KEYS = {"site", "home", "about", "achievements"}
+CONTENT_STATUSES = {"draft", "published", "archived"}
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+def _text(payload: dict, key: str, *, required: bool = True, max_len: int = 5000) -> str:
+    value = str(payload.get(key, "")).strip()
+    if required and not value:
+        raise auth.AuthError("validation_error", f"缺少字段：{key}", 400)
+    if len(value) > max_len:
+        raise auth.AuthError("validation_error", f"字段过长：{key}", 400)
+    return value
+
+
+def _slug(payload: dict) -> str:
+    value = _text(payload, "slug", max_len=80).lower()
+    if not SLUG_RE.match(value):
+        raise auth.AuthError("validation_error", "slug 只能包含小写字母、数字和连字符", 400)
+    return value
+
+
+def _status(payload: dict) -> str:
+    value = str(payload.get("status", "draft")).strip()
+    if value not in CONTENT_STATUSES:
+        raise auth.AuthError("validation_error", "status 只能是 draft/published/archived", 400)
+    return value
+
+
+def _list(payload: dict, key: str) -> list:
+    value = payload.get(key, [])
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise auth.AuthError("validation_error", f"{key} 必须是数组", 400)
+    return value
+
+
+def _version(payload: dict, fallback=None) -> int:
+    value = payload.get("version", fallback)
+    try:
+        version = int(value)
+    except (TypeError, ValueError) as exc:
+        raise auth.AuthError("invalid_version", "缺少 version，或版本号无效", 400) from exc
+    if version < 1:
+        raise auth.AuthError("invalid_version", "版本号无效", 400)
+    return version
+
+
+def _work_payload(payload: dict) -> dict:
+    data = {
+        "slug": _slug(payload),
+        "title": _text(payload, "title", max_len=200),
+        "summary": _text(payload, "summary", max_len=1000),
+        "year": _text(payload, "year", max_len=20),
+        "featured": bool(payload.get("featured", False)),
+        "cover": _text(payload, "cover", required=False, max_len=40) or "grid",
+        "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
+        "body": clean_body(payload.get("body", [])),
+        "meta": _list(payload, "meta"),
+        "results": _list(payload, "results"),
+        "tags": [str(item).strip()[:40] for item in _list(payload, "tags") if str(item).strip()],
+        "status": _status(payload),
+        "sort_order": int(payload.get("sort_order", 0) or 0),
+    }
+    return data
+
+
+def _news_payload(payload: dict) -> dict:
+    raw_date = _text(payload, "date", max_len=20)
+    try:
+        date.fromisoformat(raw_date)
+    except ValueError as exc:
+        raise auth.AuthError("validation_error", "date 必须是 YYYY-MM-DD", 400) from exc
+    return {
+        "slug": _slug(payload),
+        "title": _text(payload, "title", max_len=200),
+        "date": raw_date,
+        "category": _text(payload, "category", max_len=40),
+        "summary": _text(payload, "summary", max_len=1000),
+        "featured": bool(payload.get("featured", False)),
+        "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
+        "image": _text(payload, "image", required=False, max_len=500),
+        "image_alt": _text(payload, "image_alt", required=False, max_len=300),
+        "image_caption": _text(payload, "image_caption", required=False, max_len=300),
+        "body": clean_body(payload.get("body", [])),
+        "status": _status(payload),
+        "sort_order": int(payload.get("sort_order", 0) or 0),
+    }
+
+
+def _team_payload(payload: dict) -> dict:
+    return {
+        "slug": _slug(payload),
+        "name": _text(payload, "name", max_len=80),
+        "role": _text(payload, "role", max_len=120),
+        "grade": _text(payload, "grade", max_len=120),
+        "initials": _text(payload, "initials", max_len=8),
+        "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
+        "bio": _text(payload, "bio", required=False, max_len=3000),
+        "skills": [str(item).strip()[:40] for item in _list(payload, "skills") if str(item).strip()],
+        "project_slugs": [
+            str(item).strip()[:80] for item in _list(payload, "project_slugs") if str(item).strip()
+        ],
+        "status": _status(payload),
+        "sort_order": int(payload.get("sort_order", 0) or 0),
+    }
+
+
+def _content_audit(action: str, entity: str, entity_id: str) -> None:
+    conn = db.get_db()
+    auth.audit(
+        conn,
+        action,
+        actor_admin_id=uuid.UUID(g.admin["id"]),
+        entity=entity,
+        entity_id=entity_id,
+        ip=auth.client_ip() or None,
+        ua=auth.user_agent() or None,
+    )
+    conn.commit()
+
+
+def _content_error(exc: Exception):
+    if isinstance(exc, UniqueViolation):
+        return fail("slug_exists", "slug 已存在", 409)
+    if isinstance(exc, auth.AuthError):
+        return _fail_from(exc)
+    current_app.logger.exception("content operation failed")
+    return fail("content_failed", "内容操作失败", 400)
+
+
+# --- works ---
+
+
+@admin_bp.get("/works")
+@auth.session_required
+def admin_works():
+    return ok(repo.admin_works())
+
+
+@admin_bp.get("/works/<int:work_id>")
+@auth.session_required
+def admin_work(work_id: int):
+    item = repo.admin_work(work_id)
+    if item is None:
+        return fail("not_found", "作品不存在", 404)
+    return ok(item)
+
+
+@admin_bp.post("/works")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_work_create():
+    try:
+        data = _work_payload(_body())
+        item = repo.create_work(data, uuid.UUID(g.admin["id"]))
+        _content_audit("content.create.work", "work", str(item["id"]))
+        return ok(item, 201)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.put("/works/<int:work_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_work_update(work_id: int):
+    try:
+        payload = _body()
+        data = _work_payload(payload)
+        item = repo.update_work(work_id, data, _version(payload), uuid.UUID(g.admin["id"]))
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.update.work", "work", str(work_id))
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/works/<int:work_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_work_delete(work_id: int):
+    try:
+        payload = _body()
+        if not repo.delete_work(work_id, _version(payload), uuid.UUID(g.admin["id"])):
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.delete.work", "work", str(work_id))
+        return ok({"deleted": work_id})
+    except Exception as exc:
+        return _content_error(exc)
+
+
+# --- news ---
+
+
+@admin_bp.get("/news")
+@auth.session_required
+def admin_news():
+    return ok(repo.admin_news())
+
+
+@admin_bp.get("/news/<int:news_id>")
+@auth.session_required
+def admin_news_item(news_id: int):
+    item = repo.admin_news_item(news_id)
+    if item is None:
+        return fail("not_found", "消息不存在", 404)
+    return ok(item)
+
+
+@admin_bp.post("/news")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_news_create():
+    try:
+        item = repo.create_news(_news_payload(_body()), uuid.UUID(g.admin["id"]))
+        _content_audit("content.create.news", "news", str(item["id"]))
+        return ok(item, 201)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.put("/news/<int:news_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_news_update(news_id: int):
+    try:
+        payload = _body()
+        item = repo.update_news(
+            news_id, _news_payload(payload), _version(payload), uuid.UUID(g.admin["id"])
+        )
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.update.news", "news", str(news_id))
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/news/<int:news_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_news_delete(news_id: int):
+    try:
+        payload = _body()
+        if not repo.delete_news(news_id, _version(payload), uuid.UUID(g.admin["id"])):
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.delete.news", "news", str(news_id))
+        return ok({"deleted": news_id})
+    except Exception as exc:
+        return _content_error(exc)
+
+
+# --- team ---
+
+
+@admin_bp.get("/team")
+@auth.session_required
+def admin_team():
+    return ok(repo.admin_team())
+
+
+@admin_bp.get("/team/<int:member_id>")
+@auth.session_required
+def admin_team_member(member_id: int):
+    item = repo.admin_team_member(member_id)
+    if item is None:
+        return fail("not_found", "成员不存在", 404)
+    return ok(item)
+
+
+@admin_bp.post("/team")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_team_create():
+    try:
+        item = repo.create_team(_team_payload(_body()), uuid.UUID(g.admin["id"]))
+        _content_audit("content.create.team", "team_member", str(item["id"]))
+        return ok(item, 201)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.put("/team/<int:member_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_team_update(member_id: int):
+    try:
+        payload = _body()
+        item = repo.update_team(
+            member_id, _team_payload(payload), _version(payload), uuid.UUID(g.admin["id"])
+        )
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.update.team", "team_member", str(member_id))
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/team/<int:member_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_team_delete(member_id: int):
+    try:
+        payload = _body()
+        if not repo.delete_team(member_id, _version(payload), uuid.UUID(g.admin["id"])):
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.delete.team", "team_member", str(member_id))
+        return ok({"deleted": member_id})
+    except Exception as exc:
+        return _content_error(exc)
+
+
+# --- pages ---
+
+
+@admin_bp.get("/pages")
+@auth.session_required
+def admin_pages():
+    return ok(repo.admin_pages())
+
+
+@admin_bp.get("/pages/<key>")
+@auth.session_required
+def admin_page(key: str):
+    if key not in PAGE_KEYS:
+        return fail("not_found", "页面不存在", 404)
+    item = repo.admin_page(key)
+    if item is None:
+        return fail("not_found", "页面不存在", 404)
+    return ok(item)
+
+
+@admin_bp.put("/pages/<key>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_page_update(key: str):
+    if key not in PAGE_KEYS:
+        return fail("not_found", "页面不存在", 404)
+    try:
+        payload = _body()
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise auth.AuthError("validation_error", "data 必须是 JSON 对象", 400)
+        action = str(payload.get("action", "draft")).strip()
+        actor = uuid.UUID(g.admin["id"])
+        if action == "publish":
+            item = repo.publish_page(key, data, _version(payload), actor)
+            audit_action = "content.publish.page"
+        elif action == "draft":
+            item = repo.save_page_draft(key, data, _version(payload), actor)
+            audit_action = "content.save_page_draft"
+        else:
+            return fail("validation_error", "action 只能是 draft 或 publish", 400)
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit(audit_action, "page", key)
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/pages/<key>/draft")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_page_discard_draft(key: str):
+    if key not in PAGE_KEYS:
+        return fail("not_found", "页面不存在", 404)
+    try:
+        payload = _body()
+        item = repo.discard_page_draft(key, _version(payload), uuid.UUID(g.admin["id"]))
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.discard_page_draft", "page", key)
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)

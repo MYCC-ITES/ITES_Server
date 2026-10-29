@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import {
   escapeHtml,
+  getQuery,
   renderDetailError,
   renderSections,
   setPageMeta,
@@ -10,6 +11,7 @@ import {
 
 const contentEl = document.querySelector('[data-work-content]');
 const slug = slugFromPath('works');
+const previewToken = getQuery('preview');
 
 function render(work) {
   setPageMeta({
@@ -83,7 +85,7 @@ function render(work) {
 }
 
 async function load() {
-  if (!slug) {
+  if (!slug && !previewToken) {
     renderDetailError(contentEl, {
       message: '没有找到对应的作品地址。',
       backHref: '/works',
@@ -93,7 +95,7 @@ async function load() {
   }
 
   try {
-    const work = await api.work(slug);
+    const work = previewToken ? await api.preview(previewToken) : await api.work(slug);
     render(work);
   } catch (error) {
     renderDetailError(contentEl, {

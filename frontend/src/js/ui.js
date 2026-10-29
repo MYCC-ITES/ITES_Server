@@ -159,15 +159,21 @@ export function statCard(stat) {
 
 export function renderSections(sections = []) {
   return sections
-    .map(
-      (section) => `
+    .map((section) => {
+      const bodyHtml =
+        section.html ||
+        `${(section.paragraphs || []).map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('')}${
+          section.bullets
+            ? `<ul>${section.bullets.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
+            : ''
+        }`;
+      return `
         <section class="prose-section">
           <h2>${escapeHtml(section.heading)}</h2>
-          ${(section.paragraphs || []).map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('')}
-          ${section.bullets ? `<ul>${section.bullets.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : ''}
+          ${bodyHtml}
         </section>
-      `,
-    )
+      `;
+    })
     .join('');
 }
 
@@ -213,6 +219,17 @@ export function slugFromPath(section) {
 
 export function getQuery(name) {
   return new URLSearchParams(window.location.search).get(name) || '';
+}
+
+export function safeHref(value, fallback = '#') {
+  const href = String(value || '').trim();
+  if (!href) {
+    return fallback;
+  }
+  if (/^(https?:|mailto:|\/|#|\?)/i.test(href)) {
+    return href;
+  }
+  return fallback;
 }
 
 export function setQuery(name, value) {

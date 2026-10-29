@@ -1,0 +1,439 @@
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import json
+import os
+import unittest
+import uuid
+
+import cbor2
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from backend import auth, create_app, db
+
+RP_ID = "localhost"
+ORIGIN = "http://localhost"
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+class SoftwareAuthenticator:
+    """Minimal CTAP2-like authenticator used to exercise the WebAuthn flow."""
+
+    def __init__(self) -> None:
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        numbers = self.key.public_key().public_numbers()
+        self.credential_id = os.urandom(16)
+        self.cose_key = cbor2.dumps(
+            {
+                1: 2,  # kty: EC2
+                3: -7,  # alg: ES256
+                -1: 1,  # crv: P-256
+                -2: numbers.x.to_bytes(32, "big"),
+                -3: numbers.y.to_bytes(32, "big"),
+            }
+        )
+        self.sign_count = 0
+
+    def registration(self, challenge: str) -> dict:
+        auth_data = (
+            hashlib.sha256(RP_ID.encode()).digest()
+            + bytes([0x45])  # UP + UV + AT
+            + (0).to_bytes(4, "big")
+            + b"\0" * 16
+            + len(self.credential_id).to_bytes(2, "big")
+            + self.credential_id
+            + self.cose_key
+        )
+        attestation = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth_data})
+        client_data = json.dumps(
+            {
+                "type": "webauthn.create",
+                "challenge": challenge,
+                "origin": ORIGIN,
+                "crossOrigin": False,
+            }
+        ).encode("utf-8")
+        return {
+            "id": b64url(self.credential_id),
+            "rawId": b64url(self.credential_id),
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": b64url(client_data),
+                "attestationObject": b64url(attestation),
+                "transports": ["usb"],
+            },
+            "clientExtensionResults": {},
+        }
+
+    def assertion(self, challenge: str, user_id: uuid.UUID) -> dict:
+        self.sign_count += 1
+        auth_data = (
+            hashlib.sha256(RP_ID.encode()).digest()
+            + bytes([0x05])  # UP + UV
+            + self.sign_count.to_bytes(4, "big")
+        )
+        client_data = json.dumps(
+            {
+                "type": "webauthn.get",
+                "challenge": challenge,
+                "origin": ORIGIN,
+                "crossOrigin": False,
+            }
+        ).encode("utf-8")
+        signature = self.key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
+        return {
+            "id": b64url(self.credential_id),
+            "rawId": b64url(self.credential_id),
+            "type": "public-key",
+            "response": {
+                "authenticatorData": b64url(auth_data),
+                "clientDataJSON": b64url(client_data),
+                "signature": b64url(signature),
+                "userHandle": b64url(user_id.bytes),
+            },
+            "clientExtensionResults": {},
+        }
+
+
+class AdminAuthTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dsn = os.environ.get("TEST_DATABASE_URL", "")
+        if not self.dsn:
+            self.skipTest("TEST_DATABASE_URL 未设置")
+        self.app = create_app(
+            {
+                "TESTING": True,
+                "DATABASE_URL": self.dsn,
+                "AUTO_MIGRATE": True,
+                "WEBAUTHN_RP_ID": RP_ID,
+                "WEBAUTHN_RP_NAME": "ITES Test",
+                "WEBAUTHN_ORIGINS": [ORIGIN],
+                "ADMIN_BASE_URL": ORIGIN,
+                "PUBLIC_BASE_URL": "https://preview.test",
+                "SESSION_COOKIE_SECURE": False,
+                "ADMIN_COOKIE_NAME": "admin_session",
+            }
+        )
+        self.client = self.app.test_client()
+        self.pool = self.app.extensions["ites_db_pool"]
+        auth.reset_rate_limits()
+        with self.pool.connection() as conn:
+            conn.execute("TRUNCATE admins CASCADE")
+
+        self.admin_id = uuid.uuid4()
+        self.token = "test-invite-token"
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO admins (id, handle, display_name, role)
+                VALUES (%s, 'tester', 'Tester', 'owner')
+                """,
+                (self.admin_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO admin_invites (admin_id, token_hash, expires_at)
+                VALUES (%s, %s, now() + interval '10 minutes')
+                """,
+                (self.admin_id, auth.hash_token(self.token)),
+            )
+
+    def tearDown(self) -> None:
+        auth.reset_rate_limits()
+        pool = getattr(self, "pool", None)
+        if pool is not None:
+            pool.close()
+
+    def _headers(self, csrf: str | None = None) -> dict:
+        headers = {"Origin": ORIGIN}
+        if csrf:
+            headers["X-CSRF-Token"] = csrf
+        return headers
+
+    def _register(self) -> tuple[SoftwareAuthenticator, str]:
+        authenticator = SoftwareAuthenticator()
+        options = self.client.post(
+            "/api/admin/webauthn/register/options",
+            json={"token": self.token, "label": "test key"},
+            headers=self._headers(),
+        )
+        self.assertEqual(options.status_code, 200, options.get_json())
+        data = options.get_json()["data"]
+        verified = self.client.post(
+            "/api/admin/webauthn/register/verify",
+            json={
+                "ceremony_id": data["ceremony_id"],
+                "credential": authenticator.registration(data["publicKey"]["challenge"]),
+                "label": "test key",
+            },
+            headers=self._headers(),
+        )
+        self.assertEqual(verified.status_code, 200, verified.get_json())
+        return authenticator, verified.get_json()["data"]["csrf_token"]
+
+    def test_register_login_logout_and_csrf(self) -> None:
+        authenticator, csrf = self._register()
+        self.assertIsNotNone(self.client.get_cookie("admin_session"))
+
+        session = self.client.get("/api/admin/session")
+        self.assertEqual(session.status_code, 200)
+        self.assertEqual(session.get_json()["data"]["admin"]["handle"], "tester")
+
+        no_csrf = self.client.post("/api/admin/logout", json={}, headers=self._headers())
+        self.assertEqual(no_csrf.status_code, 403)
+
+        logout = self.client.post(
+            "/api/admin/logout", json={}, headers=self._headers(csrf)
+        )
+        self.assertEqual(logout.status_code, 200)
+
+        options = self.client.post(
+            "/api/admin/webauthn/login/options",
+            json={"handle": "tester"},
+            headers=self._headers(),
+        )
+        self.assertEqual(options.status_code, 200, options.get_json())
+        data = options.get_json()["data"]
+        self.assertIn("allowCredentials", data["publicKey"])
+
+        login = self.client.post(
+            "/api/admin/webauthn/login/verify",
+            json={
+                "ceremony_id": data["ceremony_id"],
+                "credential": authenticator.assertion(data["publicKey"]["challenge"], self.admin_id),
+            },
+            headers=self._headers(),
+        )
+        self.assertEqual(login.status_code, 200, login.get_json())
+        self.assertIsNotNone(self.client.get_cookie("admin_session"))
+
+    def test_usernameless_options_omit_allow_credentials(self) -> None:
+        self._register()
+        response = self.client.post(
+            "/api/admin/webauthn/login/options",
+            json={},
+            headers=self._headers(),
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        public_key = response.get_json()["data"]["publicKey"]
+        self.assertNotIn("allowCredentials", public_key)
+
+    def test_content_crud_http_and_version_conflict(self) -> None:
+        _authenticator, csrf = self._register()
+        slug = "test-http-content-work"
+        payload = {
+            "slug": slug,
+            "title": "HTTP 测试作品",
+            "summary": "通过管理 API 创建的作品。",
+            "year": "2026",
+            "featured": False,
+            "cover": "grid",
+            "accent": "teal",
+            "body": [],
+            "meta": [],
+            "results": [],
+            "tags": ["HTTP"],
+            "status": "published",
+            "sort_order": 99,
+        }
+        try:
+            created = self.client.post(
+                "/api/admin/works", json=payload, headers=self._headers(csrf)
+            )
+            self.assertEqual(created.status_code, 201, created.get_json())
+            item = created.get_json()["data"]
+            self.assertEqual(item["version"], 1)
+            self.assertIn(slug, [row["slug"] for row in self.client.get("/api/works").get_json()["data"]["items"]])
+
+            update_payload = {**payload, "title": "HTTP 测试作品（更新）", "version": 1}
+            updated = self.client.put(
+                f"/api/admin/works/{item['id']}", json=update_payload, headers=self._headers(csrf)
+            )
+            self.assertEqual(updated.status_code, 200, updated.get_json())
+            self.assertEqual(updated.get_json()["data"]["version"], 2)
+
+            conflict = self.client.put(
+                f"/api/admin/works/{item['id']}",
+                json={**update_payload, "version": 1},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(conflict.status_code, 409)
+
+            deleted = self.client.delete(
+                f"/api/admin/works/{item['id']}",
+                json={"version": 2},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(deleted.status_code, 200, deleted.get_json())
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
+    def test_rich_text_is_sanitized_and_preview_token_reads_draft(self) -> None:
+        _authenticator, csrf = self._register()
+        slug = "test-http-rich-preview"
+        payload = {
+            "slug": slug,
+            "title": "富文本预览测试",
+            "summary": "验证清洗和预览链接。",
+            "year": "2026",
+            "featured": False,
+            "cover": "grid",
+            "accent": "pink",
+            "body": [
+                {
+                    "heading": "正文",
+                    "html": (
+                        '<p onclick="alert(1)">段落<script>alert(1)</script>'
+                        '<span style="font-size:24px;color:red;position:fixed">大字</span></p>'
+                    ),
+                }
+            ],
+            "meta": [],
+            "results": [],
+            "tags": [],
+            "status": "draft",
+            "sort_order": 99,
+        }
+        try:
+            created = self.client.post(
+                "/api/admin/works", json=payload, headers=self._headers(csrf)
+            )
+            self.assertEqual(created.status_code, 201, created.get_json())
+            item = created.get_json()["data"]
+            html = item["body"][0]["html"]
+            self.assertIn("font-size:24px", html)
+            self.assertIn("color:red", html)
+            self.assertNotIn("script", html)
+            self.assertNotIn("onclick", html)
+            self.assertNotIn("position", html)
+
+            self.assertEqual(self.client.get(f"/api/works/{slug}").status_code, 404)
+            preview = self.client.post(
+                "/api/admin/preview-token",
+                json={"kind": "works", "id": item["id"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(preview.status_code, 200, preview.get_json())
+            url = preview.get_json()["data"]["url"]
+            self.assertTrue(url.startswith(f"https://preview.test/works/{slug}?preview="))
+            token = url.split("preview=", 1)[1]
+            detail = self.client.get(f"/works/{slug}?preview={token}")
+            self.assertEqual(detail.status_code, 200)
+            self.assertIn(b"data-work-content", detail.data)
+            self.assertEqual(self.client.get(f"/works/{slug}").status_code, 404)
+            public = self.client.get(f"/api/preview/{token}")
+            self.assertEqual(public.status_code, 200, public.get_json())
+            self.assertEqual(public.get_json()["data"]["title"], "富文本预览测试")
+            self.assertEqual(public.headers["Cache-Control"], "no-store")
+
+            invalid = self.client.get("/api/preview/not-a-token")
+            self.assertEqual(invalid.status_code, 403)
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
+    def test_page_preview_token_reads_draft(self) -> None:
+        _authenticator, csrf = self._register()
+        response = self.client.get("/api/admin/pages/about")
+        if response.status_code == 404:
+            self.skipTest("about 页面未初始化")
+        page = response.get_json()["data"]
+        original = copy.deepcopy(page["data"])
+        draft = copy.deepcopy(original)
+        draft["title"] = "页面预览草稿标题"
+        try:
+            saved = self.client.put(
+                "/api/admin/pages/about",
+                json={"data": draft, "version": page["version"], "action": "draft"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(saved.status_code, 200, saved.get_json())
+            saved_data = saved.get_json()["data"]
+            self.assertTrue(saved_data["has_draft"])
+            self.assertEqual(
+                self.client.get("/api/about").get_json()["data"]["title"],
+                original["title"],
+            )
+
+            token_response = self.client.post(
+                "/api/admin/preview-token",
+                json={"kind": "pages", "key": "about"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(token_response.status_code, 200, token_response.get_json())
+            url = token_response.get_json()["data"]["url"]
+            self.assertTrue(url.startswith("https://preview.test/about?preview="))
+            preview = self.client.get("/api/preview/" + url.split("preview=", 1)[1])
+            self.assertEqual(preview.status_code, 200, preview.get_json())
+            preview_data = preview.get_json()["data"]
+            self.assertEqual(preview_data["kind"], "pages")
+            self.assertEqual(preview_data["data"]["title"], "页面预览草稿标题")
+
+            discarded = self.client.delete(
+                "/api/admin/pages/about/draft",
+                json={"version": saved_data["version"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(discarded.status_code, 200, discarded.get_json())
+            self.assertFalse(discarded.get_json()["data"]["has_draft"])
+
+            published = self.client.put(
+                "/api/admin/pages/about",
+                json={
+                    "data": original,
+                    "version": discarded.get_json()["data"]["version"],
+                    "action": "publish",
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(published.status_code, 200, published.get_json())
+            self.assertFalse(published.get_json()["data"]["has_draft"])
+            self.assertEqual(
+                self.client.get("/api/about").get_json()["data"]["title"],
+                original["title"],
+            )
+        finally:
+            current = self.client.get("/api/admin/pages/about").get_json()["data"]
+            self.client.put(
+                "/api/admin/pages/about",
+                json={
+                    "data": original,
+                    "version": current["version"],
+                    "action": "publish",
+                },
+                headers=self._headers(csrf),
+            )
+
+    def test_unknown_handle_does_not_leak(self) -> None:
+        response = self.client.post(
+            "/api/admin/webauthn/login/options",
+            json={"handle": "nobody"},
+            headers=self._headers(),
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        public_key = response.get_json()["data"]["publicKey"]
+        self.assertNotIn("allowCredentials", public_key)
+
+    def test_origin_is_required(self) -> None:
+        response = self.client.post(
+            "/api/admin/webauthn/register/options",
+            json={"token": self.token},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.get_json()["error"]["code"], "origin_not_allowed")
+
+    def test_invalid_invite(self) -> None:
+        response = self.client.post(
+            "/api/admin/webauthn/register/options",
+            json={"token": "wrong-token"},
+            headers=self._headers(),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"]["code"], "invalid_invite")

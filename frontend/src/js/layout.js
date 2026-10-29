@@ -48,10 +48,75 @@ document.querySelectorAll('[data-year]').forEach((node) => {
 
 const adminEntry = document.querySelector('[data-admin-entry]');
 
+function setSiteText(selector, value) {
+  if (value === undefined || value === null) {
+    return;
+  }
+  document.querySelectorAll(selector).forEach((node) => {
+    node.textContent = value;
+  });
+}
+
+function applySiteInfo(data) {
+  if (!data) {
+    return;
+  }
+  setSiteText('[data-site-name]', data.name);
+  setSiteText(
+    '[data-site-sub]',
+    [data.short_name, data.college].filter(Boolean).join(' · '),
+  );
+  setSiteText(
+    '[data-site-tagline]',
+    data.slogan ? `${data.slogan.replace(/[。.!！]$/, '')}。` : '',
+  );
+  setSiteText(
+    '[data-site-school]',
+    [data.school, data.college].filter(Boolean).join(' · '),
+  );
+  setSiteText('[data-site-qq]', data.qq_group);
+  setSiteText('[data-site-location]', data.location);
+  setSiteText('[data-site-office-hours]', data.office_hours);
+  if (data.email) {
+    document.querySelectorAll('[data-site-email]').forEach((node) => {
+      node.textContent = data.email;
+      node.setAttribute('href', `mailto:${data.email}`);
+    });
+  }
+  if (data.name) {
+    document.querySelectorAll('[data-site-brand]').forEach((node) => {
+      node.setAttribute('aria-label', `${data.name}首页`);
+    });
+  }
+}
+
+fetch('/api/site')
+  .then((response) => response.json())
+  .then((payload) => {
+    const data = payload?.data;
+    applySiteInfo(data);
+    if (adminEntry && data?.admin_url) {
+      adminEntry.dataset.adminHref = `${data.admin_url.replace(/\/$/, '')}/console-9f3c2a7e`;
+    }
+  })
+  .catch(() => {});
+
+const previewToken = new URLSearchParams(window.location.search).get('preview');
+if (previewToken) {
+  fetch(`/api/preview/${encodeURIComponent(previewToken)}`)
+    .then((response) => response.json())
+    .then((payload) => {
+      const result = payload?.data;
+      if (payload?.ok && result?.kind === 'pages' && result.key === 'site') {
+        applySiteInfo(result.data);
+      }
+    })
+    .catch(() => {});
+}
+
 if (adminEntry) {
   const requiredClicks = 5;
   const resetDelay = 900;
-  const adminHref = adminEntry.dataset.adminHref;
   let clickCount = 0;
   let resetTimer = 0;
 
@@ -61,6 +126,7 @@ if (adminEntry) {
 
     if (clickCount >= requiredClicks) {
       clickCount = 0;
+      const adminHref = adminEntry.dataset.adminHref;
       if (adminHref) {
         window.location.assign(adminHref);
       }

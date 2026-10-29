@@ -12,6 +12,9 @@
   display: flex;
   align-items: center;
   gap: 16px;
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
   min-height: var(--header-height);
 }
 

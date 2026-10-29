@@ -3,7 +3,7 @@
 # ITES 运维脚本
 #
 # 参考 BEMS 的 bems 运维脚本思路，按 ITES 的部署形态（宝塔面板 / Nginx /
-# gunicorn / SQLite）实现。所有会改动线上状态的命令都需要 root 权限。
+# gunicorn / PostgreSQL）实现。所有会改动线上状态的命令都需要 root 权限。
 #
 # 常用：
 #   sudo ites doctor
@@ -15,7 +15,7 @@
 #   sudo ites logs -f
 
 # 脚本版本号（手动维护，每次修改后更新）
-ITES_VERSION="V0.1.0"
+ITES_VERSION="V0.1.7"
 
 set -euo pipefail
 
@@ -29,20 +29,23 @@ if [[ "$SCRIPT_PATH" != /* ]]; then
     [ -n "$_resolved" ] && SCRIPT_PATH="$(readlink -f "$_resolved" 2>/dev/null || printf '%s' "$_resolved")"
 fi
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" 2>/dev/null && pwd || printf '%s' "$(dirname "$SCRIPT_PATH")")"
+# 调用命令时的当前目录（sudo 下 PWD 环境变量可能被重置，这里取真实工作目录）
+CALL_PWD="$(pwd -P 2>/dev/null || true)"
 
 show_help() {
     cat <<'EOF'
-用法: sudo ites [-d] [-h] [-v] {update|restart|deploy|nginx|doctor|status|logs|backup|install}
+用法: sudo ites [-d] [-h] [-v] {update|restart|deploy|nginx|doctor|status|logs|backup|admin|install}
 
 可用命令:
   update    拉取代码、构建前端、同步站点、重启后端
   restart   构建前端、同步站点、重启后端
   deploy    只把现有 frontend/dist 同步到站点目录，不构建、不重启
-  nginx     写入站点 Nginx 自定义块并 reload（宝塔默认 extension 模式）
+  nginx     写入站点 Nginx 自定义块 / 管理台 vhost 并 reload（宝塔默认 extension 模式）
   doctor    只读自检：打印解析出的路径/身份/环境并检查依赖
   status    查看当前部署状态（路径、进程、健康检查、版本）
   logs      查看后端日志（-f 跟随，-n N 行数）
-  backup    备份 SQLite 数据库（默认保留最近 20 份）
+  backup    备份 PostgreSQL 数据库（pg_dump，默认保留最近 20 份）
+  admin     管理台账号：invite / list / disable / enable（透传 flask admin）
   install   将 ites 脚本安装到 ITES_INSTALL_DIR（默认 /usr/local/bin）
 
 nginx 选项:
@@ -53,6 +56,10 @@ nginx 选项:
   --site <域名>     指定站点（默认自动探测）
   --file <路径>     自定义块源文件（默认 deploy/nginx-custom.conf）
 
+  管理台 vhost：设置 ITES_ADMIN_HOST 后，每次 nginx 命令会同时渲染
+  deploy/nginx-admin.conf → <宝塔>/vhost/nginx/<ITES_ADMIN_CONF_NAME>
+  （默认 ites-admin.conf，仅听 127.0.0.1:<ITES_ADMIN_PORT>，供 Cloudflare Tunnel 回源）
+
 选项:
   -d, --debug     输出调试日志
   -h, --help      显示此帮助信息
@@ -62,6 +69,11 @@ nginx 选项:
   ITES_CONFIG=/etc/ites/ites.conf
   ITES_ROOT ITES_USER ITES_VENV ITES_SITE ITES_WEB_ROOT
   ITES_DEPLOY_MODE=inplace|copy  ITES_PORT ITES_WORKERS
+  ITES_DATABASE_URL ITES_PG_DUMP
+  ITES_SECRET_KEY ITES_WEBAUTHN_RP_ID ITES_WEBAUTHN_RP_NAME
+  ITES_WEBAUTHN_ORIGINS ITES_ADMIN_BASE_URL ITES_PUBLIC_BASE_URL
+  ITES_SESSION_IDLE_MINUTES ITES_SESSION_ABSOLUTE_HOURS ITES_SESSION_COOKIE_SECURE
+  ITES_ADMIN_HOST ITES_ADMIN_PORT ITES_PUBLIC_HOST ITES_ADMIN_CONF_NAME
   ITES_BT_PROJECT ITES_BT_PANEL ITES_BT_PYTHON ITES_BT_PROJECT_DIR
   ITES_NGINX_BIN ITES_NGINX_CONF ITES_NGINX_BACKUP_DIR
   ITES_INSTALL_DIR ITES_LOG_DIR ITES_LOG_FILE
@@ -161,6 +173,23 @@ BT_PROJECT_DIR="${ITES_BT_PROJECT_DIR:-/www/server/python_project}"
 BACKUP_DIR="${ITES_BACKUP_DIR:-/var/backups/ites}"
 BACKUP_KEEP="${ITES_BACKUP_KEEP:-20}"
 NGINX_BACKUP_DIR="${ITES_NGINX_BACKUP_DIR:-/var/backups/ites/nginx}"
+DB_URL="${ITES_DATABASE_URL:-}"
+APP_SECRET_KEY="${ITES_SECRET_KEY:-}"
+WEBAUTHN_RP_ID="${ITES_WEBAUTHN_RP_ID:-mycc-ites.top}"
+WEBAUTHN_RP_NAME="${ITES_WEBAUTHN_RP_NAME:-ITES 管理台}"
+WEBAUTHN_ORIGINS="${ITES_WEBAUTHN_ORIGINS:-}"
+ADMIN_BASE_URL="${ITES_ADMIN_BASE_URL:-}"
+PUBLIC_BASE_URL="${ITES_PUBLIC_BASE_URL:-}"
+if [ -z "$PUBLIC_BASE_URL" ] && [ -n "${ITES_PUBLIC_HOST:-}" ]; then
+    PUBLIC_BASE_URL="https://${ITES_PUBLIC_HOST}"
+fi
+SESSION_IDLE_MINUTES="${ITES_SESSION_IDLE_MINUTES:-30}"
+SESSION_ABSOLUTE_HOURS="${ITES_SESSION_ABSOLUTE_HOURS:-12}"
+SESSION_COOKIE_SECURE="${ITES_SESSION_COOKIE_SECURE:-1}"
+ADMIN_HOST="${ITES_ADMIN_HOST:-}"
+ADMIN_PORT="${ITES_ADMIN_PORT:-8080}"
+ADMIN_CONF_NAME="${ITES_ADMIN_CONF_NAME:-ites-admin.conf}"
+PUBLIC_HOST=""
 
 case "$PORT" in
     ''|*[!0-9]*) die "ITES_PORT 必须是数字（当前: $PORT）" ;;
@@ -208,6 +237,8 @@ resolve_root() {
     fi
 
     local candidates=()
+    # 优先使用调用命令时所在的目录（在项目根里执行 sudo ites 即可直接识别）
+    candidates+=("$CALL_PWD")
     candidates+=("$SCRIPT_DIR")
     candidates+=("$(dirname "$SCRIPT_DIR")")
     if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
@@ -217,6 +248,13 @@ resolve_root() {
     local d
     for d in /home/*/ites-server /www/wwwroot/*; do
         if [ -d "$d" ]; then
+            candidates+=("$d")
+        fi
+    done
+    # 仓库目录不一定叫 ites-server（例如 ITES_Server），再扫一层用户主目录
+    for d in /home/*/*; do
+        [ -d "$d" ] || continue
+        if is_project_root "$d"; then
             candidates+=("$d")
         fi
     done
@@ -452,7 +490,33 @@ resolve_site_and_web_root() {
     if [ -z "$WEB_ROOT" ] && [ -n "$SITE" ] && [ -z "${ITES_SITE:-}" ]; then
         WEB_ROOT="/www/wwwroot/$SITE"
     fi
+    # 站点根必须是绝对路径，否则 rsync 会相对当前目录创建目录
+    if [ -n "$WEB_ROOT" ] && [ "${WEB_ROOT#/}" = "$WEB_ROOT" ]; then
+        die "ITES_WEB_ROOT 必须是绝对路径（当前: $WEB_ROOT）；若这是站点域名，请改用 ITES_SITE=$WEB_ROOT"
+    fi
     DEPLOY_MODE="$(resolve_deploy_mode "$ROOT" "$WEB_ROOT")" || exit 1
+
+    if [ -n "$ADMIN_HOST" ]; then
+        case "$ADMIN_HOST" in
+            ''|.*|*.|*[!A-Za-z0-9.-]*) die "ITES_ADMIN_HOST 不是合法域名（当前: $ADMIN_HOST）" ;;
+        esac
+        case "$ADMIN_PORT" in
+            ''|*[!0-9]*) die "ITES_ADMIN_PORT 必须是数字（当前: $ADMIN_PORT）" ;;
+        esac
+        [ "$ADMIN_PORT" -ge 1 ] && [ "$ADMIN_PORT" -le 65535 ] || die "ITES_ADMIN_PORT 必须为 1-65535（当前: $ADMIN_PORT）"
+        case "$ADMIN_CONF_NAME" in
+            ''|*/*|.*|*[!A-Za-z0-9._-]*) die "ITES_ADMIN_CONF_NAME 不是合法文件名（当前: $ADMIN_CONF_NAME）" ;;
+            *.conf) ;;
+            *) die "ITES_ADMIN_CONF_NAME 必须以 .conf 结尾（当前: $ADMIN_CONF_NAME）" ;;
+        esac
+        [ -n "$WEB_ROOT" ] || die "设置 ITES_ADMIN_HOST 需要先确定站点根（ITES_WEB_ROOT / ITES_SITE）"
+        [ "$ADMIN_HOST" != "$SITE" ] || die "ITES_ADMIN_HOST 不能与 ITES_SITE 相同"
+        PUBLIC_HOST="${ITES_PUBLIC_HOST:-${SITE:-}}"
+        PUBLIC_HOST="${PUBLIC_HOST#http://}"
+        PUBLIC_HOST="${PUBLIC_HOST#https://}"
+        PUBLIC_HOST="${PUBLIC_HOST%%/*}"
+        [ -n "$PUBLIC_HOST" ] || die "无法确定公开站域名，请设置 ITES_PUBLIC_HOST"
+    fi
 }
 
 assert_web_root_ownership() {
@@ -687,6 +751,92 @@ write_atomic() {
     fi
 }
 
+# 把 ites 配置里的数据库/鉴权配置同步到项目 .env（应用由 dotenv 读取）
+sync_app_env() {
+    [ -n "${DB_URL:-}" ] || {
+        warn "ITES_DATABASE_URL 未设置，跳过 .env 同步"
+        return 0
+    }
+    if [ -z "${APP_SECRET_KEY:-}" ] && [ -n "${ROOT:-}" ] && [ -f "$ROOT/.env" ]; then
+        APP_SECRET_KEY="$(sed -n 's/^SECRET_KEY=//p' "$ROOT/.env" | head -n 1 | tr -d '"')"
+    fi
+    [ -n "${APP_SECRET_KEY:-}" ] || {
+        echo "[ites] 错误：ITES_SECRET_KEY 未设置，且无法从 $ROOT/.env 复用旧 SECRET_KEY" >&2
+        return 1
+    }
+    [ -n "${ROOT:-}" ] || return 1
+    local target="$ROOT/.env" tmp meta
+    tmp="$(mktemp)" || return 1
+    meta="$(mktemp)" || {
+        rm -f "$tmp"
+        return 1
+    }
+    if [ -f "$target" ] && ! cat "$target" >"$tmp"; then
+        rm -f "$tmp" "$meta"
+        echo "[ites] 错误：读取 $target 失败" >&2
+        return 1
+    fi
+    {
+        printf 'DATABASE_URL=%s\n' "$DB_URL"
+        printf 'SECRET_KEY=%s\n' "$APP_SECRET_KEY"
+        printf 'WEBAUTHN_RP_ID=%s\n' "$WEBAUTHN_RP_ID"
+        printf 'WEBAUTHN_RP_NAME=%s\n' "$WEBAUTHN_RP_NAME"
+        printf 'WEBAUTHN_ORIGINS=%s\n' "$WEBAUTHN_ORIGINS"
+        printf 'ADMIN_BASE_URL=%s\n' "$ADMIN_BASE_URL"
+        printf 'PUBLIC_BASE_URL=%s\n' "$PUBLIC_BASE_URL"
+        printf 'SESSION_IDLE_MINUTES=%s\n' "$SESSION_IDLE_MINUTES"
+        printf 'SESSION_ABSOLUTE_HOURS=%s\n' "$SESSION_ABSOLUTE_HOURS"
+        printf 'SESSION_COOKIE_SECURE=%s\n' "$SESSION_COOKIE_SECURE"
+    } >"$meta"
+    if ! python3 - "$tmp" "$meta" <<'PY'
+import json
+import re
+import sys
+
+path, meta = sys.argv[1:3]
+values = {}
+for line in open(meta, encoding="utf-8"):
+    key, sep, value = line.rstrip("\n").partition("=")
+    if sep and value:
+        values[key] = value
+lines = ["# >>> ites managed (do not edit) >>>", "AUTO_MIGRATE=1"]
+for key, value in values.items():
+    lines.append("%s=%s" % (key, json.dumps(value, ensure_ascii=False)))
+lines.append("# <<< ites managed <<<")
+block = "\n".join(lines) + "\n"
+try:
+    text = open(path, encoding="utf-8").read()
+except FileNotFoundError:
+    text = ""
+text = re.sub(
+    r"(?ms)^# >>> ites managed \(do not edit\) >>>\n.*?^# <<< ites managed <<<\n?",
+    "",
+    text,
+)
+text = text.rstrip()
+if text:
+    text += "\n\n"
+text += block
+open(path, "w", encoding="utf-8").write(text)
+PY
+    then
+        rm -f "$tmp" "$meta"
+        echo "[ites] 错误：写入 $target 失败" >&2
+        return 1
+    fi
+    rm -f "$meta"
+    chmod 600 "$tmp" 2>/dev/null || true
+    if [ -n "${ITES_USER:-}" ]; then
+        chown "$ITES_USER":"$ITES_USER" "$tmp" 2>/dev/null || true
+    fi
+    if ! mv -f "$tmp" "$target"; then
+        rm -f "$tmp"
+        echo "[ites] 错误：替换 $target 失败" >&2
+        return 1
+    fi
+    echo "[ites] 已同步数据库/鉴权配置到 $target"
+}
+
 refresh_installed() {
     [ "${ITES_REFRESH_INSTALLED:-1}" = "1" ] || return 0
     [ -f "$INSTALLED_BIN" ] || return 0
@@ -784,7 +934,18 @@ deploy_frontend() {
     assert_web_root_ownership
 
     if [ -z "$WEB_ROOT" ] || [ "$WEB_ROOT" = "/" ]; then
-        die "copy 模式需要 ITES_WEB_ROOT（当前为空）"
+        echo "[ites] 错误：copy 模式需要站点根，但自动探测失败（宝塔里不止一个 html 站点，脚本不替你做选择）。" >&2
+        local sites
+        sites="$(list_bt_html_sites || true)"
+        if [ -n "$sites" ]; then
+            echo "[ites] 可选站点（站点名<TAB>站点根）：" >&2
+            printf '%s\n' "$sites" | sed 's/^/       /' >&2
+        fi
+        echo "[ites] 处理方式（任选一种）：" >&2
+        echo "       1) echo 'ITES_SITE=<站点名>' | sudo tee -a $ITES_CONFIG  （或 ITES_WEB_ROOT=/www/wwwroot/<站点名>）" >&2
+        echo "       2) sudo ITES_SITE=<站点名> ites $CMD" >&2
+        echo "       注意：sudo 默认不继承 shell 环境变量，需要保留时用 sudo -E。" >&2
+        return 1
     fi
     case "$WEB_ROOT" in
         "$ROOT"|"$ROOT"/*)
@@ -911,6 +1072,7 @@ direct_restart_backend() {
 
 restart_backend() {
     require_root
+    sync_app_env || return 1
     if is_bt && [ -n "$BT_PROJECT" ]; then
         echo "[ites] 通过宝塔面板重启 Python 项目: $BT_PROJECT"
         if ! bt_restart; then
@@ -1118,6 +1280,51 @@ nginx_extension_apply() {
     fi
     echo "[ites] 已写入 $target"
     return 0
+}
+
+render_admin_vhost() {
+    local out="$1"
+    local template="$ROOT/deploy/nginx-admin.conf"
+    [ -f "$template" ] || return 1
+    python3 - "$template" "$out" "$ADMIN_HOST" "$ADMIN_PORT" "$WEB_ROOT" "$PUBLIC_HOST" "$PORT" <<'PY'
+import sys
+
+template, out, host, port, web_root, public_host, backend_port = sys.argv[1:8]
+text = open(template, encoding="utf-8").read()
+values = {
+    "@ADMIN_HOST@": host,
+    "@ADMIN_PORT@": port,
+    "@WEB_ROOT@": web_root,
+    "@PUBLIC_HOST@": public_host,
+    "@BACKEND_PORT@": backend_port,
+}
+for token, value in values.items():
+    if token not in text:
+        sys.stderr.write("缺少模板变量: %s\n" % token)
+        sys.exit(4)
+    text = text.replace(token, value)
+open(out, "w", encoding="utf-8").write(text)
+PY
+}
+
+apply_admin_vhost() {
+    local action="$1"
+    [ -n "$ADMIN_HOST" ] || return 0
+    if ! has_bt; then
+        warn "设置了 ITES_ADMIN_HOST，但未检测到宝塔面板，跳过管理台 vhost"
+        return 0
+    fi
+    local target="$BT_PANEL/vhost/nginx/$ADMIN_CONF_NAME"
+    local tmp rc=0
+    tmp="$(mktemp)" || return 1
+    if ! render_admin_vhost "$tmp"; then
+        rm -f "$tmp"
+        echo "[ites] 错误：渲染管理台 vhost 失败（$ROOT/deploy/nginx-admin.conf）" >&2
+        return 1
+    fi
+    nginx_extension_apply "$target" "$tmp" "$action" "admin" || rc=$?
+    rm -f "$tmp"
+    return "$rc"
 }
 
 nginx_inplace_apply() {
@@ -1347,7 +1554,7 @@ cmd_nginx() {
     fi
 
     if [ "$all" -eq 1 ]; then
-        local sites="" line s p target_one rc_one rc_all=0 main_conf=""
+        local sites="" line s p target_one rc_one rc_all=0 rc_admin=0 main_conf=""
         local action="apply"
         [ "$do_diff" -eq 1 ] && action="diff"
         sites="$(list_bt_html_sites || true)"
@@ -1377,6 +1584,13 @@ cmd_nginx() {
                 break
             fi
         done <<<"$sites"
+        set +e
+        apply_admin_vhost "$action"
+        rc_admin=$?
+        set -e
+        if [ "$rc_admin" -gt "$rc_all" ]; then
+            rc_all="$rc_admin"
+        fi
         if [ "$do_diff" -eq 1 ]; then
             exit "$rc_all"
         fi
@@ -1415,6 +1629,7 @@ cmd_nginx() {
     [ "$do_diff" -eq 1 ] && action="diff"
 
     local rc=0
+    local rc_admin=0
     set +e
     if [ "$mode" = "extension" ]; then
         nginx_extension_apply "$target" "$file" "$action" "$SITE"
@@ -1427,6 +1642,14 @@ cmd_nginx() {
         rc=$?
     fi
     set -e
+
+    set +e
+    apply_admin_vhost "$action"
+    rc_admin=$?
+    set -e
+    if [ "$rc_admin" -gt "$rc" ]; then
+        rc="$rc_admin"
+    fi
 
     if [ "$do_diff" -eq 1 ]; then
         exit "$rc"
@@ -1483,37 +1706,42 @@ read_env_value() {
 }
 
 resolve_db_path() {
-    local v="" f
-    for f in /etc/ites-server.env "$ROOT/.env"; do
-        [ -r "$f" ] || continue
-        v="$(read_env_value "$f" DATABASE_PATH || true)"
-        [ -n "$v" ] && break
-    done
-    [ -z "$v" ] && v="${DATABASE_PATH:-}"
-    if [ -z "$v" ]; then
-        v="$ROOT/instance/messages.db"
+    db_url
+}
+
+db_url() {
+    if [ -n "${DB_URL:-}" ]; then
+        printf '%s\n' "$DB_URL"
+        return 0
     fi
-    case "$v" in
-        /*) ;;
-        *) v="$ROOT/$v" ;;
-    esac
-    printf '%s\n' "$v"
+    local f v
+    for f in "$ROOT/.env" /etc/ites-server.env; do
+        [ -r "$f" ] || continue
+        v="$(read_env_value "$f" DATABASE_URL || true)"
+        if [ -n "$v" ]; then
+            printf '%s\n' "$v"
+            return 0
+        fi
+    done
+    return 1
 }
 
 db_message_count() {
-    local db="$1"
-    local py="${PY:-python3}"
-    [ -f "$db" ] || {
-        printf '0\n'
+    local url="$1"
+    [ -n "$url" ] || {
+        printf '?\n'
         return 0
     }
-    "$py" - "$db" <<'PY' 2>/dev/null || printf '?\n'
-import sqlite3
+    local py="${PY:-python3}"
+    "$py" - "$url" <<'PY' 2>/dev/null || printf '?\n'
 import sys
 
+import psycopg
+from psycopg.rows import dict_row
+
 try:
-    con = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
-    print(con.execute("select count(*) from messages").fetchone()[0])
+    with psycopg.connect(sys.argv[1], row_factory=dict_row, options="-c TimeZone=UTC") as conn:
+        print(conn.execute("select count(*) as n from messages").fetchone()["n"])
 except Exception:
     print("?")
 PY
@@ -1575,8 +1803,7 @@ cmd_deploy() {
     echo "[ites] === 完成 ==="
 }
 
-cmd_logs() {
-    local follow=0
+cmd_logs() {    local follow=0
     local lines=100
     local i=1
     while [ "$i" -lt "${#ARGS[@]}" ]; do
@@ -1628,48 +1855,50 @@ cmd_logs() {
 
 cmd_backup() {
     require_root
-    local db
-    db="$(resolve_db_path)"
-    [ -f "$db" ] || die "数据库不存在: $db"
+    local url pg_dump="${ITES_PG_DUMP:-}"
+    url="$(db_url || true)"
+    [ -n "$url" ] || die "ITES_DATABASE_URL 未配置"
+    if [ -z "$pg_dump" ]; then
+        if [ -x /www/server/pgsql/bin/pg_dump ]; then
+            pg_dump=/www/server/pgsql/bin/pg_dump
+        else
+            pg_dump="$(command -v pg_dump 2>/dev/null || true)"
+        fi
+    fi
+    [ -n "$pg_dump" ] || die "找不到 pg_dump（可设置 ITES_PG_DUMP）"
     mkdir -p "$BACKUP_DIR" || die "无法创建备份目录: $BACKUP_DIR"
     chmod 700 "$BACKUP_DIR" 2>/dev/null || true
 
-    local ts tmp final py
+    local ts tmp final
     ts="$(date +%Y%m%d-%H%M%S)"
-    tmp="$BACKUP_DIR/.messages-$ts.db.tmp"
-    final="$BACKUP_DIR/messages-$ts.db"
-    py="${PY:-python3}"
+    tmp="$BACKUP_DIR/.ites-$ts.dump.tmp"
+    final="$BACKUP_DIR/ites-$ts.dump"
 
-    echo "[ites] 备份数据库: $db"
-    if ! "$py" - "$db" "$tmp" <<'PY'
-import sqlite3
-import sys
-
-src = sqlite3.connect(sys.argv[1])
-dst = sqlite3.connect(sys.argv[2])
-with dst:
-    src.backup(dst)
-dst.close()
-src.close()
-PY
-    then
+    echo "[ites] 备份 PostgreSQL 数据库"
+    if ! "$pg_dump" --dbname="$url" --format=custom --no-owner --no-privileges --file="$tmp"; then
         rm -f "$tmp"
         die "数据库备份失败"
     fi
     mv -f "$tmp" "$final" || die "无法写入备份文件: $final"
-
-    if command -v gzip >/dev/null 2>&1; then
-        gzip -9 -f "$final"
-        final="$final.gz"
-    fi
     chmod 600 "$final" 2>/dev/null || true
 
-    # 只保留最近 N 份
-    { ls -1t "$BACKUP_DIR"/messages-*.db "$BACKUP_DIR"/messages-*.db.gz 2>/dev/null || true; } \
+    { ls -1t "$BACKUP_DIR"/ites-*.dump 2>/dev/null || true; } \
         | tail -n +$((BACKUP_KEEP + 1)) \
         | while IFS= read -r f; do rm -f -- "$f"; done
 
     echo "[ites] 备份完成: $final ($(du -h "$final" | cut -f1))"
+}
+
+cmd_admin() {
+    require_root
+    [ -n "${PY:-}" ] || die "找不到 Python venv"
+    [ -n "$DB_URL" ] || die "ITES_DATABASE_URL 未配置"
+    sync_app_env || return 1
+    local arg quoted=""
+    for arg in "${ARGS[@]:1}"; do
+        quoted+=" $(q "$arg")"
+    done
+    run_as_user "cd $(q "$ROOT") && DATABASE_URL=$(q "$DB_URL") AUTO_MIGRATE=1 $(q "$PY") -m flask --app backend admin$quoted"
 }
 
 cmd_status() {
@@ -1712,11 +1941,11 @@ cmd_status() {
     fi
 
     local db
-    db="$(resolve_db_path)"
-    if [ -f "$db" ]; then
-        echo "[ites] 数据库: $db ($(db_message_count "$db") 条留言)"
+    db="$(db_url || true)"
+    if [ -n "$db" ]; then
+        echo "[ites] 数据库: PostgreSQL ($(db_message_count "$db") 条留言)"
     else
-        echo "[ites] 数据库: $db (不存在)"
+        echo "[ites] 数据库: 未配置 ITES_DATABASE_URL"
     fi
 
     local ng_text
@@ -1875,28 +2104,19 @@ cmd_doctor() {
         esac
     fi
 
-    local db dbdir
-    db="$(resolve_db_path)"
-    if [ -f "$db" ]; then
-        if [ -r "$db" ]; then
-            ok "数据库: $db ($(db_message_count "$db") 条留言)"
-        else
-            fail "数据库不可读: $db"
-            doctor_fail=$((doctor_fail + 1))
-        fi
+    local db dbcount
+    db="$(db_url || true)"
+    if [ -z "$db" ]; then
+        warn "未配置 ITES_DATABASE_URL"
+        doctor_fail=$((doctor_fail + 1))
     else
-        warn "数据库尚未创建: $db（首次启动时自动创建）"
-    fi
-    dbdir="$(dirname "$db")"
-    if [ -d "$dbdir" ]; then
-        if run_as_user "test -w $(q "$dbdir")"; then
-            ok "数据库目录可写: $dbdir"
-        else
-            fail "数据库目录不可写: $dbdir"
+        dbcount="$(db_message_count "$db")"
+        if [ "$dbcount" = "?" ]; then
+            fail "PostgreSQL 连接/查询失败"
             doctor_fail=$((doctor_fail + 1))
+        else
+            ok "PostgreSQL: $dbcount 条留言"
         fi
-    else
-        warn "数据库目录不存在: $dbdir（启动时创建）"
     fi
 
     local sk="" f2
@@ -2008,6 +2228,9 @@ case "$CMD" in
         ;;
     backup)
         cmd_backup
+        ;;
+    admin)
+        cmd_admin
         ;;
     *)
         show_help

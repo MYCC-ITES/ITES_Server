@@ -5,13 +5,20 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 
-from . import content, db
+from . import auth, content_repo, db
+from .admin_api import admin_bp
 from .api import api_bp
+from .auth import admin_cli
 
 BASE_DIR = Path(__file__).resolve().parent
-DIST_DIR = BASE_DIR.parent / "frontend" / "dist"
+PROJECT_ROOT = BASE_DIR.parent
+DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
+
+# .env 由 `sudo ites restart` 从 /etc/ites/ites.conf 同步；本地开发也可手写。
+load_dotenv(PROJECT_ROOT / ".env")
 
 PAGE_FILES = {
     "/": "index.html",
@@ -25,9 +32,9 @@ PAGE_FILES = {
 }
 
 DETAIL_ROUTES = [
-    ("/works/<slug>", "work.html", content.get_work, "works"),
-    ("/news/<slug>", "news-detail.html", content.get_news, "news"),
-    ("/team/<slug>", "team-detail.html", content.get_team, "team"),
+    ("/works/<slug>", "work.html", content_repo.work_detail, "works"),
+    ("/news/<slug>", "news-detail.html", content_repo.news_detail, "news"),
+    ("/team/<slug>", "team-detail.html", content_repo.team_detail, "team"),
 ]
 
 
@@ -35,30 +42,54 @@ def create_app(test_config: dict | None = None) -> Flask:
     app = Flask(__name__, instance_relative_config=True, static_folder=None)
     app.json.ensure_ascii = False
 
-    database_env = os.environ.get("DATABASE_PATH")
-    if database_env:
-        database_path = Path(database_env).expanduser()
-        if not database_path.is_absolute():
-            database_path = BASE_DIR.parent / database_path
-    else:
-        database_path = Path(app.instance_path) / "messages.db"
-
+    auto_migrate = str(os.environ.get("AUTO_MIGRATE", "1")).strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    secure_cookie = str(os.environ.get("SESSION_COOKIE_SECURE", "1")).strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    origins = [
+        item.strip().rstrip("/")
+        for item in os.environ.get("WEBAUTHN_ORIGINS", "").split(",")
+        if item.strip()
+    ]
+    admin_base_url = os.environ.get("ADMIN_BASE_URL", "").strip().rstrip("/")
+    if not admin_base_url and origins:
+        admin_base_url = origins[0]
+    public_base_url = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "dev-secret-change-me"),
-        DATABASE=str(database_path),
-        MAX_CONTENT_LENGTH=32 * 1024,
+        DATABASE_URL=os.environ.get("DATABASE_URL", ""),
+        AUTO_MIGRATE=auto_migrate,
+        MAX_CONTENT_LENGTH=2 * 1024 * 1024,
+        WEBAUTHN_RP_ID=os.environ.get("WEBAUTHN_RP_ID", "mycc-ites.top"),
+        WEBAUTHN_RP_NAME=os.environ.get("WEBAUTHN_RP_NAME", "ITES 管理台"),
+        WEBAUTHN_ORIGINS=origins,
+        ADMIN_BASE_URL=admin_base_url,
+        PUBLIC_BASE_URL=public_base_url,
+        SESSION_IDLE_MINUTES=int(os.environ.get("SESSION_IDLE_MINUTES", "30")),
+        SESSION_ABSOLUTE_HOURS=int(os.environ.get("SESSION_ABSOLUTE_HOURS", "12")),
+        SESSION_COOKIE_SECURE=secure_cookie,
+        ADMIN_COOKIE_NAME=os.environ.get("ADMIN_COOKIE_NAME", "")
+        or ("__Host-admin_session" if secure_cookie else "admin_session"),
     )
     if test_config:
         app.config.update(test_config)
 
+    # 上传目录将来放 instance/uploads；数据库由 PostgreSQL 托管。
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
-    Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
 
     db.init_app(app)
-    with app.app_context():
-        db.init_db()
+    app.cli.add_command(admin_cli)
 
     app.register_blueprint(api_bp, url_prefix="/api")
+    app.register_blueprint(admin_bp)
 
     def send_page(filename: str, status: int = 200):
         if not (DIST_DIR / filename).is_file():
@@ -79,7 +110,19 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     for route, filename, validator, endpoint in DETAIL_ROUTES:
 
-        def view(slug: str, f=filename, validate=validator):
+        def view(slug: str, f=filename, validate=validator, kind=endpoint):
+            preview_token = request.args.get("preview", "").strip()
+            if preview_token:
+                try:
+                    preview = auth.read_preview_token(preview_token)
+                except auth.AuthError:
+                    return send_page("404.html", 404)
+                if preview.get("kind") != kind:
+                    return send_page("404.html", 404)
+                data = content_repo.preview_payload(kind, preview.get("id"))
+                if data is None or data.get("slug") != slug:
+                    return send_page("404.html", 404)
+                return send_page(f)
             if validate(slug) is None:
                 return send_page("404.html", 404)
             return send_page(f)

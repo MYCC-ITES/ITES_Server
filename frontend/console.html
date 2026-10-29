@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <!-- @include head -->
+    <meta name="robots" content="noindex, nofollow" />
+    <title>ITES 管理台</title>
+    <link rel="stylesheet" href="/src/styles/admin.css" />
+    <script type="module" src="/src/js/admin/console.js"></script>
+  </head>
+  <body data-page="console" class="admin-body">
+    <a class="skip-link" href="#admin-main">跳到主要内容</a>
+
+    <main id="admin-main" class="admin-shell" aria-live="polite">
+      <section class="admin-card admin-center" data-admin-loading>
+        <p class="eyebrow">ITES CONSOLE</p>
+        <h1>正在检查登录状态</h1>
+        <p class="admin-muted">如果停留过久，请确认管理台域名与后端健康检查。</p>
+      </section>
+
+      <section class="admin-card admin-center" data-admin-bind hidden>
+        <p class="eyebrow">BIND PASSKEY</p>
+        <h1>绑定通行密钥</h1>
+        <p class="admin-muted">
+          这是一次性绑定链接，只能使用一次。建议同时绑定平台通行密钥与硬件密钥，并至少保留两把。
+        </p>
+        <div class="admin-form">
+          <label for="bind-label">密钥备注</label>
+          <input id="bind-label" maxlength="64" placeholder="例如：MacBook 触控 ID" />
+          <button class="btn btn-primary" type="button" data-bind>使用这台设备的通行密钥</button>
+        </div>
+        <p class="admin-status" data-bind-status role="status"></p>
+      </section>
+
+      <section class="admin-card admin-center" data-admin-login hidden>
+        <p class="eyebrow">PASSKEY ONLY</p>
+        <h1>管理台登录</h1>
+        <p class="admin-muted">本站不提供密码登录；浏览器会直接列出这个站点可用的通行密钥，无需输入账号。</p>
+        <button class="btn btn-primary" type="button" data-login>使用通行密钥登录</button>
+        <p class="admin-status" data-login-status role="status"></p>
+      </section>
+
+      <div class="admin-app" data-admin-app hidden>
+        <aside class="admin-sidebar">
+          <a class="admin-brand" href="#/overview">
+            <img src="/media/club-logo.png" alt="" width="36" height="36" />
+            <span>
+              <strong>ITES</strong>
+              <small>管理台</small>
+            </span>
+          </a>
+
+          <nav class="admin-nav" aria-label="管理台导航">
+            <a href="#/overview" data-nav="overview">概览</a>
+            <p class="admin-nav-label">内容</p>
+            <a href="#/content/works" data-nav="content-works">作品</a>
+            <a href="#/content/news" data-nav="content-news">消息</a>
+            <a href="#/content/team" data-nav="content-team">团队</a>
+            <a href="#/content/pages" data-nav="content-pages">页面</a>
+            <p class="admin-nav-label">系统</p>
+            <a href="#/sessions" data-nav="sessions">登录会话</a>
+            <a href="#/admins" data-nav="admins" data-owner>管理员</a>
+            <a href="#/audit" data-nav="audit" data-owner>审计日志</a>
+          </nav>
+
+          <div class="admin-sidebar-footer">
+            <span data-admin-identity></span>
+            <button class="btn btn-secondary btn-sm" type="button" data-logout>退出</button>
+          </div>
+        </aside>
+
+        <section class="admin-main-panel">
+          <header class="admin-topbar">
+            <div>
+              <p class="eyebrow" data-view-eyebrow>ITES CONSOLE</p>
+              <h1 data-view-title>概览</h1>
+            </div>
+            <div class="admin-actions">
+              <a class="btn btn-secondary btn-sm" href="/" target="_blank" rel="noopener">查看网站</a>
+            </div>
+          </header>
+
+          <div data-view-root></div>
+          <p class="admin-status" data-view-status role="status"></p>
+        </section>
+      </div>
+    </main>
+
+    <div class="admin-modal" data-admin-modal hidden>
+      <div class="admin-modal-backdrop" data-modal-cancel></div>
+      <section
+        class="admin-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="admin-modal-title"
+        aria-describedby="admin-modal-message"
+      >
+        <p class="eyebrow" data-modal-eyebrow>CONFIRM</p>
+        <h2 id="admin-modal-title" data-modal-title>确认操作</h2>
+        <p class="admin-modal-message" id="admin-modal-message" data-modal-message></p>
+        <div class="admin-modal-actions">
+          <button class="btn btn-secondary btn-sm" type="button" data-modal-cancel>取消</button>
+          <button class="btn btn-primary btn-sm" type="button" data-modal-confirm>确定</button>
+        </div>
+      </section>
+    </div>
+  </body>
+</html>
