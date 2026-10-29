@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { escapeHtml, getQuery, renderError, statCard } from '../ui.js';
+import { escapeHtml, getQuery, renderError, safeHref, statCard } from '../ui.js';
 
 const contentEl = document.querySelector('[data-about-content]');
 const previewToken = getQuery('preview');
@@ -28,7 +28,7 @@ function timelineItem(item) {
 
 function updateText(selector, value) {
   const element = document.querySelector(selector);
-  if (element && value) {
+  if (element && value !== undefined && value !== null) {
     element.textContent = value;
   }
 }
@@ -43,7 +43,7 @@ function render(data) {
   const ctaLink = document.querySelector('[data-about-cta-link]');
   if (ctaLink && data.cta) {
     ctaLink.textContent = data.cta.label;
-    ctaLink.href = data.cta.href;
+    ctaLink.href = safeHref(data.cta.href, ctaLink.getAttribute('href') || '#');
   }
 
   if (!contentEl) {

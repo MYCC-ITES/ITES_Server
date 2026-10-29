@@ -757,7 +757,13 @@ sync_app_env() {
         warn "ITES_DATABASE_URL 未设置，跳过 .env 同步"
         return 0
     }
-    [ -n "${APP_SECRET_KEY:-}" ] || warn "ITES_SECRET_KEY 未设置，应用会使用开发占位值"
+    if [ -z "${APP_SECRET_KEY:-}" ] && [ -n "${ROOT:-}" ] && [ -f "$ROOT/.env" ]; then
+        APP_SECRET_KEY="$(sed -n 's/^SECRET_KEY=//p' "$ROOT/.env" | head -n 1 | tr -d '"')"
+    fi
+    [ -n "${APP_SECRET_KEY:-}" ] || {
+        echo "[ites] 错误：ITES_SECRET_KEY 未设置，且无法从 $ROOT/.env 复用旧 SECRET_KEY" >&2
+        return 1
+    }
     [ -n "${ROOT:-}" ] || return 1
     local target="$ROOT/.env" tmp meta
     tmp="$(mktemp)" || return 1

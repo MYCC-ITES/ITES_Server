@@ -49,7 +49,7 @@ document.querySelectorAll('[data-year]').forEach((node) => {
 const adminEntry = document.querySelector('[data-admin-entry]');
 
 function setSiteText(selector, value) {
-  if (!value) {
+  if (value === undefined || value === null) {
     return;
   }
   document.querySelectorAll(selector).forEach((node) => {

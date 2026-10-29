@@ -221,6 +221,17 @@ export function getQuery(name) {
   return new URLSearchParams(window.location.search).get(name) || '';
 }
 
+export function safeHref(value, fallback = '#') {
+  const href = String(value || '').trim();
+  if (!href) {
+    return fallback;
+  }
+  if (/^(https?:|mailto:|\/|#|\?)/i.test(href)) {
+    return href;
+  }
+  return fallback;
+}
+
 export function setQuery(name, value) {
   const params = new URLSearchParams(window.location.search);
   if (value) {

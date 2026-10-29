@@ -28,7 +28,7 @@ ALLOWED_TAGS = [
     "a",
 ]
 ALLOWED_ATTRIBUTES = {
-    "a": ["href", "title", "target", "rel"],
+    "a": ["href", "title", "rel"],
     "span": ["style"],
     "p": ["style"],
     "div": ["style"],

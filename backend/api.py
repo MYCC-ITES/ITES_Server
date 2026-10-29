@@ -62,6 +62,11 @@ def _rate_limited(key: str) -> bool:
 
 @api_bp.get("/health")
 def health():
+    try:
+        get_db().execute("SELECT 1").fetchone()
+    except Exception:
+        current_app.logger.exception("health check database probe failed")
+        return fail("database_unavailable", "数据库不可用", 503)
     return ok({"status": "ok"})
 
 

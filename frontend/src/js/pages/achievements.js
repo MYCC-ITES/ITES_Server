@@ -6,7 +6,7 @@ const previewToken = getQuery('preview');
 
 function updateText(selector, value) {
   const element = document.querySelector(selector);
-  if (element && value) {
+  if (element && value !== undefined && value !== null) {
     element.textContent = value;
   }
 }

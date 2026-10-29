@@ -5,6 +5,7 @@ import {
   getQuery,
   newsCard,
   renderError,
+  safeHref,
   teamCard,
   workCard,
 } from '../ui.js';
@@ -19,7 +20,7 @@ const previewToken = getQuery('preview');
 
 function updateText(selector, value) {
   const element = document.querySelector(selector);
-  if (element && value) {
+  if (element && value !== undefined && value !== null) {
     element.textContent = value;
   }
 }
@@ -30,7 +31,7 @@ function updateLink(selector, cta, labelSelector) {
     return;
   }
   if (cta.href) {
-    link.href = cta.href;
+    link.href = safeHref(cta.href, link.getAttribute('href') || '#');
   }
   updateText(labelSelector || selector, cta.label);
 }
@@ -41,7 +42,7 @@ function render(data) {
   updateText('[data-home-hero-subtitle]', hero.subtitle);
   const heroLines = hero.title_lines || [];
   document.querySelectorAll('[data-home-hero-line]').forEach((element, index) => {
-    if (heroLines[index]) {
+    if (heroLines[index] !== undefined) {
       element.textContent = heroLines[index];
     }
   });

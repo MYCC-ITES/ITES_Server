@@ -180,9 +180,9 @@ def _seed_works(conn: psycopg.Connection) -> None:
                 index,
             ),
         ).fetchone()
-        work_id = int(row["id"]) if row else _work_id(conn, work["slug"])
-        if work_id is None:
+        if row is None:
             continue
+        work_id = int(row["id"])
         for tag in work.get("tags", []):
             conn.execute(
                 "INSERT INTO tags (name) VALUES (%s) ON CONFLICT (name) DO NOTHING",
@@ -261,15 +261,9 @@ def _seed_team(conn: psycopg.Connection) -> None:
                 index,
             ),
         ).fetchone()
-        if row:
-            member_id = int(row["id"])
-        else:
-            existing = conn.execute(
-                "SELECT id FROM team_members WHERE slug = %s", (member["slug"],)
-            ).fetchone()
-            member_id = int(existing["id"]) if existing else None
-        if member_id is None:
+        if row is None:
             continue
+        member_id = int(row["id"])
         for project_slug in member.get("project_slugs", []):
             work_id = _work_id(conn, project_slug)
             if work_id is not None:

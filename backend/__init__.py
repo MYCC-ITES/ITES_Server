@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 
-from . import content_repo, db
+from . import auth, content_repo, db
 from .admin_api import admin_bp
 from .api import api_bp
 from .auth import admin_cli
@@ -110,7 +110,19 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     for route, filename, validator, endpoint in DETAIL_ROUTES:
 
-        def view(slug: str, f=filename, validate=validator):
+        def view(slug: str, f=filename, validate=validator, kind=endpoint):
+            preview_token = request.args.get("preview", "").strip()
+            if preview_token:
+                try:
+                    preview = auth.read_preview_token(preview_token)
+                except auth.AuthError:
+                    return send_page("404.html", 404)
+                if preview.get("kind") != kind:
+                    return send_page("404.html", 404)
+                data = content_repo.preview_payload(kind, preview.get("id"))
+                if data is None or data.get("slug") != slug:
+                    return send_page("404.html", 404)
+                return send_page(f)
             if validate(slug) is None:
                 return send_page("404.html", 404)
             return send_page(f)

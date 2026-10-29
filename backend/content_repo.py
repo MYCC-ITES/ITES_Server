@@ -288,14 +288,30 @@ def team_payload() -> list[dict[str, Any]]:
     return [team_summary(member) for member in _published_team()]
 
 
+def _team_detail_from(item: dict[str, Any], works: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    projects = [
+        work_summary(works[name]) for name in item["project_slugs"] if name in works
+    ]
+    return {
+        "slug": item["slug"],
+        "name": item["name"],
+        "role": item["role"],
+        "grade": item["grade"],
+        "initials": item["initials"],
+        "accent": item["accent"],
+        "bio": item["bio"],
+        "skills": item["skills"],
+        "projects": projects,
+    }
+
+
 def team_detail(slug: str) -> dict[str, Any] | None:
     members = _published_team()
     current = next((member for member in members if member["slug"] == slug), None)
     if current is None:
         return None
     works = {work["slug"]: work for work in _published_works()}
-    projects = [work_summary(works[name]) for name in current["project_slugs"] if name in works]
-    return {**current, "projects": projects}
+    return _team_detail_from(current, works)
 
 
 def _work_detail_from(item: dict[str, Any]) -> dict[str, Any]:
@@ -369,10 +385,7 @@ def preview_payload(kind: str, content_id: int) -> dict[str, Any] | None:
         if item is None or item["deleted_at"]:
             return None
         works = {work["slug"]: work for work in _published_works()}
-        projects = [
-            work_summary(works[name]) for name in item["project_slugs"] if name in works
-        ]
-        return {**item, "projects": projects}
+        return _team_detail_from(item, works)
     return None
 
 

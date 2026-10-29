@@ -324,6 +324,10 @@ class AdminAuthTestCase(unittest.TestCase):
             url = preview.get_json()["data"]["url"]
             self.assertTrue(url.startswith(f"https://preview.test/works/{slug}?preview="))
             token = url.split("preview=", 1)[1]
+            detail = self.client.get(f"/works/{slug}?preview={token}")
+            self.assertEqual(detail.status_code, 200)
+            self.assertIn(b"data-work-content", detail.data)
+            self.assertEqual(self.client.get(f"/works/{slug}").status_code, 404)
             public = self.client.get(f"/api/preview/{token}")
             self.assertEqual(public.status_code, 200, public.get_json())
             self.assertEqual(public.get_json()["data"]["title"], "富文本预览测试")
