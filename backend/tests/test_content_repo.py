@@ -137,18 +137,21 @@ class ContentRepositoryTestCase(unittest.TestCase):
             saved = repo.save_page_draft("about", draft, page["version"], None)
             self.assertIsNotNone(saved)
             self.assertTrue(saved["has_draft"])
+            self.assertEqual(saved["updated_at"], page["updated_at"])
             self.assertEqual(repo.about_payload()["title"], original["title"])
             self.assertEqual(repo.preview_page("about")["title"], "页面草稿测试标题")
 
             discarded = repo.discard_page_draft("about", saved["version"], None)
             self.assertIsNotNone(discarded)
             self.assertFalse(discarded["has_draft"])
+            self.assertEqual(discarded["updated_at"], page["updated_at"])
             self.assertEqual(repo.preview_page("about")["title"], original["title"])
 
             saved_again = repo.save_page_draft("about", draft, discarded["version"], None)
             published = repo.publish_page("about", draft, saved_again["version"], None)
             self.assertIsNotNone(published)
             self.assertFalse(published["has_draft"])
+            self.assertNotEqual(published["updated_at"], page["updated_at"])
             self.assertEqual(repo.about_payload()["title"], "页面草稿测试标题")
         finally:
             current = repo.admin_page("about")

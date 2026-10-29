@@ -20,7 +20,15 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # runs behind multiple workers, use a shared store (PostgreSQL/Redis) instead.
 RATE_LIMIT = 5
 RATE_WINDOW_SECONDS = 60
+RATE_BUCKET_LIMIT = 10000
 _rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _client_ip() -> str:
+    # Nginx 会用 $remote_addr 覆盖 X-Real-IP；不信任客户端自带的 XFF 首段。
+    value = request.headers.get("X-Real-IP", "").strip()
+    value = value or (request.remote_addr or "unknown")
+    return value[:64]
 
 
 def ok(data, status: int = 200):
@@ -42,6 +50,13 @@ def _rate_limited(key: str) -> bool:
     if len(bucket) >= RATE_LIMIT:
         return True
     bucket.append(now)
+    if len(_rate_buckets) > RATE_BUCKET_LIMIT:
+        for old_key in list(_rate_buckets):
+            old_bucket = _rate_buckets[old_key]
+            while old_bucket and now - old_bucket[0] > RATE_WINDOW_SECONDS:
+                old_bucket.popleft()
+            if not old_bucket:
+                _rate_buckets.pop(old_key, None)
     return False
 
 
@@ -180,8 +195,7 @@ def contact():
     if fields:
         return fail("validation_error", "请检查表单内容", 400, fields)
 
-    forwarded = request.headers.get("X-Forwarded-For", "")
-    client_ip = forwarded.split(",")[0].strip() or request.remote_addr or "unknown"
+    client_ip = _client_ip()
     if _rate_limited(client_ip):
         return fail("rate_limited", "提交过于频繁，请稍后再试", 429)
 

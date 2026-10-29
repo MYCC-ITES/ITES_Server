@@ -110,9 +110,8 @@ def read_preview_token(token: str) -> dict[str, Any]:
 
 
 def client_ip() -> str:
-    forwarded = request.headers.get("X-Forwarded-For", "")
-    value = forwarded.split(",")[0].strip() if forwarded else ""
-    value = value or request.headers.get("X-Real-IP", "").strip()
+    # Nginx 会用 $remote_addr 覆盖 X-Real-IP；后端只监听回环，不信任客户端自带 XFF。
+    value = request.headers.get("X-Real-IP", "").strip()
     value = value or (request.remote_addr or "")
     return value[:64]
 

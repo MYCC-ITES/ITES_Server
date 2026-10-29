@@ -413,8 +413,9 @@ class AdminAuthTestCase(unittest.TestCase):
             json={"handle": "nobody"},
             headers=self._headers(),
         )
-        self.assertEqual(response.status_code, 401)
-        self.assertEqual(response.get_json()["error"]["message"], "密钥验证失败")
+        self.assertEqual(response.status_code, 200, response.get_json())
+        public_key = response.get_json()["data"]["publicKey"]
+        self.assertNotIn("allowCredentials", public_key)
 
     def test_origin_is_required(self) -> None:
         response = self.client.post(

@@ -371,8 +371,10 @@ def login_options():
                 (handle,),
             ).fetchall()
             if not rows:
-                raise auth.AuthError("login_failed", "密钥验证失败", 401)
-            allow_credentials = _credential_descriptors(rows)
+                # 不区分“账号不存在”和“账号无可用密钥”，避免 handle 枚举。
+                allow_credentials = []
+            else:
+                allow_credentials = _credential_descriptors(rows)
         options = generate_authentication_options(
             rp_id=auth.rp_id(),
             user_verification=UserVerificationRequirement.REQUIRED,
