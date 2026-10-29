@@ -1,0 +1,1820 @@
+#!/usr/bin/env bash
+#
+# ITES 运维脚本
+#
+# 参考 BEMS 的 bems 运维脚本思路，按 ITES 的部署形态（宝塔面板 / Nginx /
+# gunicorn / SQLite）实现。所有会改动线上状态的命令都需要 root 权限。
+#
+# 常用：
+#   sudo ites doctor
+#   sudo ites update
+#   sudo ites restart
+#   sudo ites deploy
+#   sudo ites nginx --diff
+#   sudo ites nginx
+#   sudo ites logs -f
+
+# 脚本版本号（手动维护，每次修改后更新）
+ITES_VERSION="V0.1.0"
+
+set -euo pipefail
+
+# Ctrl+C 直接中断整个脚本
+trap 'echo ""; echo "用户取消"; exit 130' INT
+
+# 当前脚本的绝对路径与目录（兼容 sudo ites 从 PATH 调用的场景）
+SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+if [[ "$SCRIPT_PATH" != /* ]]; then
+    _resolved="$(command -v "$SCRIPT_PATH" 2>/dev/null || true)"
+    [ -n "$_resolved" ] && SCRIPT_PATH="$(readlink -f "$_resolved" 2>/dev/null || printf '%s' "$_resolved")"
+fi
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" 2>/dev/null && pwd || printf '%s' "$(dirname "$SCRIPT_PATH")")"
+
+show_help() {
+    cat <<'EOF'
+用法: sudo ites [-d] [-h] [-v] {update|restart|deploy|nginx|doctor|status|logs|backup|install}
+
+可用命令:
+  update    拉取代码、构建前端、同步站点、重启后端
+  restart   构建前端、同步站点、重启后端
+  deploy    只把现有 frontend/dist 同步到站点目录，不构建、不重启
+  nginx     写入站点 Nginx 自定义块并 reload（宝塔默认 extension 模式）
+  doctor    只读自检：打印解析出的路径/身份/环境并检查依赖
+  status    查看当前部署状态（路径、进程、健康检查、版本）
+  logs      查看后端日志（-f 跟随，-n N 行数）
+  backup    备份 SQLite 数据库（默认保留最近 20 份）
+  install   将 ites 脚本安装到 ITES_INSTALL_DIR（默认 /usr/local/bin）
+
+nginx 选项:
+  --diff            只对比不写入（退出码 1 = 有差异，2 = 未安装）
+  --all             处理全部站点（默认行为，写出来只为显式）
+  --extension       强制宝塔 extension 模式（写入 extension/<站点>/ites-custom.conf）
+  --inplace         强制 marker 模式（主配置里必须已有 ## ITES CUSTOM START/END ##）
+  --site <域名>     指定站点（默认自动探测）
+  --file <路径>     自定义块源文件（默认 deploy/nginx-custom.conf）
+
+选项:
+  -d, --debug     输出调试日志
+  -h, --help      显示此帮助信息
+  -v, --version   显示脚本版本
+
+配置（可选，优先级：环境变量 > 配置文件 > 自动探测）:
+  ITES_CONFIG=/etc/ites/ites.conf
+  ITES_ROOT ITES_USER ITES_VENV ITES_SITE ITES_WEB_ROOT
+  ITES_DEPLOY_MODE=inplace|copy  ITES_PORT ITES_WORKERS
+  ITES_BT_PROJECT ITES_BT_PANEL ITES_BT_PYTHON ITES_BT_PROJECT_DIR
+  ITES_NGINX_BIN ITES_NGINX_CONF ITES_NGINX_BACKUP_DIR
+  ITES_INSTALL_DIR ITES_LOG_DIR ITES_LOG_FILE
+  ITES_BACKUP_DIR ITES_BACKUP_KEEP
+  ITES_NVM_DIR ITES_NODE_BIN ITES_NPM_CI=1 ITES_GIT_PROXY
+  ITES_SKIP_NPM_INSTALL=1 ITES_REFRESH_INSTALLED=0
+EOF
+}
+
+# 参数解析
+DEBUG=0
+SHOW_HELP=0
+SHOW_VERSION=0
+ARGS=()
+for arg in "$@"; do
+    if [ "$arg" = "-d" ] || [ "$arg" = "--debug" ]; then
+        DEBUG=1
+    elif [ "$arg" = "-h" ] || [ "$arg" = "--help" ]; then
+        SHOW_HELP=1
+    elif [ "$arg" = "-v" ] || [ "$arg" = "--version" ]; then
+        SHOW_VERSION=1
+    else
+        ARGS+=("$arg")
+    fi
+done
+
+if [ "$SHOW_HELP" -eq 1 ] && [ "${#ARGS[@]}" -gt 0 ]; then
+    show_help
+    exit 1
+fi
+if [ "$SHOW_VERSION" -eq 1 ] && [ "${#ARGS[@]}" -gt 0 ]; then
+    show_help
+    exit 1
+fi
+if [ "$SHOW_HELP" -eq 1 ]; then
+    show_help
+    exit 0
+fi
+if [ "$SHOW_VERSION" -eq 1 ]; then
+    echo "ites $ITES_VERSION"
+    exit 0
+fi
+
+debug_log() {
+    if [ "$DEBUG" -eq 1 ]; then
+        echo "[ites][debug] $*" >&2
+    fi
+}
+
+ok() { printf '  [OK] %s\n' "$*"; }
+warn() { printf '  [WARN] %s\n' "$*"; }
+fail() { printf '  [FAIL] %s\n' "$*"; }
+info() { printf '  [INFO] %s\n' "$*"; }
+die() {
+    printf '[ites] 错误：%s\n' "$*" >&2
+    exit 1
+}
+q() { printf '%q' "$1"; }
+
+# 配置文件（可选）。配置文件里的 ITES_* 不会覆盖已经存在的环境变量。
+load_config() {
+    local cfg="${ITES_CONFIG:-/etc/ites/ites.conf}"
+    ITES_CONFIG="$cfg"
+    [ -f "$cfg" ] || return 0
+    [ -r "$cfg" ] || {
+        warn "配置文件不可读（需要 root？）: $cfg"
+        return 0
+    }
+    debug_log "加载配置: $cfg"
+    local -A env_snapshot=()
+    local v
+    while IFS= read -r v; do
+        if [ -n "${!v+x}" ]; then
+            env_snapshot["$v"]="${!v}"
+        fi
+    done < <(compgen -v | grep '^ITES_' || true)
+    # shellcheck disable=SC1090
+    if ! . "$cfg"; then
+        warn "配置加载失败: $cfg"
+        return 0
+    fi
+    for v in "${!env_snapshot[@]}"; do
+        printf -v "$v" '%s' "${env_snapshot[$v]}"
+    done
+}
+
+load_config
+
+# 默认值
+PORT="${ITES_PORT:-8000}"
+WORKERS="${ITES_WORKERS:-3}"
+INSTALL_DIR="${ITES_INSTALL_DIR:-/usr/local/bin}"
+INSTALLED_BIN="$INSTALL_DIR/ites"
+BT_PANEL="${ITES_BT_PANEL:-/www/server/panel}"
+BT_PYTHON="${ITES_BT_PYTHON:-$BT_PANEL/pyenv/bin/python}"
+BT_PROJECT_DIR="${ITES_BT_PROJECT_DIR:-/www/server/python_project}"
+BACKUP_DIR="${ITES_BACKUP_DIR:-/var/backups/ites}"
+BACKUP_KEEP="${ITES_BACKUP_KEEP:-20}"
+NGINX_BACKUP_DIR="${ITES_NGINX_BACKUP_DIR:-/var/backups/ites/nginx}"
+
+case "$PORT" in
+    ''|*[!0-9]*) die "ITES_PORT 必须是数字（当前: $PORT）" ;;
+esac
+case "$WORKERS" in
+    ''|*[!0-9]*) die "ITES_WORKERS 必须是数字（当前: $WORKERS）" ;;
+esac
+case "$BACKUP_KEEP" in
+    ''|*[!0-9]*) die "ITES_BACKUP_KEEP 必须是数字（当前: $BACKUP_KEEP）" ;;
+esac
+
+# 全局解析结果
+ROOT=""
+ITES_USER=""
+VENV=""
+PY=""
+SITE=""
+WEB_ROOT=""
+DEPLOY_MODE=""
+BT_PROJECT=""
+NGINX_BIN=""
+NGINX_CONF=""
+LOG_DIR=""
+LAST_NGINX_BACKUP=""
+
+require_root() {
+    local action="${1:-${CMD:-ites}}"
+    if [ "$(id -u)" -ne 0 ]; then
+        die "$action 需要 root 权限，请使用 sudo ites $action"
+    fi
+}
+
+is_project_root() {
+    [ -n "${1:-}" ] && [ -f "$1/wsgi.py" ] && [ -f "$1/frontend/package.json" ] && [ -f "$1/backend/__init__.py" ]
+}
+
+resolve_root() {
+    if [ -n "${ITES_ROOT:-}" ]; then
+        if is_project_root "$ITES_ROOT"; then
+            readlink -f "$ITES_ROOT" 2>/dev/null || printf '%s\n' "$ITES_ROOT"
+            return 0
+        fi
+        echo "[ites] 错误：ITES_ROOT=$ITES_ROOT 不是有效项目根（缺 wsgi.py / frontend/package.json / backend/__init__.py）" >&2
+        return 1
+    fi
+
+    local candidates=()
+    candidates+=("$SCRIPT_DIR")
+    candidates+=("$(dirname "$SCRIPT_DIR")")
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        candidates+=("/home/$SUDO_USER/ites-server" "/home/$SUDO_USER/ites")
+    fi
+    candidates+=("$HOME/ites-server" "/root/ites-server" "/opt/ites-server" "/srv/ites-server" "/www/wwwroot/ites-server")
+    local d
+    for d in /home/*/ites-server /www/wwwroot/*; do
+        if [ -d "$d" ]; then
+            candidates+=("$d")
+        fi
+    done
+
+    local c real
+    for c in "${candidates[@]}"; do
+        [ -n "$c" ] || continue
+        real="$(readlink -f "$c" 2>/dev/null || printf '%s' "$c")"
+        if is_project_root "$real"; then
+            printf '%s\n' "$real"
+            return 0
+        fi
+    done
+
+    echo "[ites] 错误：找不到 ITES 项目目录。已尝试：" >&2
+    for c in "${candidates[@]}"; do printf '  %s\n' "$c" >&2; done
+    echo "请设置 ITES_ROOT=/path/to/ites-server 或写入 $ITES_CONFIG" >&2
+    return 1
+}
+
+resolve_user() {
+    local u="${ITES_USER:-}"
+    if [ -z "$u" ] && [ -d "$ROOT" ]; then
+        local owner
+        owner="$(stat -c %U "$ROOT" 2>/dev/null || true)"
+        if [ -n "$owner" ] && [ "$owner" != "root" ]; then
+            u="$owner"
+        fi
+    fi
+    if [ -z "$u" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        u="$SUDO_USER"
+    fi
+    if [ -z "$u" ]; then
+        if id www >/dev/null 2>&1; then
+            u="www"
+        elif id www-data >/dev/null 2>&1; then
+            u="www-data"
+        else
+            u="$(id -un)"
+        fi
+    fi
+    if ! id "$u" >/dev/null 2>&1; then
+        echo "[ites] 错误：ITES_USER=$u 不存在" >&2
+        return 1
+    fi
+    printf '%s\n' "$u"
+}
+
+resolve_venv() {
+    local candidates=()
+    [ -n "${ITES_VENV:-}" ] && candidates+=("$ITES_VENV")
+    candidates+=("$ROOT/.venv" "$ROOT/venv")
+    local v
+    for v in "${candidates[@]}"; do
+        if [ -x "$v/bin/python" ]; then
+            printf '%s\n' "$v"
+            return 0
+        fi
+    done
+    return 1
+}
+
+has_bt() {
+    [ -d "$BT_PANEL" ]
+}
+
+is_bt() {
+    has_bt && [ -x "$BT_PYTHON" ]
+}
+
+detect_bt_project() {
+    [ -d "$BT_PANEL" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$ROOT" "$BT_PANEL" <<'PY' 2>/dev/null || true
+import os
+import sqlite3
+import sys
+
+root = os.path.realpath(sys.argv[1])
+panel = sys.argv[2]
+dbs = [os.path.join(panel, "data/db/site.db"), os.path.join(panel, "data/default.db")]
+for db in dbs:
+    if not os.path.exists(db):
+        continue
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        con.row_factory = sqlite3.Row
+        for row in con.execute("select name, path, project_type from sites"):
+            if (row["project_type"] or "").lower() != "python":
+                continue
+            if os.path.realpath(row["path"] or "") == root:
+                print(row["name"])
+                sys.exit(0)
+    except Exception:
+        pass
+sys.exit(1)
+PY
+}
+
+detect_bt_html_site() {
+    [ -d "$BT_PANEL" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$BT_PANEL" "${ITES_SITE:-}" "${ITES_WEB_ROOT:-}" <<'PY' 2>/dev/null || true
+import os
+import sqlite3
+import sys
+
+panel, want_site, want_root = sys.argv[1], sys.argv[2], sys.argv[3]
+dbs = [os.path.join(panel, "data/db/site.db"), os.path.join(panel, "data/default.db")]
+rows = []
+for db in dbs:
+    if not os.path.exists(db):
+        continue
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        con.row_factory = sqlite3.Row
+        for row in con.execute("select name, path, project_type from sites"):
+            if (row["project_type"] or "").lower() != "html":
+                continue
+            rows.append((row["name"], row["path"]))
+    except Exception:
+        pass
+
+if not rows:
+    sys.exit(1)
+if want_site:
+    for name, path in rows:
+        if name == want_site:
+            print("%s\t%s" % (name, path))
+            sys.exit(0)
+if want_root:
+    root = os.path.realpath(want_root)
+    for name, path in rows:
+        if os.path.realpath(path or "") == root:
+            print("%s\t%s" % (name, path))
+            sys.exit(0)
+if len(rows) == 1:
+    print("%s\t%s" % rows[0])
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+resolve_deploy_mode() {
+    local root="$1"
+    local web="$2"
+    local dist="$root/frontend/dist"
+    local mode="${ITES_DEPLOY_MODE:-}"
+    if [ -n "$mode" ]; then
+        case "$mode" in
+            inplace|copy)
+                printf '%s\n' "$mode"
+                return 0
+                ;;
+            *)
+                echo "[ites] 错误：ITES_DEPLOY_MODE 只能是 inplace 或 copy（当前: $mode）" >&2
+                return 1
+                ;;
+        esac
+    fi
+    if [ -n "$web" ] && [ "$(readlink -f "$web" 2>/dev/null || printf '%s' "$web")" = "$(readlink -f "$dist" 2>/dev/null || printf '%s' "$dist")" ]; then
+        printf 'inplace\n'
+    else
+        printf 'copy\n'
+    fi
+}
+
+resolve_site_and_web_root() {
+    local detected="" name="" path=""
+    detected="$(detect_bt_html_site || true)"
+    if [ -n "$detected" ]; then
+        name="${detected%%$'\t'*}"
+        path="${detected#*$'\t'}"
+    fi
+
+    SITE="${ITES_SITE:-$name}"
+    WEB_ROOT="${ITES_WEB_ROOT:-$path}"
+
+    if [ -z "$SITE" ] && [ -n "$WEB_ROOT" ]; then
+        local base
+        base="$(basename "$WEB_ROOT")"
+        case "$base" in
+            *.*) SITE="$base" ;;
+        esac
+    fi
+    if [ -z "$WEB_ROOT" ] && [ -n "$SITE" ]; then
+        WEB_ROOT="/www/wwwroot/$SITE"
+    fi
+    DEPLOY_MODE="$(resolve_deploy_mode "$ROOT" "$WEB_ROOT")" || exit 1
+}
+
+resolve_nginx_bin() {
+    if [ -n "${ITES_NGINX_BIN:-}" ]; then
+        printf '%s\n' "$ITES_NGINX_BIN"
+        return 0
+    fi
+    if [ -x /www/server/nginx/sbin/nginx ]; then
+        printf '%s\n' /www/server/nginx/sbin/nginx
+        return 0
+    fi
+    if command -v nginx >/dev/null 2>&1; then
+        command -v nginx
+        return 0
+    fi
+    return 1
+}
+
+resolve_nginx_conf() {
+    if [ -n "${ITES_NGINX_CONF:-}" ]; then
+        printf '%s\n' "$ITES_NGINX_CONF"
+        return 0
+    fi
+    if [ -f /www/server/nginx/conf/nginx.conf ]; then
+        printf '%s\n' /www/server/nginx/conf/nginx.conf
+        return 0
+    fi
+    return 1
+}
+
+bt_pid_file() {
+    printf '%s\n' "$BT_PROJECT_DIR/vhost/pids/$BT_PROJECT.pid"
+}
+
+bt_running_pids() {
+    [ -n "$BT_PROJECT" ] || return 1
+    local pid_file pid
+    pid_file="$(bt_pid_file)"
+    [ -f "$pid_file" ] || return 1
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    case "$pid" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    kill -0 "$pid" 2>/dev/null || return 1
+    printf '%s\n' "$pid"
+}
+
+run_as_user() {
+    local script="$1"
+    if [ "$ITES_USER" = "root" ] || [ "$(id -un)" = "$ITES_USER" ]; then
+        bash -lc "$script"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo -u "$ITES_USER" -H bash -lc "$script"
+    else
+        su -s /bin/bash -c "$script" "$ITES_USER"
+    fi
+}
+
+detect_node_dir() {
+    local d
+    for d in $(ls -d /home/*/.nvm/versions/node/*/bin 2>/dev/null | sort -V -r) \
+             $(ls -d /root/.nvm/versions/node/*/bin 2>/dev/null | sort -V -r) \
+             /usr/local/bin /usr/bin; do
+        if [ -x "$d/node" ] && [ -x "$d/npm" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+node_prefix() {
+    if [ -n "${ITES_NODE_BIN:-}" ]; then
+        printf 'export PATH=%q:$PATH; ' "$ITES_NODE_BIN"
+        return 0
+    fi
+    if [ -n "${ITES_NVM_DIR:-}" ]; then
+        printf 'export NVM_DIR=%q; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; ' "$ITES_NVM_DIR"
+        return 0
+    fi
+    local d
+    d="$(detect_node_dir || true)"
+    if [ -n "$d" ]; then
+        printf 'export PATH=%q:$PATH; ' "$d"
+        return 0
+    fi
+    return 1
+}
+
+port_listening() {
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | awk -v p=":$PORT" '$4 ~ p"$" { found = 1 } END { exit !found }'
+    else
+        (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
+    fi
+}
+
+health_check() {
+    local timeout="${1:-60}"
+    local url="http://127.0.0.1:$PORT/api/health"
+    local i body=""
+    for ((i = 0; i < timeout; i++)); do
+        body=""
+        if command -v curl >/dev/null 2>&1; then
+            body="$(curl -fsS --max-time 2 "$url" 2>/dev/null || true)"
+        elif command -v wget >/dev/null 2>&1; then
+            body="$(wget -qO- --timeout=2 "$url" 2>/dev/null || true)"
+        else
+            port_listening && return 0
+        fi
+        if printf '%s' "$body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+git_head() {
+    local out=""
+    out="$(run_as_user "git -C $(q "$ROOT") log -1 --format='%h %s' 2>/dev/null" || true)"
+    if [ -n "$out" ]; then
+        printf '%s\n' "$out"
+    else
+        echo 'N/A'
+    fi
+}
+
+git_dirty_tracked() {
+    local out=""
+    out="$(run_as_user "git -C $(q "$ROOT") status --porcelain --untracked-files=no 2>/dev/null" || true)"
+    [ -n "$out" ]
+}
+
+atomic_copy() {
+    local src="$1"
+    local dest="$2"
+    local mode="${3:-755}"
+    local dir tmp
+    [ -f "$src" ] || {
+        echo "[ites] 错误：源文件不存在: $src" >&2
+        return 1
+    }
+    if [ -f "$dest" ] && cmp -s "$src" "$dest"; then
+        return 0
+    fi
+    dir="$(dirname "$dest")"
+    mkdir -p "$dir" || return 1
+    tmp="$(mktemp "$dir/.ites.XXXXXX")" || return 1
+    if ! cp "$src" "$tmp"; then
+        rm -f "$tmp"
+        echo "[ites] 错误：复制到临时文件失败" >&2
+        return 1
+    fi
+    chmod "$mode" "$tmp" || {
+        rm -f "$tmp"
+        return 1
+    }
+    if ! mv -f "$tmp" "$dest"; then
+        rm -f "$tmp"
+        echo "[ites] 错误：替换 $dest 失败" >&2
+        return 1
+    fi
+}
+
+write_atomic() {
+    local src="$1"
+    local dest="$2"
+    local mode="${3:-644}"
+    local dir tmp
+    dir="$(dirname "$dest")"
+    mkdir -p "$dir" || return 1
+    tmp="$(mktemp "$dir/.ites.XXXXXX")" || return 1
+    if ! cat "$src" >"$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod "$mode" "$tmp" || {
+        rm -f "$tmp"
+        return 1
+    }
+    if ! mv -f "$tmp" "$dest"; then
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
+refresh_installed() {
+    [ "${ITES_REFRESH_INSTALLED:-1}" = "1" ] || return 0
+    [ -f "$INSTALLED_BIN" ] || return 0
+    local src="$SCRIPT_PATH"
+    if [ -n "${ROOT:-}" ] && [ -f "$ROOT/ites" ]; then
+        src="$ROOT/ites"
+    fi
+    local src_real dest_real
+    src_real="$(readlink -f "$src" 2>/dev/null || printf '%s' "$src")"
+    dest_real="$(readlink -f "$INSTALLED_BIN" 2>/dev/null || printf '%s' "$INSTALLED_BIN")"
+    [ "$src_real" = "$dest_real" ] && return 0
+    if cmp -s "$src" "$INSTALLED_BIN"; then
+        return 0
+    fi
+    echo "[ites] 刷新已安装脚本: $INSTALLED_BIN"
+    atomic_copy "$src" "$INSTALLED_BIN" 755 || echo "[ites] 警告：刷新已安装脚本失败" >&2
+}
+
+# ---------- 前端 ----------
+
+build_frontend() {
+    local frontend="$ROOT/frontend"
+    local dist="$frontend/dist"
+    local new_dir="$frontend/dist.new"
+    local old_dir="$frontend/dist.old"
+    local prefix=""
+    prefix="$(node_prefix || true)"
+
+    echo "[ites] 检查前端构建环境..."
+    if ! run_as_user "${prefix}command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1"; then
+        die "找不到 node/npm。请安装 Node.js，或设置 ITES_NVM_DIR / ITES_NODE_BIN。"
+    fi
+
+    local npm_install="npm install"
+    [ "${ITES_NPM_CI:-0}" = "1" ] && npm_install="npm ci"
+    if [ "${ITES_SKIP_NPM_INSTALL:-0}" = "1" ]; then
+        echo "[ites] 跳过 npm install（ITES_SKIP_NPM_INSTALL=1）"
+    else
+        echo "[ites] 安装前端依赖..."
+        if ! run_as_user "cd $(q "$frontend") && ${prefix}${npm_install}"; then
+            die "前端依赖安装失败，已保留线上现有产物"
+        fi
+    fi
+
+    echo "[ites] 构建前端..."
+    rm -rf "$new_dir"
+    if ! run_as_user "cd $(q "$frontend") && ${prefix}npm run build -- --outDir dist.new"; then
+        echo "[ites] 错误：前端构建失败，已保留线上现有产物（$dist 未改动）"
+        rm -rf "$new_dir"
+        return 1
+    fi
+    if [ ! -f "$new_dir/index.html" ]; then
+        echo "[ites] 错误：构建产物缺少 index.html，已保留线上现有产物"
+        rm -rf "$new_dir"
+        return 1
+    fi
+
+    # ACME 校验目录不能随构建消失
+    if [ -d "$dist/.well-known" ]; then
+        echo "[ites] 保留 ACME 校验目录..."
+        rm -rf "$new_dir/.well-known"
+        mv "$dist/.well-known" "$new_dir/.well-known"
+    fi
+
+    rm -rf "$old_dir"
+    if [ -d "$dist" ]; then
+        mv "$dist" "$old_dir"
+    fi
+    if ! mv "$new_dir" "$dist"; then
+        echo "[ites] 错误：替换 dist 失败，回滚"
+        [ -d "$old_dir" ] && mv "$old_dir" "$dist"
+        return 1
+    fi
+    rm -rf "$old_dir"
+    echo "[ites] 前端已更新"
+}
+
+deploy_frontend() {
+    local dist="$ROOT/frontend/dist"
+    if [ ! -f "$dist/index.html" ]; then
+        die "$dist/index.html 不存在，无法部署（请先构建前端）"
+    fi
+
+    if [ "$DEPLOY_MODE" = "inplace" ]; then
+        local dist_real web_real
+        dist_real="$(readlink -f "$dist" 2>/dev/null || printf '%s' "$dist")"
+        web_real="$(readlink -f "$WEB_ROOT" 2>/dev/null || printf '%s' "$WEB_ROOT")"
+        if [ "$dist_real" != "$web_real" ]; then
+            die "inplace 模式要求站点根等于 $dist（当前站点根: $WEB_ROOT）"
+        fi
+        echo "[ites] inplace 模式：站点根即 $dist，无需同步"
+        return 0
+    fi
+
+    if [ -z "$WEB_ROOT" ] || [ "$WEB_ROOT" = "/" ]; then
+        die "copy 模式需要 ITES_WEB_ROOT（当前为空）"
+    fi
+    case "$WEB_ROOT" in
+        "$ROOT"|"$ROOT"/*)
+            die "站点根不能位于项目目录内（$WEB_ROOT），拒绝同步"
+            ;;
+    esac
+    if [[ "$dist" == "$WEB_ROOT"/* ]]; then
+        die "站点根 $WEB_ROOT 是 dist 的父目录，拒绝同步"
+    fi
+
+    if [ ! -d "$WEB_ROOT" ]; then
+        echo "[ites] 创建站点目录: $WEB_ROOT"
+        mkdir -p "$WEB_ROOT"
+    fi
+
+    echo "[ites] 同步前端到站点目录: $WEB_ROOT"
+    if command -v rsync >/dev/null 2>&1; then
+        # 宝塔会给站点根的 .user.ini 加 chattr +i；.well-known 是 ACME 校验目录。
+        if ! rsync -a --delete --exclude='/.well-known/' --exclude='/.user.ini' --exclude='/.htaccess' "$dist/" "$WEB_ROOT/"; then
+            die "rsync 同步失败"
+        fi
+    else
+        warn "未找到 rsync，使用 cp（不会清理旧 assets）"
+        if ! cp -a "$dist/." "$WEB_ROOT/"; then
+            die "cp 同步失败"
+        fi
+    fi
+    echo "[ites] 前端已同步到站点目录"
+}
+
+# ---------- 后端 ----------
+
+bt_restart() {
+    [ -x "$BT_PYTHON" ] || return 1
+    [ -n "$BT_PROJECT" ] || return 1
+    local out
+    out="$(timeout 120 env ITES_BT_PANEL="$BT_PANEL" ITES_BT_PROJECT="$BT_PROJECT" "$BT_PYTHON" - <<'PY' 2>&1
+import json
+import os
+import sys
+
+panel = os.environ.get("ITES_BT_PANEL", "/www/server/panel")
+name = os.environ["ITES_BT_PROJECT"]
+os.chdir(panel)
+sys.path.insert(0, panel)
+sys.path.insert(0, os.path.join(panel, "class"))
+from projectModel.pythonModel import main
+
+class Get:
+    pass
+
+g = Get()
+g.name = name
+g.project_name = name
+res = main().restart_project(g)
+print(json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else res)
+sys.exit(0 if isinstance(res, dict) and res.get("status") else 1)
+PY
+)" || {
+        printf '%s\n' "$out" >&2
+        return 1
+    }
+    debug_log "面板重启返回: $out"
+    return 0
+}
+
+direct_restart_backend() {
+    local pid_file pid old_pids cmd_script log_file envs
+    if [ -d "$BT_PROJECT_DIR/vhost/pids" ]; then
+        pid_file="$(bt_pid_file)"
+    else
+        pid_file="/tmp/ites-gunicorn.pid"
+    fi
+    old_pids=""
+    if [ -f "$pid_file" ]; then
+        pid="$(cat "$pid_file" 2>/dev/null || true)"
+        case "$pid" in
+            ''|*[!0-9]*) ;;
+            *)
+                if kill -0 "$pid" 2>/dev/null; then
+                    old_pids="$pid"
+                fi
+                ;;
+        esac
+    fi
+    if [ -z "$old_pids" ]; then
+        old_pids="$(pgrep -f "$ROOT.*wsgi:app" 2>/dev/null || true)"
+    fi
+    if [ -n "$old_pids" ]; then
+        echo "[ites] 停止旧进程: $old_pids"
+        # shellcheck disable=SC2086
+        kill $old_pids 2>/dev/null || true
+        local i
+        for i in $(seq 1 10); do
+            local alive=0 p
+            for p in $old_pids; do
+                kill -0 "$p" 2>/dev/null && alive=1
+            done
+            [ "$alive" -eq 0 ] && break
+            sleep 1
+        done
+        # shellcheck disable=SC2086
+        kill -9 $old_pids 2>/dev/null || true
+    fi
+
+    cmd_script="$BT_PROJECT_DIR/vhost/scripts/${BT_PROJECT}_cmd.sh"
+    if [ -n "$BT_PROJECT" ] && [ -f "$cmd_script" ]; then
+        echo "[ites] 使用宝塔项目脚本启动: $cmd_script"
+        run_as_user "bash $(q "$cmd_script")" || return 1
+        return 0
+    fi
+
+    [ -n "$VENV" ] || {
+        echo "[ites] 错误：找不到 Python venv" >&2
+        return 1
+    }
+    LOG_DIR="${ITES_LOG_DIR:-$ROOT/backend/logs}"
+    mkdir -p "$LOG_DIR"
+    mkdir -p "$(dirname "$pid_file")"
+    log_file="$LOG_DIR/gunicorn.log"
+    envs=""
+    if [ -f "$ROOT/.env" ]; then
+        envs="set -a; . $(q "$ROOT/.env"); set +a; "
+    fi
+    echo "[ites] 直接启动 gunicorn..."
+    run_as_user "${envs}cd $(q "$ROOT") && nohup $(q "$VENV/bin/gunicorn") --workers $WORKERS --bind 127.0.0.1:$PORT --access-logfile - --error-logfile - wsgi:app >> $(q "$log_file") 2>&1 & echo \$! > $(q "$pid_file")"
+}
+
+restart_backend() {
+    require_root
+    if is_bt && [ -n "$BT_PROJECT" ]; then
+        echo "[ites] 通过宝塔面板重启 Python 项目: $BT_PROJECT"
+        if ! bt_restart; then
+            echo "[ites] 错误：宝塔面板重启失败（不自动回退，避免与面板托管冲突）" >&2
+            return 1
+        fi
+        if health_check 60; then
+            echo "[ites] 后端已启动 (PID: $(bt_running_pids 2>/dev/null || echo unknown))"
+            return 0
+        fi
+        echo "[ites] 错误：后端重启后 /api/health 未通过" >&2
+        local log_path
+        log_path="$(resolve_log_path || true)"
+        if [ -n "$log_path" ] && [ -f "$log_path" ]; then
+            tail -n 40 "$log_path" >&2 || true
+        fi
+        return 1
+    fi
+
+    if systemctl list-unit-files 2>/dev/null | grep -q '^ites-api\.service'; then
+        echo "[ites] 通过 systemd 重启: ites-api"
+        systemctl restart ites-api || return 1
+        if health_check 60; then
+            echo "[ites] 后端已启动"
+            return 0
+        fi
+        echo "[ites] 错误：systemd 重启后 /api/health 未通过" >&2
+        return 1
+    fi
+
+    direct_restart_backend || return 1
+    if health_check 60; then
+        echo "[ites] 后端已启动 (PID: $(cat "$(bt_pid_file)" 2>/dev/null || echo unknown))"
+        return 0
+    fi
+    echo "[ites] 错误：后端启动后 /api/health 未通过" >&2
+    return 1
+}
+
+# ---------- Nginx ----------
+
+default_nginx_mode() {
+    if has_bt; then
+        printf 'extension\n'
+    else
+        printf 'standard\n'
+    fi
+}
+
+standard_nginx_target() {
+    if [ -d /etc/nginx/sites-available ]; then
+        printf '%s\n' /etc/nginx/sites-available/ites-server
+    else
+        printf '%s\n' /etc/nginx/conf.d/ites-server.conf
+    fi
+}
+
+standard_nginx_link() {
+    if [ -d /etc/nginx/sites-available ]; then
+        printf '%s\n' /etc/nginx/sites-enabled/ites-server
+    fi
+}
+
+find_bt_site_conf() {
+    local site="$1" f esc
+    [ -n "$site" ] || return 1
+    esc="$(printf '%s' "$site" | sed 's/[][\\.*^$()+?{|]/\\&/g')"
+    for f in "$BT_PANEL"/vhost/nginx/*.conf; do
+        [ -f "$f" ] || continue
+        if grep -Eq "server_name[^;]*${esc}" "$f" 2>/dev/null; then
+            printf '%s\n' "$f"
+            return 0
+        fi
+    done
+    return 1
+}
+
+backup_nginx_file() {
+    local file="$1"
+    local site="$2"
+    [ -f "$file" ] || return 0
+    mkdir -p "$NGINX_BACKUP_DIR" || return 1
+    chmod 700 "$NGINX_BACKUP_DIR" 2>/dev/null || true
+    local base ts dest
+    base="$(basename "$file" .conf)"
+    ts="$(date +%Y%m%d-%H%M%S)"
+    dest="$NGINX_BACKUP_DIR/${site:-unknown}-${base}-${ts}.conf"
+    cp -p "$file" "$dest" || return 1
+    LAST_NGINX_BACKUP="$dest"
+    # 只保留最近 20 份
+    { ls -1t "$NGINX_BACKUP_DIR"/*.conf 2>/dev/null || true; } | tail -n +21 | while IFS= read -r f; do
+        rm -f -- "$f"
+    done
+}
+
+restore_nginx_backup() {
+    local target="$1"
+    if [ -n "${LAST_NGINX_BACKUP:-}" ] && [ -f "$LAST_NGINX_BACKUP" ]; then
+        cp -p "$LAST_NGINX_BACKUP" "$target"
+        echo "[ites] 已回滚: $target"
+    else
+        rm -f "$target"
+        echo "[ites] 已删除新写入的文件: $target"
+    fi
+}
+
+nginx_test() {
+    [ -n "$NGINX_BIN" ] || {
+        warn "找不到 nginx，跳过语法校验"
+        return 0
+    }
+    local args=(-t)
+    [ -n "$NGINX_CONF" ] && args=(-t -c "$NGINX_CONF")
+    "$NGINX_BIN" "${args[@]}"
+}
+
+nginx_reload() {
+    [ -n "$NGINX_BIN" ] || return 1
+    if [ -n "$NGINX_CONF" ]; then
+        "$NGINX_BIN" -c "$NGINX_CONF" -s reload
+    elif systemctl is-active --quiet nginx 2>/dev/null; then
+        systemctl reload nginx
+    else
+        "$NGINX_BIN" -s reload
+    fi
+}
+
+extract_custom_block() {
+    local file="$1"
+    python3 - "$file" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"(?ms)^[ \t]*##\s*ITES CUSTOM START\s*##[ \t]*\n(.*?)^[ \t]*##\s*ITES CUSTOM END\s*##[ \t]*$", text)
+if not m:
+    sys.exit(3)
+sys.stdout.write(m.group(1).strip("\n"))
+PY
+}
+
+nginx_extension_apply() {
+    local target="$1"
+    local source="$2"
+    local action="$3"
+    local site="$4"
+
+    if [ "$action" = "diff" ]; then
+        if [ ! -f "$target" ]; then
+            echo "[ites] 未安装：$target"
+            return 2
+        fi
+        if cmp -s "$source" "$target"; then
+            echo "[ites] 已是最新：$target"
+            return 0
+        fi
+        diff -u "$target" "$source" || true
+        return 1
+    fi
+
+    if [ -f "$target" ] && cmp -s "$source" "$target"; then
+        echo "[ites] 已是最新：$target"
+        return 0
+    fi
+    backup_nginx_file "$target" "$site" || return 1
+    if ! write_atomic "$source" "$target" 644; then
+        echo "[ites] 错误：写入 $target 失败" >&2
+        return 1
+    fi
+    if ! nginx_test; then
+        echo "[ites] 错误：nginx 配置校验失败，正在回滚" >&2
+        restore_nginx_backup "$target"
+        return 1
+    fi
+    echo "[ites] 已写入 $target"
+    return 0
+}
+
+nginx_inplace_apply() {
+    local target="$1"
+    local source="$2"
+    local action="$3"
+    local site="$4"
+
+    if [ "$action" = "diff" ]; then
+        if [ ! -f "$target" ]; then
+            echo "[ites] 未找到站点配置：$target"
+            return 2
+        fi
+        if ! grep -q 'ITES CUSTOM START' "$target"; then
+            echo "[ites] 未安装（主配置缺少 ## ITES CUSTOM START ## / ## ITES CUSTOM END ##）"
+            return 2
+        fi
+        local expected current
+        expected="$(extract_custom_block "$source" || true)"
+        current="$(extract_custom_block "$target" || true)"
+        if [ "$expected" = "$current" ]; then
+            echo "[ites] 已是最新：$target"
+            return 0
+        fi
+        diff -u <(printf '%s\n' "$current") <(printf '%s\n' "$expected") || true
+        return 1
+    fi
+
+    if ! grep -q 'ITES CUSTOM START' "$target"; then
+        cat >&2 <<EOF
+[ites] 错误：站点配置缺少 marker。
+请在 $target 的 server { } 内加入下面两行（只加一次），再重新运行：
+  ## ITES CUSTOM START ##
+  ## ITES CUSTOM END ##
+EOF
+        return 1
+    fi
+
+    backup_nginx_file "$target" "$site" || return 1
+    local tmp
+    tmp="$(mktemp "$(dirname "$target")/.ites.XXXXXX")" || return 1
+    if ! python3 - "$target" "$source" "$tmp" <<'PY'
+import re
+import sys
+
+target, source, out = sys.argv[1:4]
+text = open(target, encoding="utf-8").read()
+src = open(source, encoding="utf-8").read()
+
+m = re.search(r"(?ms)^[ \t]*##\s*ITES CUSTOM START\s*##[ \t]*\n(.*?)^[ \t]*##\s*ITES CUSTOM END\s*##[ \t]*$", src)
+inner = m.group(1) if m else src
+
+pat = re.compile(r"(?ms)^[ \t]*##\s*ITES CUSTOM START\s*##[ \t]*\n.*?^[ \t]*##\s*ITES CUSTOM END\s*##[ \t]*$")
+if not pat.search(text):
+    sys.exit(3)
+
+replacement = "## ITES CUSTOM START ##\n" + inner.strip("\n") + "\n## ITES CUSTOM END ##"
+new = pat.sub(lambda _: replacement, text, count=1)
+open(out, "w", encoding="utf-8").write(new)
+PY
+    then
+        rm -f "$tmp"
+        echo "[ites] 错误：替换自定义块失败" >&2
+        return 1
+    fi
+    chmod --reference="$target" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+    if ! mv -f "$tmp" "$target"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! nginx_test; then
+        echo "[ites] 错误：nginx 配置校验失败，正在回滚" >&2
+        restore_nginx_backup "$target"
+        return 1
+    fi
+    echo "[ites] 已更新自定义块：$target"
+    return 0
+}
+
+nginx_standard_apply() {
+    local target="$1"
+    local source="$2"
+    local action="$3"
+    local link
+    link="$(standard_nginx_link || true)"
+
+    if [ "$action" = "diff" ]; then
+        if [ ! -f "$target" ]; then
+            echo "[ites] 未安装：$target"
+            return 2
+        fi
+        if cmp -s "$source" "$target"; then
+            echo "[ites] 已是最新：$target"
+            return 0
+        fi
+        diff -u "$target" "$source" || true
+        return 1
+    fi
+
+    if [ -f "$target" ] && cmp -s "$source" "$target"; then
+        if [ -n "$link" ] && [ ! -e "$link" ]; then
+            mkdir -p "$(dirname "$link")"
+            ln -sfn "$target" "$link"
+            echo "[ites] 已创建软链接：$link"
+        fi
+        echo "[ites] 已是最新：$target"
+        return 0
+    fi
+
+    backup_nginx_file "$target" "ites-server" || return 1
+    if ! write_atomic "$source" "$target" 644; then
+        echo "[ites] 错误：写入 $target 失败" >&2
+        return 1
+    fi
+    if [ -n "$link" ]; then
+        mkdir -p "$(dirname "$link")"
+        ln -sfn "$target" "$link"
+    fi
+    if ! nginx_test; then
+        echo "[ites] 错误：nginx 配置校验失败，正在回滚" >&2
+        restore_nginx_backup "$target"
+        [ -n "$link" ] && rm -f "$link"
+        return 1
+    fi
+    echo "[ites] 已写入 $target"
+    return 0
+}
+
+nginx_state_text() {
+    local mode target source
+    mode="$(default_nginx_mode)"
+    if [ "$mode" = "extension" ] && [ -n "$SITE" ]; then
+        target="$BT_PANEL/vhost/nginx/extension/$SITE/ites-custom.conf"
+        source="$ROOT/deploy/nginx-custom.conf"
+    elif [ "$mode" = "standard" ]; then
+        target="$(standard_nginx_target)"
+        source="$ROOT/deploy/nginx.conf"
+    else
+        printf '未识别\n'
+        return 0
+    fi
+    if [ ! -f "$target" ]; then
+        printf '未安装\n'
+    elif cmp -s "$source" "$target" 2>/dev/null; then
+        printf '已安装\n'
+    else
+        printf '已安装（与仓库有差异）\n'
+    fi
+}
+
+cmd_nginx() {
+    require_root
+    local do_diff=0
+    local mode=""
+    local site=""
+    local file=""
+    local i=1
+    while [ "$i" -lt "${#ARGS[@]}" ]; do
+        local arg="${ARGS[$i]}"
+        case "$arg" in
+            --diff) do_diff=1 ;;
+            --extension) mode="extension" ;;
+            --inplace) mode="inplace" ;;
+            --all) ;;
+            --site)
+                i=$((i + 1))
+                site="${ARGS[$i]:-}"
+                ;;
+            --site=*) site="${arg#*=}" ;;
+            --file)
+                i=$((i + 1))
+                file="${ARGS[$i]:-}"
+                ;;
+            --file=*) file="${arg#*=}" ;;
+            *)
+                echo "[ites] 未知参数：$arg" >&2
+                echo "  用法：sudo ites nginx [--diff] [--all] [--inplace|--extension] [--site 域名] [--file 路径]" >&2
+                return 1
+                ;;
+        esac
+        i=$((i + 1))
+    done
+
+    if [ -n "$site" ]; then
+        SITE="$site"
+    fi
+    [ -n "$mode" ] || mode="$(default_nginx_mode)"
+
+    if [ "$mode" = "extension" ] && [ ! -d "$BT_PANEL" ]; then
+        die "未检测到宝塔面板，无法使用 extension 模式"
+    fi
+
+    if [ -z "$file" ]; then
+        case "$mode" in
+            standard) file="$ROOT/deploy/nginx.conf" ;;
+            *) file="$ROOT/deploy/nginx-custom.conf" ;;
+        esac
+    else
+        case "$file" in
+            /*) ;;
+            *) file="$(cd "$(dirname "$file")" && pwd)/$(basename "$file")" ;;
+        esac
+    fi
+    if [ ! -f "$file" ]; then
+        die "找不到自定义块源文件：$file"
+    fi
+
+    local target=""
+    if [ "$mode" = "extension" ]; then
+        [ -n "$SITE" ] || die "无法确定站点，请用 --site <域名>（或设置 ITES_SITE）"
+        target="$BT_PANEL/vhost/nginx/extension/$SITE/ites-custom.conf"
+    elif [ "$mode" = "inplace" ]; then
+        [ -n "$SITE" ] || die "无法确定站点，请用 --site <域名>（或设置 ITES_SITE）"
+        target="$(find_bt_site_conf "$SITE" || true)"
+        [ -n "$target" ] || die "找不到站点 $SITE 的主配置（$BT_PANEL/vhost/nginx/*.conf）"
+    else
+        target="$(standard_nginx_target)"
+    fi
+
+    local action="apply"
+    [ "$do_diff" -eq 1 ] && action="diff"
+
+    local rc=0
+    set +e
+    if [ "$mode" = "extension" ]; then
+        nginx_extension_apply "$target" "$file" "$action" "$SITE"
+        rc=$?
+    elif [ "$mode" = "inplace" ]; then
+        nginx_inplace_apply "$target" "$file" "$action" "$SITE"
+        rc=$?
+    else
+        nginx_standard_apply "$target" "$file" "$action"
+        rc=$?
+    fi
+    set -e
+
+    if [ "$do_diff" -eq 1 ]; then
+        exit "$rc"
+    fi
+    [ "$rc" -eq 0 ] || exit "$rc"
+
+    echo "[ites] 重新加载 nginx..."
+    nginx_reload || die "nginx reload 失败"
+    echo "[ites] === 完成 ==="
+}
+
+# ---------- 日志与数据库 ----------
+
+resolve_log_path() {
+    local candidates=()
+    [ -n "${ITES_LOG_FILE:-}" ] && candidates+=("$ITES_LOG_FILE")
+    [ -n "$BT_PROJECT" ] && candidates+=("/www/wwwlogs/python/$BT_PROJECT/error.log")
+    candidates+=("$ROOT/backend/logs/gunicorn-error.log" "$ROOT/backend/logs/gunicorn.log")
+    candidates+=("/www/wwwlogs/python/backend/error.log")
+    [ -n "$SITE" ] && candidates+=("/www/wwwlogs/$SITE.error.log")
+    local f
+    for f in "${candidates[@]}"; do
+        if [ -f "$f" ]; then
+            printf '%s\n' "$f"
+            return 0
+        fi
+    done
+    return 1
+}
+
+read_env_value() {
+    local file="$1"
+    local key="$2"
+    local line k v
+    [ -r "$file" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in
+            ''|'#'*) continue ;;
+        esac
+        line="${line#export }"
+        k="${line%%=*}"
+        [ "$k" = "$key" ] || continue
+        v="${line#*=}"
+        v="${v%\"}"
+        v="${v#\"}"
+        v="${v%\'}"
+        v="${v#\'}"
+        printf '%s\n' "$v"
+        return 0
+    done <"$file"
+    return 1
+}
+
+resolve_db_path() {
+    local v="" f
+    for f in /etc/ites-server.env "$ROOT/.env"; do
+        [ -r "$f" ] || continue
+        v="$(read_env_value "$f" DATABASE_PATH || true)"
+        [ -n "$v" ] && break
+    done
+    [ -z "$v" ] && v="${DATABASE_PATH:-}"
+    if [ -z "$v" ]; then
+        if [ -f "$ROOT/instance/messages.db" ]; then
+            v="$ROOT/instance/messages.db"
+        else
+            v="/var/lib/ites-server/messages.db"
+        fi
+    fi
+    case "$v" in
+        /*) ;;
+        *) v="$ROOT/$v" ;;
+    esac
+    printf '%s\n' "$v"
+}
+
+db_message_count() {
+    local db="$1"
+    local py="${PY:-python3}"
+    [ -f "$db" ] || {
+        printf '0\n'
+        return 0
+    }
+    "$py" - "$db" <<'PY' 2>/dev/null || printf '?\n'
+import sqlite3
+import sys
+
+try:
+    con = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+    print(con.execute("select count(*) from messages").fetchone()[0])
+except Exception:
+    print("?")
+PY
+}
+
+# ---------- 命令 ----------
+
+cmd_install() {
+    local src="$SCRIPT_PATH"
+    if [ -n "${ROOT:-}" ] && [ -f "$ROOT/ites" ]; then
+        src="$ROOT/ites"
+    fi
+    mkdir -p "$INSTALL_DIR" || die "无法创建 $INSTALL_DIR（请使用 sudo）"
+    atomic_copy "$src" "$INSTALLED_BIN" 755 || die "安装失败"
+    echo "[ites] 已安装: $INSTALLED_BIN"
+    echo "[ites] 版本: $("$INSTALLED_BIN" --version 2>/dev/null || echo "$ITES_VERSION")"
+    echo "[ites] 现在可以直接运行: sudo ites doctor"
+}
+
+cmd_update() {
+    require_root
+    echo "[ites] === 拉取代码 ==="
+    if git_dirty_tracked; then
+        echo "[ites] 错误：git 工作树有未提交改动，update 已停止：" >&2
+        run_as_user "git -C $(q "$ROOT") status --porcelain --untracked-files=no" | sed 's/^/       /' >&2 || true
+        return 1
+    fi
+    local git_cmd="git"
+    if [ -n "${ITES_GIT_PROXY:-}" ]; then
+        git_cmd="git -c http.proxy=$(q "$ITES_GIT_PROXY") -c https.proxy=$(q "$ITES_GIT_PROXY")"
+    fi
+    if ! run_as_user "cd $(q "$ROOT") && $git_cmd fetch --prune && $git_cmd merge --ff-only '@{u}'"; then
+        die "git 更新失败"
+    fi
+    refresh_installed
+
+    echo "[ites] === 构建前端 ==="
+    build_frontend
+    echo "[ites] === 同步前端 ==="
+    deploy_frontend
+    echo "[ites] === 重启后端 ==="
+    restart_backend
+    echo "[ites] === 完成 ==="
+}
+
+cmd_restart() {
+    require_root
+    echo "[ites] === 重新构建并重启 ==="
+    build_frontend
+    deploy_frontend
+    restart_backend
+    echo "[ites] === 完成 ==="
+}
+
+cmd_deploy() {
+    require_root
+    echo "[ites] === 同步前端 ==="
+    deploy_frontend
+    echo "[ites] === 完成 ==="
+}
+
+cmd_logs() {
+    local follow=0
+    local lines=100
+    local i=1
+    while [ "$i" -lt "${#ARGS[@]}" ]; do
+        local arg="${ARGS[$i]}"
+        case "$arg" in
+            -f|--follow) follow=1 ;;
+            -n|--lines)
+                i=$((i + 1))
+                lines="${ARGS[$i]:-100}"
+                ;;
+            -n=*) lines="${arg#*=}" ;;
+            --lines=*) lines="${arg#*=}" ;;
+            *)
+                echo "[ites] 未知参数：$arg" >&2
+                echo "  用法：sudo ites logs [-f] [-n 行数]" >&2
+                return 1
+                ;;
+        esac
+        i=$((i + 1))
+    done
+    case "$lines" in
+        ''|*[!0-9]*) die "行数必须是数字（当前: $lines）" ;;
+    esac
+
+    local log_path=""
+    log_path="$(resolve_log_path || true)"
+    if [ -n "$log_path" ]; then
+        echo "[ites] 日志: $log_path" >&2
+        if [ "$follow" -eq 1 ]; then
+            tail -n "$lines" -f "$log_path"
+        else
+            tail -n "$lines" "$log_path"
+        fi
+        return 0
+    fi
+
+    if systemctl list-unit-files 2>/dev/null | grep -q '^ites-api\.service'; then
+        echo "[ites] 日志: journalctl -u ites-api" >&2
+        if [ "$follow" -eq 1 ]; then
+            journalctl -u ites-api -n "$lines" -f
+        else
+            journalctl -u ites-api -n "$lines" --no-pager
+        fi
+        return 0
+    fi
+
+    die "找不到后端日志（可设置 ITES_LOG_FILE）"
+}
+
+cmd_backup() {
+    require_root
+    local db
+    db="$(resolve_db_path)"
+    [ -f "$db" ] || die "数据库不存在: $db"
+    mkdir -p "$BACKUP_DIR" || die "无法创建备份目录: $BACKUP_DIR"
+    chmod 700 "$BACKUP_DIR" 2>/dev/null || true
+
+    local ts tmp final py
+    ts="$(date +%Y%m%d-%H%M%S)"
+    tmp="$BACKUP_DIR/.messages-$ts.db.tmp"
+    final="$BACKUP_DIR/messages-$ts.db"
+    py="${PY:-python3}"
+
+    echo "[ites] 备份数据库: $db"
+    if ! "$py" - "$db" "$tmp" <<'PY'
+import sqlite3
+import sys
+
+src = sqlite3.connect(sys.argv[1])
+dst = sqlite3.connect(sys.argv[2])
+with dst:
+    src.backup(dst)
+dst.close()
+src.close()
+PY
+    then
+        rm -f "$tmp"
+        die "数据库备份失败"
+    fi
+    mv -f "$tmp" "$final" || die "无法写入备份文件: $final"
+
+    if command -v gzip >/dev/null 2>&1; then
+        gzip -9 -f "$final"
+        final="$final.gz"
+    fi
+    chmod 600 "$final" 2>/dev/null || true
+
+    # 只保留最近 N 份
+    { ls -1t "$BACKUP_DIR"/messages-*.db "$BACKUP_DIR"/messages-*.db.gz 2>/dev/null || true; } \
+        | tail -n +$((BACKUP_KEEP + 1)) \
+        | while IFS= read -r f; do rm -f -- "$f"; done
+
+    echo "[ites] 备份完成: $final ($(du -h "$final" | cut -f1))"
+}
+
+cmd_status() {
+    echo "[ites] ites $ITES_VERSION"
+    echo "[ites] 项目根: $ROOT"
+    echo "[ites] Git: $(git_head)"
+    echo "[ites] 运行身份: $ITES_USER"
+    if [ -n "$VENV" ]; then
+        echo "[ites] venv: $VENV ($("$PY" -V 2>&1))"
+    else
+        echo "[ites] venv: 未找到"
+    fi
+    if [ -n "$BT_PROJECT" ]; then
+        local pids
+        pids="$(bt_running_pids || true)"
+        if [ -n "$pids" ]; then
+            echo "[ites] 宝塔项目: $BT_PROJECT (运行中 PID $pids)"
+        else
+            echo "[ites] 宝塔项目: $BT_PROJECT (未运行)"
+        fi
+    fi
+    echo "[ites] 站点: ${SITE:-未识别}"
+    echo "[ites] 站点根: ${WEB_ROOT:-未识别} (${DEPLOY_MODE:-未知})"
+    echo "[ites] 后端: 127.0.0.1:$PORT / $WORKERS workers"
+    if port_listening; then
+        echo "[ites] 端口: LISTEN"
+    else
+        echo "[ites] 端口: 未监听"
+    fi
+    if health_check 2; then
+        echo "[ites] 健康检查: OK"
+    else
+        echo "[ites] 健康检查: FAIL"
+    fi
+
+    if [ -f "$ROOT/frontend/dist/index.html" ]; then
+        echo "[ites] 前端产物: $(stat -c '%y' "$ROOT/frontend/dist/index.html" | cut -d. -f1)"
+    else
+        echo "[ites] 前端产物: 未构建"
+    fi
+
+    local db
+    db="$(resolve_db_path)"
+    if [ -f "$db" ]; then
+        echo "[ites] 数据库: $db ($(db_message_count "$db") 条留言)"
+    else
+        echo "[ites] 数据库: $db (不存在)"
+    fi
+
+    local ng_text
+    if [ "$(id -u)" -ne 0 ] && has_bt; then
+        ng_text="需要 root 才能检查"
+    else
+        ng_text="$(nginx_state_text)"
+    fi
+    echo "[ites] Nginx 自定义块: $ng_text"
+    echo "[ites] 后端日志: $(resolve_log_path 2>/dev/null || echo '未找到')"
+}
+
+cmd_doctor() {
+    local doctor_fail=0
+    echo "[ites] ites $ITES_VERSION"
+    echo "[ites] 脚本: $SCRIPT_PATH"
+    if [ -f "$ITES_CONFIG" ]; then
+        echo "[ites] 配置: $ITES_CONFIG"
+    else
+        echo "[ites] 配置: $ITES_CONFIG（未使用）"
+    fi
+    echo "[ites] 项目根: $ROOT"
+    echo "[ites] 运行身份: $ITES_USER"
+    if [ -n "$VENV" ]; then
+        echo "[ites] Python venv: $VENV ($("$PY" -V 2>&1))"
+    else
+        echo "[ites] Python venv: 未找到"
+    fi
+    echo "[ites] 宝塔项目: ${BT_PROJECT:-未检测到}"
+    echo "[ites] 站点: ${SITE:-未识别}"
+    echo "[ites] 站点根: ${WEB_ROOT:-未识别} ($DEPLOY_MODE)"
+    echo "[ites] 端口/worker: $PORT / $WORKERS"
+    echo "[ites] Git: $(git_head)"
+    echo "检查:"
+
+    if [ "$(id -u)" -ne 0 ]; then
+        warn "当前非 root，宝塔/nginx/数据库等检查可能不完整；建议 sudo ites doctor"
+    fi
+
+    local f
+    for f in wsgi.py backend/requirements.txt backend/__init__.py frontend/package.json deploy/nginx.conf deploy/nginx-custom.conf; do
+        if [ -f "$ROOT/$f" ]; then
+            ok "$f"
+        else
+            fail "$f 缺失"
+            doctor_fail=$((doctor_fail + 1))
+        fi
+    done
+
+    if id "$ITES_USER" >/dev/null 2>&1; then
+        ok "运行身份存在: $ITES_USER"
+    else
+        fail "运行身份不存在: $ITES_USER"
+        doctor_fail=$((doctor_fail + 1))
+    fi
+
+    if [ -n "$VENV" ] && [ -x "$PY" ]; then
+        if "$PY" -c "import flask, gunicorn" >/dev/null 2>&1; then
+            ok "Flask / gunicorn 可导入"
+        else
+            fail "Flask / gunicorn 导入失败"
+            doctor_fail=$((doctor_fail + 1))
+        fi
+    else
+        fail "找不到 Python venv（$ROOT/.venv）"
+        doctor_fail=$((doctor_fail + 1))
+    fi
+
+    if git_dirty_tracked; then
+        warn "git 工作树有未提交改动（update 会停止）"
+    else
+        ok "git 工作树干净（忽略未跟踪文件）"
+    fi
+
+    local prefix="" nodev=""
+    prefix="$(node_prefix || true)"
+    nodev="$(run_as_user "${prefix}node -v 2>/dev/null" || true)"
+    if [ -n "$nodev" ]; then
+        ok "node 可用（$nodev）"
+    else
+        warn "找不到 node/npm（restart/update 会失败；可设置 ITES_NVM_DIR / ITES_NODE_BIN）"
+    fi
+
+    if command -v rsync >/dev/null 2>&1; then
+        ok "rsync 可用"
+    elif [ "$DEPLOY_MODE" = "copy" ]; then
+        warn "copy 模式未安装 rsync，将回退到 cp（不会清理旧 assets）"
+    else
+        warn "rsync 未安装（inplace 模式不需要）"
+    fi
+
+    if command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; then
+        ok "健康检查工具可用"
+    else
+        warn "缺少 curl/wget，只能检查端口"
+    fi
+    if command -v ss >/dev/null 2>&1; then
+        ok "ss 可用"
+    else
+        warn "缺少 ss"
+    fi
+
+    if has_bt; then
+        ok "宝塔面板: $BT_PANEL"
+        if [ -x "$BT_PYTHON" ]; then
+            if timeout 30 "$BT_PYTHON" -c "import sys; sys.path.insert(0, '$BT_PANEL/class'); sys.path.insert(0, '$BT_PANEL'); from projectModel.pythonModel import main" >/dev/null 2>&1; then
+                ok "宝塔 Python 模块可导入"
+            else
+                warn "宝塔 Python 模块导入失败（restart 将回退到直接启动）"
+            fi
+        else
+            warn "当前身份无法执行宝塔 Python（需要 root）"
+        fi
+        if [ -n "$BT_PROJECT" ]; then
+            if [ "$(id -u)" -ne 0 ]; then
+                warn "宝塔项目 $BT_PROJECT 运行状态需要 root 才能检查"
+            elif bt_running_pids >/dev/null 2>&1; then
+                ok "宝塔项目 $BT_PROJECT 运行中"
+            else
+                warn "宝塔项目 $BT_PROJECT 未运行"
+            fi
+        else
+            warn "未检测到宝塔 Python 项目"
+        fi
+    else
+        warn "未检测到宝塔面板（使用标准 nginx/systemd 模式）"
+    fi
+
+    if [ -n "$NGINX_BIN" ]; then
+        if [ "$(id -u)" -ne 0 ]; then
+            warn "非 root，跳过 nginx 配置校验"
+        else
+            local nargs=(-t)
+            [ -n "$NGINX_CONF" ] && nargs=(-t -c "$NGINX_CONF")
+            if "$NGINX_BIN" "${nargs[@]}" >/dev/null 2>&1; then
+                ok "nginx 配置校验通过"
+            else
+                fail "nginx 配置校验失败"
+                doctor_fail=$((doctor_fail + 1))
+            fi
+        fi
+    else
+        warn "找不到 nginx"
+    fi
+
+    if [ "$(id -u)" -ne 0 ] && has_bt; then
+        warn "Nginx 自定义块状态需要 root 才能检查"
+    else
+        local ng_state
+        ng_state="$(nginx_state_text)"
+        case "$ng_state" in
+            已安装) ok "Nginx 自定义块: $ng_state" ;;
+            *) warn "Nginx 自定义块: $ng_state（可运行 sudo ites nginx）" ;;
+        esac
+    fi
+
+    local db dbdir
+    db="$(resolve_db_path)"
+    if [ -f "$db" ]; then
+        if [ -r "$db" ]; then
+            ok "数据库: $db ($(db_message_count "$db") 条留言)"
+        else
+            fail "数据库不可读: $db"
+            doctor_fail=$((doctor_fail + 1))
+        fi
+    else
+        warn "数据库尚未创建: $db（首次启动时自动创建）"
+    fi
+    dbdir="$(dirname "$db")"
+    if [ -d "$dbdir" ]; then
+        if run_as_user "test -w $(q "$dbdir")"; then
+            ok "数据库目录可写: $dbdir"
+        else
+            fail "数据库目录不可写: $dbdir"
+            doctor_fail=$((doctor_fail + 1))
+        fi
+    else
+        warn "数据库目录不存在: $dbdir（启动时创建）"
+    fi
+
+    local sk="" f2
+    for f2 in /etc/ites-server.env "$ROOT/.env"; do
+        if [ -r "$f2" ]; then
+            sk="$(read_env_value "$f2" SECRET_KEY || true)"
+            [ -n "$sk" ] && break
+        fi
+    done
+    [ -z "$sk" ] && sk="${SECRET_KEY:-}"
+    if [ -z "$sk" ]; then
+        warn "未配置 SECRET_KEY（将使用开发默认值，生产环境必须设置）"
+    elif [ "$sk" = "change-me-in-production" ] || [ "$sk" = "dev-secret-change-me" ]; then
+        warn "SECRET_KEY 仍是示例值，生产环境请更换"
+    else
+        ok "SECRET_KEY 已配置"
+    fi
+
+    if port_listening; then
+        ok "端口 $PORT 正在监听"
+    else
+        warn "端口 $PORT 未监听"
+    fi
+    if health_check 2; then
+        ok "健康检查 /api/health 通过"
+    else
+        warn "健康检查 /api/health 未通过"
+    fi
+
+    echo ""
+    if [ "$doctor_fail" -eq 0 ]; then
+        echo "[ites] 自检通过"
+        return 0
+    fi
+    echo "[ites] 自检发现 $doctor_fail 个问题" >&2
+    return 1
+}
+
+# ---------- 入口 ----------
+
+if [ "${#ARGS[@]}" -eq 0 ]; then
+    show_help
+    exit 1
+fi
+
+CMD="${ARGS[0]}"
+
+if [ "$CMD" = "install" ]; then
+    ROOT="$(resolve_root 2>/dev/null || true)"
+    cmd_install
+    exit 0
+fi
+
+if ! ROOT="$(resolve_root)"; then
+    exit 1
+fi
+if ! ITES_USER="$(resolve_user)"; then
+    exit 1
+fi
+
+VENV="$(resolve_venv || true)"
+if [ -n "$VENV" ]; then
+    PY="$VENV/bin/python"
+fi
+
+LOG_DIR="${ITES_LOG_DIR:-$ROOT/backend/logs}"
+
+BT_PROJECT="${ITES_BT_PROJECT:-${ITES_PROJECT_NAME:-}}"
+if [ -z "$BT_PROJECT" ]; then
+    BT_PROJECT="$(detect_bt_project || true)"
+fi
+if [ -z "$BT_PROJECT" ] && has_bt; then
+    BT_PROJECT="backend"
+fi
+
+NGINX_BIN="$(resolve_nginx_bin || true)"
+NGINX_CONF="$(resolve_nginx_conf || true)"
+
+resolve_site_and_web_root
+
+debug_log "ROOT=$ROOT"
+debug_log "ITES_USER=$ITES_USER"
+debug_log "VENV=$VENV"
+debug_log "BT_PROJECT=$BT_PROJECT"
+debug_log "SITE=$SITE WEB_ROOT=$WEB_ROOT DEPLOY_MODE=$DEPLOY_MODE"
+debug_log "PORT=$PORT WORKERS=$WORKERS"
+
+case "$CMD" in
+    update)
+        cmd_update
+        ;;
+    restart)
+        cmd_restart
+        ;;
+    deploy)
+        cmd_deploy
+        ;;
+    nginx)
+        cmd_nginx
+        ;;
+    doctor)
+        cmd_doctor
+        ;;
+    status)
+        cmd_status
+        ;;
+    logs)
+        cmd_logs
+        ;;
+    backup)
+        cmd_backup
+        ;;
+    *)
+        show_help
+        exit 1
+        ;;
+esac
