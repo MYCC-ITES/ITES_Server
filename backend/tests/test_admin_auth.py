@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -333,6 +334,78 @@ class AdminAuthTestCase(unittest.TestCase):
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
+    def test_page_preview_token_reads_draft(self) -> None:
+        _authenticator, csrf = self._register()
+        response = self.client.get("/api/admin/pages/about")
+        if response.status_code == 404:
+            self.skipTest("about 页面未初始化")
+        page = response.get_json()["data"]
+        original = copy.deepcopy(page["data"])
+        draft = copy.deepcopy(original)
+        draft["title"] = "页面预览草稿标题"
+        try:
+            saved = self.client.put(
+                "/api/admin/pages/about",
+                json={"data": draft, "version": page["version"], "action": "draft"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(saved.status_code, 200, saved.get_json())
+            saved_data = saved.get_json()["data"]
+            self.assertTrue(saved_data["has_draft"])
+            self.assertEqual(
+                self.client.get("/api/about").get_json()["data"]["title"],
+                original["title"],
+            )
+
+            token_response = self.client.post(
+                "/api/admin/preview-token",
+                json={"kind": "pages", "key": "about"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(token_response.status_code, 200, token_response.get_json())
+            url = token_response.get_json()["data"]["url"]
+            self.assertTrue(url.startswith("https://preview.test/about?preview="))
+            preview = self.client.get("/api/preview/" + url.split("preview=", 1)[1])
+            self.assertEqual(preview.status_code, 200, preview.get_json())
+            preview_data = preview.get_json()["data"]
+            self.assertEqual(preview_data["kind"], "pages")
+            self.assertEqual(preview_data["data"]["title"], "页面预览草稿标题")
+
+            discarded = self.client.delete(
+                "/api/admin/pages/about/draft",
+                json={"version": saved_data["version"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(discarded.status_code, 200, discarded.get_json())
+            self.assertFalse(discarded.get_json()["data"]["has_draft"])
+
+            published = self.client.put(
+                "/api/admin/pages/about",
+                json={
+                    "data": original,
+                    "version": discarded.get_json()["data"]["version"],
+                    "action": "publish",
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(published.status_code, 200, published.get_json())
+            self.assertFalse(published.get_json()["data"]["has_draft"])
+            self.assertEqual(
+                self.client.get("/api/about").get_json()["data"]["title"],
+                original["title"],
+            )
+        finally:
+            current = self.client.get("/api/admin/pages/about").get_json()["data"]
+            self.client.put(
+                "/api/admin/pages/about",
+                json={
+                    "data": original,
+                    "version": current["version"],
+                    "action": "publish",
+                },
+                headers=self._headers(csrf),
+            )
 
     def test_unknown_handle_does_not_leak(self) -> None:
         response = self.client.post(

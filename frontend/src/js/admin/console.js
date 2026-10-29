@@ -1,14 +1,25 @@
 import { escapeHtml } from '../ui.js';
+import {
+  pageLabel,
+  pageListRowHtml,
+  pageMainHtml,
+  pageSettingsHtml,
+  readPageData,
+  renumberPageList,
+} from './page-editor.js';
 
 const state = {
   csrf: '',
   admin: null,
+  publicBaseUrl: '',
   bindToken: '',
   contentKind: 'works',
   editor: null,
   activeRichBlock: null,
   viewToken: 0,
 };
+
+let closeActiveModal = null;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -17,7 +28,7 @@ const CONTENT_LABELS = {
   works: { list: '作品', one: '作品' },
   news: { list: '消息', one: '消息' },
   team: { list: '团队', one: '成员' },
-  pages: { list: '页面文案', one: '页面' },
+  pages: { list: '页面', one: '页面' },
 };
 
 const STATUS_LABELS = {
@@ -53,6 +64,85 @@ function setStatus(selector, message, tone = '') {
   } else {
     delete node.dataset.tone;
   }
+}
+
+function confirmDialog({
+  eyebrow = 'CONFIRM',
+  title = '确认操作',
+  message = '',
+  confirmLabel = '确定',
+  cancelLabel = '取消',
+} = {}) {
+  const modal = $('[data-admin-modal]');
+  if (!modal) {
+    return Promise.resolve(window.confirm(message || title));
+  }
+  if (closeActiveModal) {
+    closeActiveModal(false);
+  }
+  return new Promise((resolve) => {
+    const previousFocus = document.activeElement;
+    const titleNode = $('[data-modal-title]', modal);
+    const messageNode = $('[data-modal-message]', modal);
+    const confirmNode = $('[data-modal-confirm]', modal);
+    const cancelNode = $('button[data-modal-cancel]', modal);
+    let settled = false;
+
+    const close = (result) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      modal.hidden = true;
+      document.body.classList.remove('admin-modal-open');
+      document.removeEventListener('keydown', onKeydown);
+      closeActiveModal = null;
+      if (previousFocus instanceof HTMLElement) {
+        previousFocus.focus();
+      }
+      resolve(result);
+    };
+
+    const onKeydown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close(false);
+        return;
+      }
+      if (event.key !== 'Tab') {
+        return;
+      }
+      const focusable = Array.from(
+        modal.querySelectorAll('button:not([disabled]), [href], input:not([disabled])'),
+      ).filter((node) => node.offsetParent !== null);
+      if (!focusable.length) {
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    $('[data-modal-eyebrow]', modal).textContent = eyebrow;
+    titleNode.textContent = title;
+    messageNode.textContent = message;
+    confirmNode.textContent = confirmLabel;
+    cancelNode.textContent = cancelLabel;
+    confirmNode.onclick = () => close(true);
+    cancelNode.onclick = () => close(false);
+    $('.admin-modal-backdrop', modal).onclick = () => close(false);
+    document.addEventListener('keydown', onKeydown);
+    closeActiveModal = close;
+    modal.hidden = false;
+    document.body.classList.add('admin-modal-open');
+    requestAnimationFrame(() => cancelNode.focus());
+  });
 }
 
 function formatTime(value) {
@@ -277,6 +367,7 @@ async function startApp() {
   const session = await request('/session');
   state.csrf = session.csrf_token;
   state.admin = session.admin;
+  state.publicBaseUrl = session.public_base_url || '';
   $('[data-admin-identity]').textContent = `${session.admin.display_name} · ${session.admin.role}`;
   $$('[data-owner]').forEach((node) => {
     node.hidden = session.admin.role !== 'owner';
@@ -377,7 +468,7 @@ async function renderOverview() {
         ['作品', works.length],
         ['消息', news.length],
         ['成员', team.length],
-        ['页面文案', pages.length],
+        ['页面', pages.length],
       ]
         .map(
           ([label, value]) => `
@@ -397,7 +488,7 @@ async function renderOverview() {
           <a class="btn btn-primary btn-sm" href="#/content/works">管理作品</a>
           <a class="btn btn-secondary btn-sm" href="#/content/news">发布消息</a>
           <a class="btn btn-secondary btn-sm" href="#/content/team">维护团队</a>
-          <a class="btn btn-secondary btn-sm" href="#/content/pages">编辑页面文案</a>
+          <a class="btn btn-secondary btn-sm" href="#/content/pages">编辑页面</a>
         </div>
       </section>
 
@@ -450,14 +541,22 @@ async function renderContentList(kind) {
   const rows = items
     .map((item) => {
       const id = kind === 'pages' ? item.key : item.id;
-      const title = kind === 'pages' ? item.key : kind === 'team' ? item.name : item.title;
-      const status = item.status || '—';
+      const title =
+        kind === 'pages'
+          ? pageLabel(item.key)
+          : kind === 'team'
+            ? item.name
+            : item.title;
+      const meta =
+        kind === 'pages'
+          ? `<span class="admin-badge" data-tone="${item.has_draft ? 'warn' : 'ok'}">${item.has_draft ? '有未发布草稿' : '已发布'}</span><span class="admin-muted">${escapeHtml(item.key)}</span>`
+          : `<span class="admin-badge" data-tone="${item.status === 'published' ? 'ok' : 'muted'}">${escapeHtml(statusLabel(item.status || '—'))}</span>`;
       const updated = item.updated_at ? formatTime(item.updated_at) : '—';
       return `
         <article class="admin-list-row">
           <div class="admin-list-title">${escapeHtml(title)}</div>
           <div class="admin-list-meta">
-            <span class="admin-badge" data-tone="${status === 'published' ? 'ok' : 'muted'}">${escapeHtml(statusLabel(status))}</span>
+            ${meta}
             <span>v${escapeHtml(item.version ?? '—')}</span>
             <span>${escapeHtml(updated)}</span>
           </div>
@@ -680,6 +779,12 @@ function updateEditorStats() {
       values.push(...(block.bullets || []));
     }
   });
+  if (state.editor.kind === 'pages') {
+    const form = $('[data-editor-form]');
+    if (form) {
+      values.push(...Array.from(form.querySelectorAll('input, textarea')).map((input) => input.value));
+    }
+  }
   const total = values.join('').replace(/\s/g, '').length;
   $$('[data-editor-stats]').forEach((node) => {
     node.textContent = String(total);
@@ -784,11 +889,15 @@ async function renderEditor(kind, rawId) {
     return;
   }
   const isNew = rawId === null;
-  const item = isNew
+  const loadedItem = isNew
     ? {}
     : kind === 'pages'
       ? await request(`/pages/${encodeURIComponent(rawId)}`)
       : await request(`/${kind}/${encodeURIComponent(rawId)}`);
+  const item =
+    kind === 'pages' && loadedItem.draft_data
+      ? { ...loadedItem, data: loadedItem.draft_data }
+      : loadedItem;
   const label = CONTENT_LABELS[kind];
   setHeader(isNew ? `新建${label.one}` : `编辑${label.one}`, 'EDITOR');
   state.editor = {
@@ -805,18 +914,10 @@ async function renderEditor(kind, rawId) {
   const isPage = kind === 'pages';
   const hasBody = kind === 'works' || kind === 'news';
   const canPreview = kind === 'works' || kind === 'news' || kind === 'team';
+  const hasPageDraft = isPage && Boolean(item.has_draft ?? item.draft_data);
 
   const main = isPage
-    ? `
-      <div class="admin-editor-fields">
-        ${selectField('页面 key', 'key', item.key || 'site', ['site', 'home', 'about', 'achievements'])}
-        ${field('版本', 'version', item.version ?? 1, { type: 'number' })}
-      </div>
-      <label class="admin-editor-fields full" style="display:grid;margin-top:16px">
-        页面数据 JSON（高级）
-        <textarea class="admin-json-editor" name="data">${escapeHtml(JSON.stringify(item.data || {}, null, 2))}</textarea>
-      </label>
-    `
+    ? pageMainHtml(item.key, item)
     : `
       <input
         class="editor-title"
@@ -849,7 +950,12 @@ async function renderEditor(kind, rawId) {
 
   const backHref = `#/content/${kind}`;
   const saveButtons = isPage
-    ? '<button class="btn btn-primary btn-sm" type="button" data-save-page>保存更改</button>'
+    ? `
+      <button class="btn btn-ghost btn-sm" type="button" data-page-preview>预览草稿</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-page-discard-draft ${hasPageDraft ? '' : 'hidden'}>丢弃草稿</button>
+      <button class="btn btn-secondary btn-sm" type="button" data-page-save-draft>保存草稿</button>
+      <button class="btn btn-primary btn-sm" type="button" data-page-publish>发布</button>
+    `
     : `
       <button class="btn btn-secondary btn-sm" type="button" data-save-status="draft">保存草稿</button>
       <button class="btn btn-primary btn-sm" type="button" data-save-status="published">发布</button>
@@ -890,28 +996,28 @@ async function renderEditor(kind, rawId) {
           <div class="editor-canvas">${main}</div>
 
           <aside class="editor-settings">
-            <section class="admin-side-card">
-              <h2>${isPage ? '页面' : '发布'}</h2>
-              ${isPage ? '<p class="admin-muted">页面文案以 JSON 存储，保存后立即生效。</p>' : publishFields(kind, item)}
-            </section>
             ${
               isPage
-                ? ''
+                ? pageSettingsHtml(item.key, item, state.publicBaseUrl)
                 : `
+                  <section class="admin-side-card">
+                    <h2>发布</h2>
+                    ${publishFields(kind, item)}
+                  </section>
                   <section class="admin-side-card">
                     <h2>内容设置</h2>
                     ${settingsFields(kind, item)}
                   </section>
-                `
-            }
-            ${
-              isNew || isPage
-                ? ''
-                : `
-                  <section class="admin-side-card danger">
-                    <h2>危险操作</h2>
-                    <button class="btn btn-secondary btn-sm" type="button" data-editor-delete>删除${escapeHtml(label.one)}</button>
-                  </section>
+                  ${
+                    isNew
+                      ? ''
+                      : `
+                        <section class="admin-side-card danger">
+                          <h2>危险操作</h2>
+                          <button class="btn btn-secondary btn-sm" type="button" data-editor-delete>删除${escapeHtml(label.one)}</button>
+                        </section>
+                      `
+                  }
                 `
             }
           </aside>
@@ -1011,13 +1117,13 @@ function readForm(form) {
     };
   }
   return {
-    key: value('key'),
-    version: number('version'),
-    data: json('data'),
+    key: state.editor.item.key,
+    version: state.editor.item.version,
+    data: readPageData(form, state.editor.item.key, state.editor.item.data || {}),
   };
 }
 
-async function saveEditor(statusOverride = '', { stay = false } = {}) {
+async function saveEditor(statusOverride = '', { stay = false, pageAction = 'draft' } = {}) {
   const form = $('[data-editor-form]');
   if (!form || !state.editor) {
     return null;
@@ -1027,6 +1133,9 @@ async function saveEditor(statusOverride = '', { stay = false } = {}) {
     const payload = readForm(form);
     if (statusOverride) {
       payload.status = statusOverride;
+    }
+    if (kind === 'pages') {
+      payload.action = pageAction;
     }
     const isEdit = !state.editor.isNew;
     if (isEdit) {
@@ -1040,13 +1149,30 @@ async function saveEditor(statusOverride = '', { stay = false } = {}) {
     }
     const saved = await mutate(path, isEdit ? 'PUT' : 'POST', payload);
     if (stay) {
-      state.editor.item = { ...state.editor.item, ...saved };
+      const effectiveData = kind === 'pages' ? saved.draft_data ?? saved.data : saved;
+      state.editor.item = { ...state.editor.item, ...saved, data: effectiveData };
       state.editor.isNew = false;
       state.editor.dirty = false;
       form.dataset.version = String(saved.version ?? 1);
       $$('[data-editor-state]').forEach((node) => {
         node.textContent = '已保存';
       });
+      $$('[data-page-version]').forEach((node) => {
+        node.textContent = String(saved.version ?? '—');
+      });
+      if (kind === 'pages') {
+        $$('[data-page-status]').forEach((node) => {
+          node.textContent = saved.has_draft ? '有未发布草稿' : '已发布';
+        });
+        $$('[data-page-draft-time]').forEach((node) => {
+          node.textContent = saved.draft_updated_at
+            ? formatTime(saved.draft_updated_at)
+            : '—';
+        });
+        $$('[data-page-discard-draft]').forEach((node) => {
+          node.hidden = !saved.has_draft;
+        });
+      }
       return saved;
     }
     navigate(`content/${kind}`);
@@ -1057,22 +1183,47 @@ async function saveEditor(statusOverride = '', { stay = false } = {}) {
   }
 }
 
-async function previewPage() {
-  if (!state.editor || state.editor.kind === 'pages') {
-    setStatus('[data-view-status]', '页面文案暂不支持网页预览。', 'error');
+async function discardDraft() {
+  if (!state.editor || state.editor.kind !== 'pages') {
     return;
   }
+  const confirmed = await confirmDialog({
+    eyebrow: 'DISCARD DRAFT',
+    title: '丢弃页面草稿？',
+    message: '草稿会被清除，公开页面保持不变。这个操作不会影响已发布的内容。',
+    confirmLabel: '丢弃草稿',
+    cancelLabel: '保留草稿',
+  });
+  if (!confirmed) {
+    return;
+  }
+  try {
+    await mutate(`/pages/${encodeURIComponent(state.editor.item.key)}/draft`, 'DELETE', {
+      version: state.editor.item.version,
+    });
+    await renderRoute();
+    setStatus('[data-view-status]', '页面草稿已丢弃，已恢复为公开版本。', 'ok');
+  } catch (error) {
+    setStatus('[data-view-status]', error.message, 'error');
+  }
+}
+
+async function previewPage() {
+  if (!state.editor) {
+    return;
+  }
+  const isPage = state.editor.kind === 'pages';
   const popup = window.open('about:blank', '_blank');
-  const saved = await saveEditor('', { stay: true });
+  const saved = await saveEditor('', { stay: true, pageAction: 'draft' });
   if (!saved) {
     popup?.close();
     return;
   }
   try {
-    const result = await mutate('/preview-token', 'POST', {
-      kind: state.editor.kind,
-      id: state.editor.item.id,
-    });
+    const payload = isPage
+      ? { kind: 'pages', key: state.editor.item.key }
+      : { kind: state.editor.kind, id: state.editor.item.id };
+    const result = await mutate('/preview-token', 'POST', payload);
     if (popup) {
       popup.location.replace(result.url);
     } else {
@@ -1088,7 +1239,13 @@ async function deleteEditor() {
   if (!state.editor || state.editor.isNew) {
     return;
   }
-  if (!window.confirm('确定删除这条内容吗？公开页将不再显示。')) {
+  const confirmed = await confirmDialog({
+    eyebrow: 'DELETE CONTENT',
+    title: '删除这条内容？',
+    message: '删除后公开页将不再显示这条内容，操作不可撤销。',
+    confirmLabel: '删除',
+  });
+  if (!confirmed) {
     return;
   }
   try {
@@ -1225,15 +1382,38 @@ async function handleViewClick(event) {
     return;
   }
 
-  const savePage = event.target.closest('[data-save-page]');
-  if (savePage) {
-    await saveEditor();
+  const savePageDraft = event.target.closest('[data-page-save-draft]');
+  if (savePageDraft) {
+    await saveEditor('', { stay: true, pageAction: 'draft' });
+    return;
+  }
+
+  const publishPage = event.target.closest('[data-page-publish]');
+  if (publishPage) {
+    await saveEditor('', { stay: true, pageAction: 'publish' });
+    return;
+  }
+
+  const discardPageDraft = event.target.closest('[data-page-discard-draft]');
+  if (discardPageDraft) {
+    await discardDraft();
+    return;
+  }
+
+  if (event.target.closest('[data-page-preview]')) {
+    await previewPage();
     return;
   }
 
   const deleteButton = event.target.closest('[data-content-delete]');
   if (deleteButton) {
-    if (!window.confirm('确定删除这条内容吗？公开页将不再显示。')) {
+    const confirmed = await confirmDialog({
+      eyebrow: 'DELETE CONTENT',
+      title: '删除这条内容？',
+      message: '删除后公开页将不再显示这条内容，操作不可撤销。',
+      confirmLabel: '删除',
+    });
+    if (!confirmed) {
       return;
     }
     try {
@@ -1304,6 +1484,44 @@ async function handleViewClick(event) {
     return;
   }
 
+  if (state.editor?.kind === 'pages') {
+    const addPageItem = event.target.closest('[data-page-add]');
+    if (addPageItem) {
+      const container = addPageItem
+        .closest('[data-page-section]')
+        ?.querySelector('[data-page-list]');
+      if (container) {
+        const index = container.querySelectorAll(':scope > [data-page-list-item]').length;
+        container.insertAdjacentHTML(
+          'beforeend',
+          pageListRowHtml(state.editor.item.key, addPageItem.dataset.pageAdd, '', index),
+        );
+        renumberPageList(container);
+        markEditorDirty();
+        updateEditorStats();
+      }
+      return;
+    }
+
+    const pageRow = event.target.closest('[data-page-list-item]');
+    if (pageRow) {
+      const container = pageRow.parentElement;
+      if (event.target.closest('[data-page-remove]')) {
+        pageRow.remove();
+      } else if (event.target.closest('[data-page-up]') && pageRow.previousElementSibling) {
+        container.insertBefore(pageRow, pageRow.previousElementSibling);
+      } else if (event.target.closest('[data-page-down]') && pageRow.nextElementSibling) {
+        container.insertBefore(pageRow.nextElementSibling, pageRow);
+      } else {
+        return;
+      }
+      renumberPageList(container);
+      markEditorDirty();
+      updateEditorStats();
+      return;
+    }
+  }
+
   if (event.target.closest('[data-editor-delete]')) {
     await deleteEditor();
     return;
@@ -1322,7 +1540,13 @@ async function handleViewClick(event) {
 
   const revoke = event.target.closest('[data-revoke-session]');
   if (revoke) {
-    if (!window.confirm('确定吊销这个会话吗？')) {
+    const confirmed = await confirmDialog({
+      eyebrow: 'REVOKE SESSION',
+      title: '吊销这个登录会话？',
+      message: '吊销后该会话需要重新使用通行密钥登录。',
+      confirmLabel: '吊销',
+    });
+    if (!confirmed) {
       return;
     }
     try {
@@ -1491,7 +1715,8 @@ function wireEvents() {
   $('[data-view-root]')?.addEventListener('submit', (event) => {
     if (event.target.matches('[data-editor-form]')) {
       event.preventDefault();
-      saveEditor();
+      const isPage = state.editor?.kind === 'pages';
+      saveEditor('', { stay: isPage, pageAction: 'draft' });
     }
   });
   window.addEventListener('hashchange', () => {

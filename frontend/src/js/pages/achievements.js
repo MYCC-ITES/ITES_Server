@@ -1,7 +1,8 @@
 import { api } from '../api.js';
-import { escapeHtml, renderError, statCard } from '../ui.js';
+import { escapeHtml, getQuery, renderError, statCard } from '../ui.js';
 
 const contentEl = document.querySelector('[data-achievements-content]');
+const previewToken = getQuery('preview');
 
 function updateText(selector, value) {
   const element = document.querySelector(selector);
@@ -56,8 +57,10 @@ function render(data) {
 
 async function load() {
   try {
-    const data = await api.achievements();
-    render(data);
+    const result = previewToken
+      ? await api.preview(previewToken)
+      : await api.achievements();
+    render(result.kind === 'pages' ? result.data : result);
   } catch (error) {
     renderError(contentEl, error.message, load);
   }

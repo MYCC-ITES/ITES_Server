@@ -1,7 +1,8 @@
 import { api } from '../api.js';
-import { escapeHtml, renderError, statCard } from '../ui.js';
+import { escapeHtml, getQuery, renderError, statCard } from '../ui.js';
 
 const contentEl = document.querySelector('[data-about-content]');
+const previewToken = getQuery('preview');
 
 function valueCard(value) {
   return `
@@ -98,8 +99,8 @@ function render(data) {
 
 async function load() {
   try {
-    const data = await api.about();
-    render(data);
+    const result = previewToken ? await api.preview(previewToken) : await api.about();
+    render(result.kind === 'pages' ? result.data : result);
   } catch (error) {
     renderError(contentEl, error.message, load);
   }

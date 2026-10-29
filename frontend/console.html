@@ -55,7 +55,7 @@
             <a href="#/content/works" data-nav="content-works">作品</a>
             <a href="#/content/news" data-nav="content-news">消息</a>
             <a href="#/content/team" data-nav="content-team">团队</a>
-            <a href="#/content/pages" data-nav="content-pages">页面文案</a>
+            <a href="#/content/pages" data-nav="content-pages">页面</a>
             <p class="admin-nav-label">系统</p>
             <a href="#/sessions" data-nav="sessions">登录会话</a>
             <a href="#/admins" data-nav="admins" data-owner>管理员</a>
@@ -84,5 +84,24 @@
         </section>
       </div>
     </main>
+
+    <div class="admin-modal" data-admin-modal hidden>
+      <div class="admin-modal-backdrop" data-modal-cancel></div>
+      <section
+        class="admin-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="admin-modal-title"
+        aria-describedby="admin-modal-message"
+      >
+        <p class="eyebrow" data-modal-eyebrow>CONFIRM</p>
+        <h2 id="admin-modal-title" data-modal-title>确认操作</h2>
+        <p class="admin-modal-message" id="admin-modal-message" data-modal-message></p>
+        <div class="admin-modal-actions">
+          <button class="btn btn-secondary btn-sm" type="button" data-modal-cancel>取消</button>
+          <button class="btn btn-primary btn-sm" type="button" data-modal-confirm>确定</button>
+        </div>
+      </section>
+    </div>
   </body>
 </html>

@@ -505,6 +505,7 @@ def session_info():
         {
             "admin": g.admin,
             "csrf_token": session["csrf_token"],
+            "public_base_url": current_app.config.get("PUBLIC_BASE_URL", ""),
             "session": {
                 "id": session["id"],
                 "created_at": session["created_at"].isoformat(),
@@ -723,6 +724,26 @@ def audit_list():
 def create_preview_token():
     payload = _body()
     kind = str(payload.get("kind", "")).strip()
+    if kind == "pages":
+        key = str(payload.get("key", "")).strip()
+        if key not in PAGE_KEYS:
+            return fail("not_found", "页面不存在", 404)
+        item = repo.admin_page(key)
+        if item is None:
+            return fail("not_found", "页面不存在", 404)
+        path = {"site": "/", "home": "/", "about": "/about", "achievements": "/achievements"}[key]
+        base = str(current_app.config.get("PUBLIC_BASE_URL", "")).strip().rstrip("/")
+        if not base:
+            return fail("preview_unavailable", "主站地址未配置，暂时无法生成预览链接", 503)
+        token = auth.make_page_preview_token(key)
+        _content_audit("content.preview", "page", key)
+        return ok(
+            {
+                "url": f"{base}{path}?preview={quote(token)}",
+                "expires_in": auth.PREVIEW_TOKEN_TTL_SECONDS,
+            }
+        )
+
     try:
         content_id = int(payload.get("id"))
     except (TypeError, ValueError) as exc:
@@ -1104,10 +1125,36 @@ def admin_page_update(key: str):
         data = payload.get("data")
         if not isinstance(data, dict):
             raise auth.AuthError("validation_error", "data 必须是 JSON 对象", 400)
-        item = repo.update_page(key, data, _version(payload), uuid.UUID(g.admin["id"]))
+        action = str(payload.get("action", "draft")).strip()
+        actor = uuid.UUID(g.admin["id"])
+        if action == "publish":
+            item = repo.publish_page(key, data, _version(payload), actor)
+            audit_action = "content.publish.page"
+        elif action == "draft":
+            item = repo.save_page_draft(key, data, _version(payload), actor)
+            audit_action = "content.save_page_draft"
+        else:
+            return fail("validation_error", "action 只能是 draft 或 publish", 400)
         if item is None:
             return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
-        _content_audit("content.update.page", "page", key)
+        _content_audit(audit_action, "page", key)
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/pages/<key>/draft")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_page_discard_draft(key: str):
+    if key not in PAGE_KEYS:
+        return fail("not_found", "页面不存在", 404)
+    try:
+        payload = _body()
+        item = repo.discard_page_draft(key, _version(payload), uuid.UUID(g.admin["id"]))
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.discard_page_draft", "page", key)
         return ok(item)
     except Exception as exc:
         return _content_error(exc)

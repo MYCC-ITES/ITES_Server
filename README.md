@@ -17,7 +17,7 @@
 - 关于我们、历史成绩、作品列表 / 详情、消息列表 / 详情、团队列表 / 详情
 - 独立联系页与表单，提交后写入 PostgreSQL
 - 独立管理台（Passkey-only）：一次性绑定链接、多管理员、会话与审计日志
-- 管理台内容管理：作品 / 消息 / 团队 / 页面文案的草稿、发布、排序、版本冲突检测与修订
+- 管理台内容管理：作品 / 消息 / 团队的草稿、发布、排序与版本冲突检测；页面按区块可视化编辑，支持列表增删排序与站点信息同步
 - 品牌规范页：按钮、开关、徽标、chip、表单控件状态展示
 - 深色模式、移动端汉堡菜单、作品/消息筛选、404 页面
 - 内容整理自 `docs/实验室资料`，当前为**资料整理版**，页脚标注「资料整理版 · 2026」
@@ -291,7 +291,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET | `/api/news/<slug>` | 消息详情 |
 | GET | `/api/team` | 团队列表 |
 | GET | `/api/team/<slug>` | 成员详情 |
-| GET | `/api/preview/<token>` | 凭管理台签发的 10 分钟 Token 读取草稿/已发布详情 |
+| GET | `/api/preview/<token>` | 凭管理台签发的 10 分钟 Token 读取草稿/已发布内容；页面预览返回 `{kind:"pages", key, data}` |
 | POST | `/api/contact` | 创建留言，写入 PostgreSQL |
 | POST | `/api/admin/webauthn/register/options` | 用一次性绑定链接开始注册通行密钥 |
 | POST | `/api/admin/webauthn/register/verify` | 完成注册并建立会话 |
@@ -307,8 +307,9 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET/PUT/DELETE | `/api/admin/news/<id>` | 消息详情 / 更新 / 软删除 |
 | GET/POST | `/api/admin/team` | 团队列表 / 新建 |
 | GET/PUT/DELETE | `/api/admin/team/<id>` | 成员详情 / 更新 / 软删除 |
-| GET/PUT | `/api/admin/pages/<key>` | 页面文案读取 / 更新 |
-| POST | `/api/admin/preview-token` | 为作品/消息/成员签发主站网页预览链接 |
+| GET/PUT | `/api/admin/pages/<key>` | 页面读取 / 保存草稿或发布；PUT 用 `action: draft` 或 `action: publish` 区分 |
+| DELETE | `/api/admin/pages/<key>/draft` | 丢弃页面草稿，公开页面保持不变 |
+| POST | `/api/admin/preview-token` | 为作品/消息/成员/页面签发主站网页预览链接 |
 
 成功响应：
 
@@ -350,6 +351,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 - 管理台 nginx 仅监听 `127.0.0.1:8080`，由 Cloudflare Tunnel 回源，公网无法直连
 - 管理员角色：owner / editor / viewer；审计日志记录登录、绑定、登出、会话吊销等操作
 - 内容编辑：作品/消息正文为富文本，服务端用 bleach 白名单清洗 HTML 与内联样式；编辑器提供字体、字号、行距、加粗、列表、对齐等格式工具
+- 页面编辑：页面按区块可视化编辑；保存草稿只写 `draft_data`，不改变公开页面，发布后才写回 `data`；草稿可通过 10 分钟 Token 在主站预览
 - 网页预览：编辑器“保存并预览”会先保存，再由管理 API 签发 10 分钟预览 Token，在主站对应详情页读取草稿；预览接口不缓存，Token 只读
 
 ## 联系表单

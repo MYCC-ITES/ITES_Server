@@ -21,6 +21,7 @@ SESSION_COOKIE_DEFAULT = "admin_session"
 CEREMONY_TTL_SECONDS = 5 * 60
 PREVIEW_TOKEN_SALT = "ites-preview"
 PREVIEW_TOKEN_TTL_SECONDS = 10 * 60
+PAGE_PREVIEW_KEYS = {"site", "home", "about", "achievements"}
 _buckets: dict[str, deque[float]] = defaultdict(deque)
 
 
@@ -83,6 +84,10 @@ def make_preview_token(kind: str, content_id: int) -> str:
     return _preview_serializer().dumps({"kind": kind, "id": int(content_id)})
 
 
+def make_page_preview_token(key: str) -> str:
+    return _preview_serializer().dumps({"kind": "pages", "key": key})
+
+
 def read_preview_token(token: str) -> dict[str, Any]:
     try:
         payload = _preview_serializer().loads(token, max_age=PREVIEW_TOKEN_TTL_SECONDS)
@@ -93,6 +98,11 @@ def read_preview_token(token: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise AuthError("preview_invalid", "预览链接无效。", 403)
     kind = payload.get("kind")
+    if kind == "pages":
+        key = payload.get("key")
+        if key not in PAGE_PREVIEW_KEYS:
+            raise AuthError("preview_invalid", "预览链接无效。", 403)
+        return {"kind": "pages", "key": key}
     content_id = payload.get("id")
     if kind not in {"works", "news", "team"} or not isinstance(content_id, int):
         raise AuthError("preview_invalid", "预览链接无效。", 403)

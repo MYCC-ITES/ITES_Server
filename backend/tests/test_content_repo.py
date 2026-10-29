@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 import unittest
 
@@ -105,3 +106,51 @@ class ContentRepositoryTestCase(unittest.TestCase):
         )
         self.assertIn(news_slug, [item["slug"] for item in repo.news_payload()["items"]])
         self.assertIn(member_slug, [item["slug"] for item in repo.team_payload()])
+
+    def test_page_update_and_public_payload(self) -> None:
+        page = repo.admin_page("about")
+        if page is None:
+            self.skipTest("about 页面未初始化")
+        original = copy.deepcopy(page["data"])
+        updated = copy.deepcopy(original)
+        updated["title"] = "页面编辑测试标题"
+        updated["__test_marker"] = "keep-me"
+        try:
+            saved = repo.update_page("about", updated, page["version"], None)
+            self.assertIsNotNone(saved)
+            self.assertEqual(saved["data"]["title"], "页面编辑测试标题")
+            self.assertEqual(saved["data"]["__test_marker"], "keep-me")
+            self.assertEqual(repo.about_payload()["title"], "页面编辑测试标题")
+        finally:
+            current = repo.admin_page("about")
+            if current is not None:
+                repo.update_page("about", original, current["version"], None)
+
+    def test_page_draft_is_not_public_until_publish(self) -> None:
+        page = repo.admin_page("about")
+        if page is None:
+            self.skipTest("about 页面未初始化")
+        original = copy.deepcopy(page["data"])
+        draft = copy.deepcopy(original)
+        draft["title"] = "页面草稿测试标题"
+        try:
+            saved = repo.save_page_draft("about", draft, page["version"], None)
+            self.assertIsNotNone(saved)
+            self.assertTrue(saved["has_draft"])
+            self.assertEqual(repo.about_payload()["title"], original["title"])
+            self.assertEqual(repo.preview_page("about")["title"], "页面草稿测试标题")
+
+            discarded = repo.discard_page_draft("about", saved["version"], None)
+            self.assertIsNotNone(discarded)
+            self.assertFalse(discarded["has_draft"])
+            self.assertEqual(repo.preview_page("about")["title"], original["title"])
+
+            saved_again = repo.save_page_draft("about", draft, discarded["version"], None)
+            published = repo.publish_page("about", draft, saved_again["version"], None)
+            self.assertIsNotNone(published)
+            self.assertFalse(published["has_draft"])
+            self.assertEqual(repo.about_payload()["title"], "页面草稿测试标题")
+        finally:
+            current = repo.admin_page("about")
+            if current is not None:
+                repo.update_page("about", original, current["version"], None)

@@ -160,7 +160,7 @@ def _page(key: str) -> dict[str, Any] | None:
 
 
 def site_payload() -> dict[str, Any]:
-    return _page("site") or content.site_payload()
+    return {**content.site_payload(), **(_page("site") or {})}
 
 
 def about_payload() -> dict[str, Any]:
@@ -739,45 +739,67 @@ def delete_team(member_id: int, expected_version: int, actor_id: uuid.UUID | Non
     return True
 
 
+def _page_row(row) -> dict[str, Any]:
+    return {
+        "key": row["key"],
+        "data": row["data"],
+        "draft_data": row["draft_data"],
+        "has_draft": row["draft_data"] is not None,
+        "version": row["version"],
+        "updated_at": _iso(row["updated_at"]),
+        "draft_updated_at": _iso(row["draft_updated_at"]),
+    }
+
+
 def admin_pages() -> list[dict[str, Any]]:
     rows = db.get_db().execute(
-        "SELECT key, data, version, updated_at FROM pages ORDER BY key"
+        """
+        SELECT key, data, draft_data, version, updated_at, draft_updated_at
+        FROM pages
+        ORDER BY key
+        """
     ).fetchall()
-    return [
-        {
-            "key": row["key"],
-            "data": row["data"],
-            "version": row["version"],
-            "updated_at": _iso(row["updated_at"]),
-        }
-        for row in rows
-    ]
+    return [_page_row(row) for row in rows]
 
 
 def admin_page(key: str) -> dict[str, Any] | None:
     row = db.get_db().execute(
-        "SELECT key, data, version, updated_at FROM pages WHERE key = %s", (key,)
+        """
+        SELECT key, data, draft_data, version, updated_at, draft_updated_at
+        FROM pages
+        WHERE key = %s
+        """,
+        (key,),
+    ).fetchone()
+    return _page_row(row) if row else None
+
+
+def preview_page(key: str) -> dict[str, Any] | None:
+    row = db.get_db().execute(
+        "SELECT data, draft_data FROM pages WHERE key = %s", (key,)
     ).fetchone()
     if row is None:
         return None
-    return {
-        "key": row["key"],
-        "data": row["data"],
-        "version": row["version"],
-        "updated_at": _iso(row["updated_at"]),
-    }
+    data = row["draft_data"] if row["draft_data"] is not None else row["data"]
+    if key == "home":
+        # 首页页面数据只保存 Hero/信息条/特性/CTA，作品、消息、团队仍需聚合。
+        return {**home_payload(), **data}
+    return data
 
 
 def update_page(
     key: str, data: dict[str, Any], expected_version: int, actor_id: uuid.UUID | None
 ) -> dict[str, Any] | None:
+    """Publish page data directly (legacy/admin convenience path)."""
     conn = db.get_db()
     with conn.transaction():
         row = conn.execute(
             """
-            UPDATE pages SET data = %s, version = version + 1
+            UPDATE pages SET
+                data = %s, draft_data = NULL, draft_updated_at = NULL,
+                version = version + 1, updated_at = now()
             WHERE key = %s AND version = %s
-            RETURNING key, data, version, updated_at
+            RETURNING key, data, draft_data, version, updated_at, draft_updated_at
             """,
             (Jsonb(data), key, expected_version),
         ).fetchone()
@@ -785,9 +807,66 @@ def update_page(
             return None
         _revision(conn, "page", key, row["data"], "update", actor_id)
         _bump_content_version(conn)
-    return {
-        "key": row["key"],
-        "data": row["data"],
-        "version": row["version"],
-        "updated_at": _iso(row["updated_at"]),
-    }
+    return _page_row(row)
+
+
+def save_page_draft(
+    key: str, data: dict[str, Any], expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE pages SET
+                draft_data = %s, draft_updated_at = now(), version = version + 1
+            WHERE key = %s AND version = %s
+            RETURNING key, data, draft_data, version, updated_at, draft_updated_at
+            """,
+            (Jsonb(data), key, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        _revision(conn, "page", key, row["draft_data"], "draft", actor_id)
+    return _page_row(row)
+
+
+def publish_page(
+    key: str, data: dict[str, Any], expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE pages SET
+                data = %s, draft_data = NULL, draft_updated_at = NULL,
+                version = version + 1, updated_at = now()
+            WHERE key = %s AND version = %s
+            RETURNING key, data, draft_data, version, updated_at, draft_updated_at
+            """,
+            (Jsonb(data), key, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        _revision(conn, "page", key, row["data"], "publish", actor_id)
+        _bump_content_version(conn)
+    return _page_row(row)
+
+
+def discard_page_draft(
+    key: str, expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE pages SET
+                draft_data = NULL, draft_updated_at = NULL, version = version + 1
+            WHERE key = %s AND version = %s
+            RETURNING key, data, draft_data, version, updated_at, draft_updated_at
+            """,
+            (key, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        _revision(conn, "page", key, row["data"], "discard_draft", actor_id)
+    return _page_row(row)

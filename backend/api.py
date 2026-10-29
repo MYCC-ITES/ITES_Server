@@ -65,6 +65,13 @@ def preview(token: str):
         payload = auth.read_preview_token(token)
     except auth.AuthError as exc:
         return fail(exc.code, exc.message, exc.status)
+    if payload["kind"] == "pages":
+        data = repo.preview_page(payload["key"])
+        if data is None:
+            return fail("not_found", "页面不存在", 404)
+        response = ok({"kind": "pages", "key": payload["key"], "data": data})
+        response[0].headers["Cache-Control"] = "no-store"
+        return response
     data = repo.preview_payload(payload["kind"], payload["id"])
     if data is None:
         return fail("not_found", "内容不存在", 404)
