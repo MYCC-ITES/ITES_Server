@@ -47,7 +47,7 @@ show_help() {
 
 nginx 选项:
   --diff            只对比不写入（退出码 1 = 有差异，2 = 未安装）
-  --all             处理全部站点（默认行为，写出来只为显式）
+  --all             处理全部宝塔 html 站点（仅 extension 模式）
   --extension       强制宝塔 extension 模式（写入 extension/<站点>/ites-custom.conf）
   --inplace         强制 marker 模式（主配置里必须已有 ## ITES CUSTOM START/END ##）
   --site <域名>     指定站点（默认自动探测）
@@ -317,9 +317,11 @@ PY
 }
 
 detect_bt_html_site() {
+    local want_site="${1-${ITES_SITE:-}}"
+    local want_root="${2-${ITES_WEB_ROOT:-}}"
     [ -d "$BT_PANEL" ] || return 1
     command -v python3 >/dev/null 2>&1 || return 1
-    python3 - "$BT_PANEL" "${ITES_SITE:-}" "${ITES_WEB_ROOT:-}" <<'PY' 2>/dev/null || true
+    python3 - "$BT_PANEL" "$want_site" "$want_root" <<'PY' 2>/dev/null || true
 import os
 import sqlite3
 import sys
@@ -342,21 +344,57 @@ for db in dbs:
 
 if not rows:
     sys.exit(1)
+
+# 显式指定站点时只接受完全匹配，绝不回落到其它站点
 if want_site:
     for name, path in rows:
         if name == want_site:
             print("%s\t%s" % (name, path))
             sys.exit(0)
+    sys.exit(1)
+
 if want_root:
     root = os.path.realpath(want_root)
     for name, path in rows:
         if os.path.realpath(path or "") == root:
             print("%s\t%s" % (name, path))
             sys.exit(0)
+    sys.exit(1)
+
 if len(rows) == 1:
     print("%s\t%s" % rows[0])
     sys.exit(0)
 sys.exit(1)
+PY
+}
+
+list_bt_html_sites() {
+    [ -d "$BT_PANEL" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$BT_PANEL" <<'PY' 2>/dev/null || true
+import os
+import sqlite3
+import sys
+
+panel = sys.argv[1]
+dbs = [os.path.join(panel, "data/db/site.db"), os.path.join(panel, "data/default.db")]
+seen = set()
+for db in dbs:
+    if not os.path.exists(db):
+        continue
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        con.row_factory = sqlite3.Row
+        for row in con.execute("select name, path, project_type from sites"):
+            if (row["project_type"] or "").lower() != "html":
+                continue
+            name = row["name"]
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            print("%s\t%s" % (name, row["path"] or ""))
+    except Exception:
+        pass
 PY
 }
 
@@ -392,8 +430,17 @@ resolve_site_and_web_root() {
         path="${detected#*$'\t'}"
     fi
 
-    SITE="${ITES_SITE:-$name}"
-    WEB_ROOT="${ITES_WEB_ROOT:-$path}"
+    if [ -n "${ITES_SITE:-}" ]; then
+        SITE="$ITES_SITE"
+        if [ -n "$detected" ]; then
+            WEB_ROOT="${ITES_WEB_ROOT:-$path}"
+        else
+            WEB_ROOT="${ITES_WEB_ROOT:-}"
+        fi
+    else
+        SITE="$name"
+        WEB_ROOT="${ITES_WEB_ROOT:-$path}"
+    fi
 
     if [ -z "$SITE" ] && [ -n "$WEB_ROOT" ]; then
         local base
@@ -402,11 +449,50 @@ resolve_site_and_web_root() {
             *.*) SITE="$base" ;;
         esac
     fi
-    if [ -z "$WEB_ROOT" ] && [ -n "$SITE" ]; then
+    if [ -z "$WEB_ROOT" ] && [ -n "$SITE" ] && [ -z "${ITES_SITE:-}" ]; then
         WEB_ROOT="/www/wwwroot/$SITE"
     fi
     DEPLOY_MODE="$(resolve_deploy_mode "$ROOT" "$WEB_ROOT")" || exit 1
 }
+
+assert_web_root_ownership() {
+    [ -n "$WEB_ROOT" ] || return 0
+    has_bt || return 0
+
+    local by_name="" by_root="" name="" path="" web_real=""
+    web_real="$(readlink -f "$WEB_ROOT" 2>/dev/null || printf '%s' "$WEB_ROOT")"
+
+    if [ -n "$SITE" ]; then
+        by_name="$(detect_bt_html_site "$SITE" "" || true)"
+    fi
+    if [ -n "$by_name" ]; then
+        name="${by_name%%$'\t'*}"
+        path="${by_name#*$'\t'}"
+        if [ "$web_real" != "$(readlink -f "$path" 2>/dev/null || printf '%s' "$path")" ]; then
+            die "站点根与站点不一致：站点 $name 对应 $path，但当前 WEB_ROOT=$WEB_ROOT"
+        fi
+        return 0
+    fi
+
+    by_root="$(detect_bt_html_site "" "$WEB_ROOT" || true)"
+    if [ -n "$by_root" ]; then
+        name="${by_root%%$'\t'*}"
+        path="${by_root#*$'\t'}"
+        die "站点根 $WEB_ROOT 属于站点 $name，与 ITES_SITE=${SITE:-未设置} 不一致"
+    fi
+
+    case "$WEB_ROOT" in
+        /www/wwwroot/*)
+            local base
+            base="$(basename "$WEB_ROOT")"
+            if [ -n "$SITE" ] && [ "$base" != "$SITE" ]; then
+                die "站点根 $WEB_ROOT 与站点 $SITE 不一致"
+            fi
+            ;;
+    esac
+    return 0
+}
+
 
 resolve_nginx_bin() {
     if [ -n "${ITES_NGINX_BIN:-}" ]; then
@@ -438,6 +524,14 @@ resolve_nginx_conf() {
 
 bt_pid_file() {
     printf '%s\n' "$BT_PROJECT_DIR/vhost/pids/$BT_PROJECT.pid"
+}
+
+direct_pid_file() {
+    if [ -d "$BT_PROJECT_DIR/vhost/pids" ]; then
+        bt_pid_file
+    else
+        printf '%s\n' /tmp/ites-gunicorn.pid
+    fi
 }
 
 bt_running_pids() {
@@ -687,6 +781,8 @@ deploy_frontend() {
         return 0
     fi
 
+    assert_web_root_ownership
+
     if [ -z "$WEB_ROOT" ] || [ "$WEB_ROOT" = "/" ]; then
         die "copy 模式需要 ITES_WEB_ROOT（当前为空）"
     fi
@@ -757,11 +853,7 @@ PY
 
 direct_restart_backend() {
     local pid_file pid old_pids cmd_script log_file envs
-    if [ -d "$BT_PROJECT_DIR/vhost/pids" ]; then
-        pid_file="$(bt_pid_file)"
-    else
-        pid_file="/tmp/ites-gunicorn.pid"
-    fi
+    pid_file="$(direct_pid_file)"
     old_pids=""
     if [ -f "$pid_file" ]; then
         pid="$(cat "$pid_file" 2>/dev/null || true)"
@@ -814,7 +906,7 @@ direct_restart_backend() {
         envs="set -a; . $(q "$ROOT/.env"); set +a; "
     fi
     echo "[ites] 直接启动 gunicorn..."
-    run_as_user "${envs}cd $(q "$ROOT") && nohup $(q "$VENV/bin/gunicorn") --workers $WORKERS --bind 127.0.0.1:$PORT --access-logfile - --error-logfile - wsgi:app >> $(q "$log_file") 2>&1 & echo \$! > $(q "$pid_file")"
+    run_as_user "${envs}cd $(q "$ROOT") && nohup $(q "$VENV/bin/gunicorn") --workers $WORKERS --bind 127.0.0.1:$PORT --pid $(q "$pid_file") --access-logfile - --error-logfile - wsgi:app >> $(q "$log_file") 2>&1 < /dev/null &"
 }
 
 restart_backend() {
@@ -851,7 +943,7 @@ restart_backend() {
 
     direct_restart_backend || return 1
     if health_check 60; then
-        echo "[ites] 后端已启动 (PID: $(cat "$(bt_pid_file)" 2>/dev/null || echo unknown))"
+        echo "[ites] 后端已启动 (PID: $(cat "$(direct_pid_file)" 2>/dev/null || echo unknown))"
         return 0
     fi
     echo "[ites] 错误：后端启动后 /api/health 未通过" >&2
@@ -894,6 +986,37 @@ find_bt_site_conf() {
         fi
     done
     return 1
+}
+
+nginx_extension_target() {
+    [ -n "$SITE" ] || return 1
+    printf '%s\n' "$BT_PANEL/vhost/nginx/extension/$SITE/ites-custom.conf"
+}
+
+nginx_inplace_target() {
+    [ -n "$SITE" ] || return 1
+    find_bt_site_conf "$SITE"
+}
+
+nginx_inplace_installed() {
+    local target
+    target="$(nginx_inplace_target || true)"
+    [ -n "$target" ] && [ -f "$target" ] || return 1
+    grep -q 'ITES CUSTOM START' "$target" 2>/dev/null
+}
+
+nginx_detected_mode() {
+    local ext
+    ext="$(nginx_extension_target || true)"
+    if [ -n "$ext" ] && [ -f "$ext" ]; then
+        printf 'extension\n'
+        return 0
+    fi
+    if nginx_inplace_installed; then
+        printf 'inplace\n'
+        return 0
+    fi
+    default_nginx_mode
 }
 
 backup_nginx_file() {
@@ -1124,30 +1247,45 @@ nginx_standard_apply() {
 }
 
 nginx_state_text() {
-    local mode target source
-    mode="$(default_nginx_mode)"
-    if [ "$mode" = "extension" ] && [ -n "$SITE" ]; then
-        target="$BT_PANEL/vhost/nginx/extension/$SITE/ites-custom.conf"
-        source="$ROOT/deploy/nginx-custom.conf"
-    elif [ "$mode" = "standard" ]; then
-        target="$(standard_nginx_target)"
-        source="$ROOT/deploy/nginx.conf"
-    else
-        printf '未识别\n'
+    local ext="" ext_src="$ROOT/deploy/nginx-custom.conf"
+    local inplace_target="" inplace_ok=0
+    ext="$(nginx_extension_target || true)"
+    inplace_target="$(nginx_inplace_target || true)"
+    if nginx_inplace_installed; then
+        inplace_ok=1
+    fi
+
+    if [ -n "$ext" ] && [ -f "$ext" ]; then
+        if cmp -s "$ext_src" "$ext" 2>/dev/null; then
+            printf '已安装（extension）\n'
+        else
+            printf '已安装（extension，与仓库有差异）\n'
+        fi
+        if [ "$inplace_ok" -eq 1 ]; then
+            printf '同时检测到 inplace marker（可能重复）\n'
+        fi
         return 0
     fi
-    if [ ! -f "$target" ]; then
-        printf '未安装\n'
-    elif cmp -s "$source" "$target" 2>/dev/null; then
-        printf '已安装\n'
-    else
-        printf '已安装（与仓库有差异）\n'
+
+    if [ "$inplace_ok" -eq 1 ]; then
+        local expected current
+        expected="$(extract_custom_block "$ext_src" || true)"
+        current="$(extract_custom_block "$inplace_target" || true)"
+        if [ "$expected" = "$current" ]; then
+            printf '已安装（inplace）\n'
+        else
+            printf '已安装（inplace，与仓库有差异）\n'
+        fi
+        return 0
     fi
+
+    printf '未安装\n'
 }
 
 cmd_nginx() {
     require_root
     local do_diff=0
+    local all=0
     local mode=""
     local site=""
     local file=""
@@ -1158,7 +1296,7 @@ cmd_nginx() {
             --diff) do_diff=1 ;;
             --extension) mode="extension" ;;
             --inplace) mode="inplace" ;;
-            --all) ;;
+            --all) all=1 ;;
             --site)
                 i=$((i + 1))
                 site="${ARGS[$i]:-}"
@@ -1181,10 +1319,16 @@ cmd_nginx() {
     if [ -n "$site" ]; then
         SITE="$site"
     fi
-    [ -n "$mode" ] || mode="$(default_nginx_mode)"
+    if [ "$all" -eq 1 ] && [ -n "$site" ]; then
+        die "--all 与 --site 不能同时使用"
+    fi
+    [ -n "$mode" ] || mode="$(nginx_detected_mode)"
 
     if [ "$mode" = "extension" ] && [ ! -d "$BT_PANEL" ]; then
         die "未检测到宝塔面板，无法使用 extension 模式"
+    fi
+    if [ "$all" -eq 1 ] && [ "$mode" != "extension" ]; then
+        die "--all 仅支持 extension 模式"
     fi
 
     if [ -z "$file" ]; then
@@ -1200,6 +1344,59 @@ cmd_nginx() {
     fi
     if [ ! -f "$file" ]; then
         die "找不到自定义块源文件：$file"
+    fi
+
+    if [ "$all" -eq 1 ]; then
+        local sites="" line s p target_one rc_one rc_all=0 main_conf=""
+        local action="apply"
+        [ "$do_diff" -eq 1 ] && action="diff"
+        sites="$(list_bt_html_sites || true)"
+        [ -n "$sites" ] || die "没有可处理的宝塔 html 站点"
+        while IFS=$'\t' read -r s p; do
+            [ -n "$s" ] || continue
+            main_conf="$(find_bt_site_conf "$s" || true)"
+            if [ -z "$main_conf" ]; then
+                warn "跳过 $s（找不到 nginx 主配置）"
+                continue
+            fi
+            if grep -q 'ITES CUSTOM START' "$main_conf" 2>/dev/null; then
+                warn "跳过 $s（已使用 inplace marker）"
+                continue
+            fi
+            target_one="$BT_PANEL/vhost/nginx/extension/$s/ites-custom.conf"
+            set +e
+            nginx_extension_apply "$target_one" "$file" "$action" "$s"
+            rc_one=$?
+            set -e
+            if [ "$do_diff" -eq 1 ]; then
+                if [ "$rc_one" -gt "$rc_all" ]; then
+                    rc_all="$rc_one"
+                fi
+            elif [ "$rc_one" -ne 0 ]; then
+                rc_all="$rc_one"
+                break
+            fi
+        done <<<"$sites"
+        if [ "$do_diff" -eq 1 ]; then
+            exit "$rc_all"
+        fi
+        [ "$rc_all" -eq 0 ] || exit "$rc_all"
+        echo "[ites] 重新加载 nginx..."
+        nginx_reload || die "nginx reload 失败"
+        echo "[ites] === 完成 ==="
+        return 0
+    fi
+
+    if has_bt && [ -n "$SITE" ] && [ "$mode" != "standard" ]; then
+        local main_conf=""
+        main_conf="$(find_bt_site_conf "$SITE" || true)"
+        [ -n "$main_conf" ] || die "找不到站点 $SITE 的 nginx 主配置（$BT_PANEL/vhost/nginx/*.conf）"
+        if [ "$mode" = "extension" ] && grep -q 'ITES CUSTOM START' "$main_conf" 2>/dev/null; then
+            die "站点主配置已使用 inplace marker；请使用 --inplace 或先移除 marker"
+        fi
+        if [ "$mode" = "inplace" ] && [ -f "$BT_PANEL/vhost/nginx/extension/$SITE/ites-custom.conf" ]; then
+            die "extension 块已存在：$BT_PANEL/vhost/nginx/extension/$SITE/ites-custom.conf；请先删除它再使用 --inplace"
+        fi
     fi
 
     local target=""
@@ -1246,6 +1443,7 @@ cmd_nginx() {
 resolve_log_path() {
     local candidates=()
     [ -n "${ITES_LOG_FILE:-}" ] && candidates+=("$ITES_LOG_FILE")
+    [ -n "${LOG_DIR:-}" ] && candidates+=("$LOG_DIR/gunicorn-error.log" "$LOG_DIR/gunicorn.log")
     [ -n "$BT_PROJECT" ] && candidates+=("/www/wwwlogs/python/$BT_PROJECT/error.log")
     candidates+=("$ROOT/backend/logs/gunicorn-error.log" "$ROOT/backend/logs/gunicorn.log")
     candidates+=("/www/wwwlogs/python/backend/error.log")
@@ -1293,11 +1491,7 @@ resolve_db_path() {
     done
     [ -z "$v" ] && v="${DATABASE_PATH:-}"
     if [ -z "$v" ]; then
-        if [ -f "$ROOT/instance/messages.db" ]; then
-            v="$ROOT/instance/messages.db"
-        else
-            v="/var/lib/ites-server/messages.db"
-        fi
+        v="$ROOT/instance/messages.db"
     fi
     case "$v" in
         /*) ;;
@@ -1674,7 +1868,9 @@ cmd_doctor() {
         local ng_state
         ng_state="$(nginx_state_text)"
         case "$ng_state" in
-            已安装) ok "Nginx 自定义块: $ng_state" ;;
+            已安装*同时检测到*) warn "Nginx 自定义块: $ng_state" ;;
+            已安装*与仓库有差异*) warn "Nginx 自定义块: $ng_state（可运行 sudo ites nginx）" ;;
+            已安装*) ok "Nginx 自定义块: $ng_state" ;;
             *) warn "Nginx 自定义块: $ng_state（可运行 sudo ites nginx）" ;;
         esac
     fi
