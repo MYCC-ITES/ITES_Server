@@ -1,0 +1,49 @@
+# ITES 运维配置示例
+#
+# 复制到 /etc/ites/ites.conf 后生效：
+#   sudo mkdir -p /etc/ites
+#   sudo cp deploy/ites.conf.example /etc/ites/ites.conf
+#   sudo chmod 600 /etc/ites/ites.conf
+#
+# 优先级：环境变量 > /etc/ites/ites.conf > 自动探测。
+# 大多数情况下不需要改：脚本会自动探测项目根、运行用户、宝塔项目和站点。
+
+# ---------- 项目与运行身份 ----------
+# ITES_ROOT=/home/qq341/ites-server
+# ITES_USER=www
+# ITES_VENV=/home/qq341/ites-server/.venv
+
+# ---------- 站点与部署 ----------
+# ITES_SITE=www.mycc-ites.top
+# ITES_WEB_ROOT=/www/wwwroot/www.mycc-ites.top
+# copy：把 frontend/dist 同步到站点根；inplace：站点根就是 frontend/dist
+# ITES_DEPLOY_MODE=copy
+
+# ---------- 后端 ----------
+# ITES_PORT=8000
+# ITES_WORKERS=3
+
+# ---------- 宝塔面板（非宝塔环境可忽略） ----------
+# ITES_BT_PROJECT=backend
+# ITES_BT_PANEL=/www/server/panel
+# ITES_BT_PYTHON=/www/server/panel/pyenv/bin/python
+# ITES_BT_PROJECT_DIR=/www/server/python_project
+
+# ---------- Nginx ----------
+# ITES_NGINX_BIN=/www/server/nginx/sbin/nginx
+# ITES_NGINX_CONF=/www/server/nginx/conf/nginx.conf
+# ITES_NGINX_BACKUP_DIR=/var/backups/ites/nginx
+
+# ---------- 日志与备份 ----------
+# ITES_LOG_FILE=/www/wwwlogs/python/backend/error.log
+# ITES_BACKUP_DIR=/var/backups/ites
+# ITES_BACKUP_KEEP=20
+
+# ---------- 前端构建 ----------
+# ITES_NVM_DIR=/home/qq341/.nvm
+# ITES_NODE_BIN=/home/qq341/.nvm/versions/node/v22.23.4/bin
+# ITES_NPM_CI=1
+# ITES_GIT_PROXY=http://127.0.0.1:7890
+
+# ---------- 安装位置 ----------
+# ITES_INSTALL_DIR=/usr/local/bin

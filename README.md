@@ -145,6 +145,93 @@ DATABASE_PATH=/var/lib/ites-server/messages.db
 
 > 生产环境必须设置强随机 `SECRET_KEY`，并确保 SQLite 文件仅服务用户可读写。
 
+## 运维工具 ites
+
+仓库根目录的 `ites` 是部署运维 CLI（参考 BEMS 的 `bems` 思路），自动适配两种部署形态：
+
+- **宝塔面板**：站点根 `/www/wwwroot/<域名>`，Python 项目 `backend` 由面板托管，Nginx 自定义块写入 `extension/<域名>/ites-custom.conf`
+- **标准 Nginx + systemd**：使用 `deploy/nginx.conf` 与 `ites-api.service`
+
+### 安装
+
+```bash
+sudo ./ites install          # 安装到 /usr/local/bin/ites
+sudo ites doctor             # 只读自检
+```
+
+### 命令
+
+| 命令 | 说明 |
+|------|------|
+| `sudo ites update` | `git pull --ff-only` → 构建前端 → 同步站点 → 重启后端 → 健康检查 |
+| `sudo ites restart` | 构建前端 → 同步站点 → 重启后端 |
+| `sudo ites deploy` | 只同步现有 `frontend/dist` 到站点根，不构建、不重启 |
+| `sudo ites nginx` | 写入 Nginx 自定义块并 reload |
+| `sudo ites nginx --diff` | 只对比不写入（1 = 有差异，2 = 未安装） |
+| `sudo ites doctor` | 只读自检：路径、身份、依赖、宝塔项目、Nginx、数据库、SECRET_KEY |
+| `sudo ites status` | 部署状态、进程、健康检查、构建时间、留言数 |
+| `sudo ites logs -f` | 跟随后端日志（`-n N` 指定行数） |
+| `sudo ites backup` | 备份 SQLite 到 `/var/backups/ites`（保留最近 20 份） |
+| `sudo ites install` | 安装/刷新 `/usr/local/bin/ites` |
+
+### Nginx 自定义块
+
+- `deploy/nginx-custom.conf`：**只含 `server {}` 内部指令**，用于宝塔 extension / marker 模式
+- `deploy/nginx.conf`：**完整 `server {}`**，用于标准 Nginx
+
+宝塔环境默认写入：
+
+```text
+/www/server/panel/vhost/nginx/extension/<域名>/ites-custom.conf
+```
+
+写入前自动备份到 `/var/backups/ites/nginx`，写入后执行 `nginx -t`，失败自动回滚。若使用 `--inplace`，需先在站点主配置的 `server {}` 内手工加入：
+
+```nginx
+## ITES CUSTOM START ##
+## ITES CUSTOM END ##
+```
+
+### 配置
+
+默认自动探测项目根、运行用户、宝塔项目和站点；需要覆盖时：
+
+```bash
+sudo mkdir -p /etc/ites
+sudo cp deploy/ites.conf.example /etc/ites/ites.conf
+sudo chmod 600 /etc/ites/ites.conf
+```
+
+优先级：环境变量 > `/etc/ites/ites.conf` > 自动探测。常用变量：
+
+| 变量 | 说明 |
+|------|------|
+| `ITES_ROOT` | 项目根目录 |
+| `ITES_USER` | 构建/运行身份（默认项目目录属主，本机为 `www`） |
+| `ITES_SITE` / `ITES_WEB_ROOT` | 站点域名与站点根 |
+| `ITES_DEPLOY_MODE` | `copy` 或 `inplace` |
+| `ITES_BT_PROJECT` | 宝塔 Python 项目名（默认自动探测，本机为 `backend`） |
+| `ITES_NVM_DIR` / `ITES_NODE_BIN` | 非登录用户找不到 node 时指定 |
+| `ITES_BACKUP_DIR` / `ITES_BACKUP_KEEP` | 数据库备份目录与保留份数 |
+
+### 典型流程
+
+```bash
+# 首次上线（宝塔）
+sudo ites nginx --diff
+sudo ites nginx
+sudo ites deploy
+sudo ites doctor
+
+# 日常发布
+sudo ites update
+
+# 只改了 Nginx
+sudo ites nginx
+```
+
+> `ites update` 遇到已跟踪文件有未提交改动会停止；`restart` 不拉代码，只重新构建/同步/重启。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
