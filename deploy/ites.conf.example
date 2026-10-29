@@ -19,6 +19,30 @@
 # copy：把 frontend/dist 同步到站点根；inplace：站点根就是 frontend/dist
 # ITES_DEPLOY_MODE=copy
 
+# ---------- 管理台（Cloudflare Tunnel 回源） ----------
+# 启用后 `ites nginx` 会渲染 deploy/nginx-admin.conf 到
+# /www/server/panel/vhost/nginx/<ITES_ADMIN_CONF_NAME>，仅监听 127.0.0.1:<端口>。
+# ITES_ADMIN_HOST=admin-panel.mycc-ites.top
+# ITES_ADMIN_PORT=8080
+# ITES_ADMIN_CONF_NAME=ites-admin.conf
+# ITES_PUBLIC_HOST=www.mycc-ites.top
+
+# ---------- PostgreSQL ----------
+# ites 会把该连接串同步到项目 .env 的 DATABASE_URL
+# ITES_DATABASE_URL=postgresql://ites_app:change-me@127.0.0.1:5432/ites
+# ITES_TEST_DATABASE_URL=postgresql://ites_app:change-me@127.0.0.1:5432/ites_test
+# ITES_PG_DUMP=/www/server/pgsql/bin/pg_dump
+
+# ---------- 管理台鉴权 ----------
+# ITES_SECRET_KEY=替换为随机长字符串
+# ITES_WEBAUTHN_RP_ID=mycc-ites.top
+# ITES_WEBAUTHN_RP_NAME=ITES 管理台
+# ITES_WEBAUTHN_ORIGINS=https://test-admin-panel.mycc-ites.top,https://admin-panel.mycc-ites.top
+# ITES_ADMIN_BASE_URL=https://test-admin-panel.mycc-ites.top
+# ITES_SESSION_IDLE_MINUTES=30
+# ITES_SESSION_ABSOLUTE_HOURS=12
+# ITES_SESSION_COOKIE_SECURE=1
+
 # ---------- 后端 ----------
 # ITES_PORT=8000
 # ITES_WORKERS=3

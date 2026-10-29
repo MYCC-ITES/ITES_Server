@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import unittest
+import uuid
+
+import cbor2
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from backend import auth, create_app, db
+
+RP_ID = "localhost"
+ORIGIN = "http://localhost"
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+class SoftwareAuthenticator:
+    """Minimal CTAP2-like authenticator used to exercise the WebAuthn flow."""
+
+    def __init__(self) -> None:
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        numbers = self.key.public_key().public_numbers()
+        self.credential_id = os.urandom(16)
+        self.cose_key = cbor2.dumps(
+            {
+                1: 2,  # kty: EC2
+                3: -7,  # alg: ES256
+                -1: 1,  # crv: P-256
+                -2: numbers.x.to_bytes(32, "big"),
+                -3: numbers.y.to_bytes(32, "big"),
+            }
+        )
+        self.sign_count = 0
+
+    def registration(self, challenge: str) -> dict:
+        auth_data = (
+            hashlib.sha256(RP_ID.encode()).digest()
+            + bytes([0x45])  # UP + UV + AT
+            + (0).to_bytes(4, "big")
+            + b"\0" * 16
+            + len(self.credential_id).to_bytes(2, "big")
+            + self.credential_id
+            + self.cose_key
+        )
+        attestation = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth_data})
+        client_data = json.dumps(
+            {
+                "type": "webauthn.create",
+                "challenge": challenge,
+                "origin": ORIGIN,
+                "crossOrigin": False,
+            }
+        ).encode("utf-8")
+        return {
+            "id": b64url(self.credential_id),
+            "rawId": b64url(self.credential_id),
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": b64url(client_data),
+                "attestationObject": b64url(attestation),
+                "transports": ["usb"],
+            },
+            "clientExtensionResults": {},
+        }
+
+    def assertion(self, challenge: str, user_id: uuid.UUID) -> dict:
+        self.sign_count += 1
+        auth_data = (
+            hashlib.sha256(RP_ID.encode()).digest()
+            + bytes([0x05])  # UP + UV
+            + self.sign_count.to_bytes(4, "big")
+        )
+        client_data = json.dumps(
+            {
+                "type": "webauthn.get",
+                "challenge": challenge,
+                "origin": ORIGIN,
+                "crossOrigin": False,
+            }
+        ).encode("utf-8")
+        signature = self.key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
+        return {
+            "id": b64url(self.credential_id),
+            "rawId": b64url(self.credential_id),
+            "type": "public-key",
+            "response": {
+                "authenticatorData": b64url(auth_data),
+                "clientDataJSON": b64url(client_data),
+                "signature": b64url(signature),
+                "userHandle": b64url(user_id.bytes),
+            },
+            "clientExtensionResults": {},
+        }
+
+
+class AdminAuthTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dsn = os.environ.get("TEST_DATABASE_URL", "")
+        if not self.dsn:
+            self.skipTest("TEST_DATABASE_URL 未设置")
+        self.app = create_app(
+            {
+                "TESTING": True,
+                "DATABASE_URL": self.dsn,
+                "AUTO_MIGRATE": True,
+                "WEBAUTHN_RP_ID": RP_ID,
+                "WEBAUTHN_RP_NAME": "ITES Test",
+                "WEBAUTHN_ORIGINS": [ORIGIN],
+                "ADMIN_BASE_URL": ORIGIN,
+                "SESSION_COOKIE_SECURE": False,
+                "ADMIN_COOKIE_NAME": "admin_session",
+            }
+        )
+        self.client = self.app.test_client()
+        self.pool = self.app.extensions["ites_db_pool"]
+        auth.reset_rate_limits()
+        with self.pool.connection() as conn:
+            conn.execute("TRUNCATE admins CASCADE")
+
+        self.admin_id = uuid.uuid4()
+        self.token = "test-invite-token"
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO admins (id, handle, display_name, role)
+                VALUES (%s, 'tester', 'Tester', 'owner')
+                """,
+                (self.admin_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO admin_invites (admin_id, token_hash, expires_at)
+                VALUES (%s, %s, now() + interval '10 minutes')
+                """,
+                (self.admin_id, auth.hash_token(self.token)),
+            )
+
+    def tearDown(self) -> None:
+        auth.reset_rate_limits()
+        pool = getattr(self, "pool", None)
+        if pool is not None:
+            pool.close()
+
+    def _headers(self, csrf: str | None = None) -> dict:
+        headers = {"Origin": ORIGIN}
+        if csrf:
+            headers["X-CSRF-Token"] = csrf
+        return headers
+
+    def _register(self) -> tuple[SoftwareAuthenticator, str]:
+        authenticator = SoftwareAuthenticator()
+        options = self.client.post(
+            "/api/admin/webauthn/register/options",
+            json={"token": self.token, "label": "test key"},
+            headers=self._headers(),
+        )
+        self.assertEqual(options.status_code, 200, options.get_json())
+        data = options.get_json()["data"]
+        verified = self.client.post(
+            "/api/admin/webauthn/register/verify",
+            json={
+                "ceremony_id": data["ceremony_id"],
+                "credential": authenticator.registration(data["publicKey"]["challenge"]),
+                "label": "test key",
+            },
+            headers=self._headers(),
+        )
+        self.assertEqual(verified.status_code, 200, verified.get_json())
+        return authenticator, verified.get_json()["data"]["csrf_token"]
+
+    def test_register_login_logout_and_csrf(self) -> None:
+        authenticator, csrf = self._register()
+        self.assertIsNotNone(self.client.get_cookie("admin_session"))
+
+        session = self.client.get("/api/admin/session")
+        self.assertEqual(session.status_code, 200)
+        self.assertEqual(session.get_json()["data"]["admin"]["handle"], "tester")
+
+        no_csrf = self.client.post("/api/admin/logout", json={}, headers=self._headers())
+        self.assertEqual(no_csrf.status_code, 403)
+
+        logout = self.client.post(
+            "/api/admin/logout", json={}, headers=self._headers(csrf)
+        )
+        self.assertEqual(logout.status_code, 200)
+
+        options = self.client.post(
+            "/api/admin/webauthn/login/options",
+            json={"handle": "tester"},
+            headers=self._headers(),
+        )
+        self.assertEqual(options.status_code, 200, options.get_json())
+        data = options.get_json()["data"]
+        self.assertIn("allowCredentials", data["publicKey"])
+
+        login = self.client.post(
+            "/api/admin/webauthn/login/verify",
+            json={
+                "ceremony_id": data["ceremony_id"],
+                "credential": authenticator.assertion(data["publicKey"]["challenge"], self.admin_id),
+            },
+            headers=self._headers(),
+        )
+        self.assertEqual(login.status_code, 200, login.get_json())
+        self.assertIsNotNone(self.client.get_cookie("admin_session"))
+
+    def test_usernameless_options_omit_allow_credentials(self) -> None:
+        self._register()
+        response = self.client.post(
+            "/api/admin/webauthn/login/options",
+            json={},
+            headers=self._headers(),
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        public_key = response.get_json()["data"]["publicKey"]
+        self.assertNotIn("allowCredentials", public_key)
+
+    def test_unknown_handle_does_not_leak(self) -> None:
+        response = self.client.post(
+            "/api/admin/webauthn/login/options",
+            json={"handle": "nobody"},
+            headers=self._headers(),
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.get_json()["error"]["message"], "密钥验证失败")
+
+    def test_origin_is_required(self) -> None:
+        response = self.client.post(
+            "/api/admin/webauthn/register/options",
+            json={"token": self.token},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.get_json()["error"]["code"], "origin_not_allowed")
+
+    def test_invalid_invite(self) -> None:
+        response = self.client.post(
+            "/api/admin/webauthn/register/options",
+            json={"token": "wrong-token"},
+            headers=self._headers(),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"]["code"], "invalid_invite")

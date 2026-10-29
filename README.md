@@ -6,7 +6,7 @@
 
 - **前端**：Vite 8 + 原生 HTML / CSS / JS 多页应用（未引入 React / Vue）
 - **后端**：Flask 3.1 JSON API
-- **数据库**：SQLite（联系表单留言）
+- **数据库**：PostgreSQL 18（内容、鉴权、联系表单留言）
 - **生产**：Nginx 托管 `frontend/dist`，`/api` 反向代理到 gunicorn
 - **字体**：Archivo Black + Archivo（Google Fonts，系统字体兜底）
 - **视觉**：CSS / 内联 SVG + 本地社团照片，无外链图片
@@ -15,7 +15,8 @@
 
 - 首页 Banner、风格信息条、特性卡片、精选作品、最新消息、团队预览与 CTA
 - 关于我们、历史成绩、作品列表 / 详情、消息列表 / 详情、团队列表 / 详情
-- 独立联系页与表单，提交后写入 SQLite
+- 独立联系页与表单，提交后写入 PostgreSQL
+- 独立管理台（Passkey-only）：一次性绑定链接、多管理员、会话与审计日志
 - 品牌规范页：按钮、开关、徽标、chip、表单控件状态展示
 - 深色模式、移动端汉堡菜单、作品/消息筛选、404 页面
 - 内容整理自 `docs/实验室资料`，当前为**资料整理版**，页脚标注「资料整理版 · 2026」
@@ -28,24 +29,27 @@ ites-server/
 │   ├── __init__.py          # create_app、前端托管、页面路由、安全头
 │   ├── api.py               # /api/* JSON 接口、表单校验、限流
 │   ├── content.py           # 资料整理内容（站点/作品/消息/团队/成绩）
-│   ├── db.py                # SQLite 连接、初始化、CLI
-│   ├── schema.sql
+│   ├── db.py                # PostgreSQL 连接池、启动迁移、种子、CLI
+│   ├── auth.py              # 通行密钥会话、CSRF、审计、管理员 CLI
+│   ├── admin_api.py         # /api/admin/* 注册、登录、会话、邀请
+│   ├── migrations/          # 编号 SQL 迁移（启动时自动应用）
+│   ├── schema.sql           # 旧 SQLite schema（已废弃）
 │   ├── requirements.txt
 │   └── tests/test_api.py
 ├── frontend/
-│   ├── *.html               # 12 个多页入口
+│   ├── *.html               # 13 个多页入口（含 console.html）
 │   ├── public/              # favicon、robots、sitemap、主题脚本、media 照片
 │   ├── src/
 │   │   ├── partials/        # head / header / footer / page-art
-│   │   ├── styles/          # tokens / base / components / pages
-│   │   └── js/              # api、layout、theme、ui、pages/*
+│   │   ├── styles/          # tokens / base / components / pages / admin
+│   │   └── js/              # api、layout、theme、ui、pages/*、admin/*
 │   ├── vite.config.js
 │   └── package.json
 ├── deploy/
 │   ├── nginx.conf
 │   └── ites-api.service
 ├── docs/                    # 原始模板说明，未改动
-├── instance/                # SQLite 运行时目录（gitignore）
+├── instance/                # 运行时目录（上传/旧 SQLite，gitignore）
 ├── wsgi.py                  # gunicorn 入口
 ├── .env.example
 └── .gitignore
@@ -55,7 +59,7 @@ ites-server/
 
 ### 环境要求
 
-- Python 3.14+（项目使用项目级 `.venv`）
+- Python 3.10+（项目使用项目级 `.venv`）
 - Node.js 22 LTS + npm
 - 可选：nvm（`nvm install 22`）
 
@@ -140,10 +144,11 @@ sudo systemctl enable --now ites-api
 
 ```dotenv
 SECRET_KEY=替换为随机长字符串
-DATABASE_PATH=/var/lib/ites-server/messages.db
+DATABASE_URL=postgresql://ites_app:替换为密码@127.0.0.1:5432/ites
+AUTO_MIGRATE=1
 ```
 
-> 生产环境必须设置强随机 `SECRET_KEY`，并确保 SQLite 文件仅服务用户可读写。
+> 生产环境必须设置强随机 `SECRET_KEY`。应用启动时会自动执行未应用的迁移；迁移失败则拒绝启动。
 
 ## 运维工具 ites
 
@@ -171,7 +176,10 @@ sudo ites doctor             # 只读自检
 | `sudo ites doctor` | 只读自检：路径、身份、依赖、宝塔项目、Nginx、数据库、SECRET_KEY |
 | `sudo ites status` | 部署状态、进程、健康检查、构建时间、留言数 |
 | `sudo ites logs -f` | 跟随后端日志（`-n N` 指定行数） |
-| `sudo ites backup` | 备份 SQLite 到 `/var/backups/ites`（保留最近 20 份） |
+| `sudo ites backup` | 用 `pg_dump` 备份到 `/var/backups/ites`（保留最近 20 份） |
+| `sudo ites admin invite --handle <账号> --role owner` | 生成一次性通行密钥绑定链接 |
+| `sudo ites admin list` | 列出管理员、角色、密钥数量 |
+| `sudo ites admin disable <账号>` | 禁用管理员并吊销其全部会话 |
 | `sudo ites install` | 安装/刷新 `/usr/local/bin/ites` |
 
 ### Nginx 自定义块
@@ -237,7 +245,14 @@ sudo ites nginx
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `SECRET_KEY` | `dev-secret-change-me` | 生产必须修改 |
-| `DATABASE_PATH` | `instance/messages.db` | SQLite 路径；相对路径相对于仓库根目录 |
+| `DATABASE_PATH` | 空 | 已废弃；仅保留给旧 SQLite 导入，不再作为运行时数据库 |
+| `DATABASE_URL` | 空 | PostgreSQL 连接串；由 `ites` 从 `ITES_DATABASE_URL` 同步到 `.env` |
+| `AUTO_MIGRATE` | `1` | 启动时自动应用迁移；设为 `0` 可关闭 |
+| `WEBAUTHN_RP_ID` | `mycc-ites.top` | 通行密钥 RP ID（父域，兼容 test/www/admin 子域） |
+| `WEBAUTHN_ORIGINS` | 空 | 允许的管理台 Origin，逗号分隔 |
+| `ADMIN_BASE_URL` | 空 | 管理台根地址，用于生成绑定链接 |
+| `SESSION_IDLE_MINUTES` | `30` | 会话空闲超时 |
+| `SESSION_ABSOLUTE_HOURS` | `12` | 会话绝对超时 |
 | `FLASK_DEBUG` | 未设置 | 生产环境不要开启 |
 
 Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；gunicorn / systemd 通过 `EnvironmentFile` 注入。
@@ -274,7 +289,15 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET | `/api/news/<slug>` | 消息详情 |
 | GET | `/api/team` | 团队列表 |
 | GET | `/api/team/<slug>` | 成员详情 |
-| POST | `/api/contact` | 创建留言，写入 SQLite |
+| POST | `/api/contact` | 创建留言，写入 PostgreSQL |
+| POST | `/api/admin/webauthn/register/options` | 用一次性绑定链接开始注册通行密钥 |
+| POST | `/api/admin/webauthn/register/verify` | 完成注册并建立会话 |
+| POST | `/api/admin/webauthn/login/options` | 开始登录；默认发现式凭据，内部支持 `handle` 排障 |
+| POST | `/api/admin/webauthn/login/verify` | 完成登录并建立会话 |
+| GET | `/api/admin/session` | 当前管理员、CSRF token、会话信息 |
+| GET | `/api/admin/sessions` | 当前管理员的会话列表 |
+| GET | `/api/admin/admins` | 管理员列表（owner） |
+| GET | `/api/admin/audit` | 审计日志（owner） |
 
 成功响应：
 
@@ -295,13 +318,31 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 }
 ```
 
-## SQLite
+## PostgreSQL
 
-- 默认路径：`instance/messages.db`（Flask instance 目录）
-- 表结构：`id, name, email, subject, message, created_at`
-- 开启 WAL 与 `busy_timeout`，使用参数化查询
-- 联系表单：服务端校验、隐藏 honeypot、5 次/分钟/IP 限流
-- 限流为进程内实现；多 worker 部署下每个 worker 独立计数，如需严格限流可换 Redis / SQLite 共享计数
+- 连接串由 `DATABASE_URL` 提供；`ites` 从 `/etc/ites/ites.conf` 的 `ITES_DATABASE_URL` 同步到项目 `.env`
+- 表结构在 `backend/migrations/`，应用启动时自动迁移（advisory lock + checksum）
+- 旧 SQLite 留言可一次性导入：
+
+```bash
+.venv/bin/flask --app backend import-sqlite instance/messages.db
+```
+
+## 管理台与安全
+
+- 入口：`https://test-admin-panel.mycc-ites.top/console-9f3c2a7e`（生产为 `admin-panel`）
+- 登录无需输入账号：浏览器直接列出该站点已绑定的通行密钥，服务端按 credential ID 识别管理员
+- 只接受 WebAuthn 通行密钥，无密码、无 TOTP、无恢复码
+- 绑定必须使用 `sudo ites admin invite` 生成的一次性链接；链接 10 分钟有效、单次使用
+- 会话为服务端不透明 token，Cookie `__Host-admin_session`（HttpOnly / Secure / SameSite=Strict）
+- 所有写请求校验 CSRF token 与 Origin；登录/注册接口同样校验 Origin
+- 管理台 nginx 仅监听 `127.0.0.1:8080`，由 Cloudflare Tunnel 回源，公网无法直连
+- 管理员角色：owner / editor / viewer；审计日志记录登录、绑定、登出、会话吊销等操作
+
+## 联系表单
+
+- 服务端校验、隐藏 honeypot、5 次/分钟/IP 限流
+- 限流为进程内实现；多 worker 部署下每个 worker 独立计数，如需严格限流可换 Redis 共享计数
 - 当前只入库，不发送邮件；如需邮件通知可接入 SMTP 或异步任务
 
 CLI：
@@ -332,10 +373,11 @@ CLI：
 
 ## 测试
 
-后端 API 单元测试（临时 SQLite，不污染开发数据库）：
+后端 API 单元测试（需要独立 PostgreSQL 测试库）：
 
 ```bash
-.venv/bin/python -m unittest discover -s backend/tests -t . -v
+TEST_DATABASE_URL=postgresql://ites_app:密码@127.0.0.1:5432/ites_test \
+  .venv/bin/python -m unittest discover -s backend/tests -t . -v
 ```
 
 前端构建校验：

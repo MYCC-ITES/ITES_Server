@@ -1,3 +1,6 @@
+-- 已废弃：当前数据库为 PostgreSQL，schema 见 backend/migrations/0001_init.sql。
+-- 仅保留用于对照旧 SQLite 留言结构 / flask db import-sqlite。
+
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,

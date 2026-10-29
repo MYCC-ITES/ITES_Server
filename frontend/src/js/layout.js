@@ -51,9 +51,19 @@ const adminEntry = document.querySelector('[data-admin-entry]');
 if (adminEntry) {
   const requiredClicks = 5;
   const resetDelay = 900;
-  const adminHref = adminEntry.dataset.adminHref;
   let clickCount = 0;
   let resetTimer = 0;
+
+  // 管理台可能部署在独立子域；以后端配置为准，静态路径仅作兜底。
+  fetch('/api/site')
+    .then((response) => response.json())
+    .then((payload) => {
+      const base = payload?.data?.admin_url;
+      if (base) {
+        adminEntry.dataset.adminHref = `${base.replace(/\/$/, '')}/console-9f3c2a7e`;
+      }
+    })
+    .catch(() => {});
 
   adminEntry.addEventListener('click', () => {
     clickCount += 1;
@@ -61,6 +71,7 @@ if (adminEntry) {
 
     if (clickCount >= requiredClicks) {
       clickCount = 0;
+      const adminHref = adminEntry.dataset.adminHref;
       if (adminHref) {
         window.location.assign(adminHref);
       }

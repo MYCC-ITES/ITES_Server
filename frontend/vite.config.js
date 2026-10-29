@@ -17,6 +17,7 @@ const pages = [
   'team-detail',
   'contact',
   'brand',
+  'console',
   '404',
 ];
 
@@ -28,6 +29,7 @@ const cleanPages = {
   '/team': '/team.html',
   '/contact': '/contact.html',
   '/brand': '/brand.html',
+  '/console-9f3c2a7e': '/console.html',
 };
 
 function htmlPartials() {

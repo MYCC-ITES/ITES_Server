@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
-import tempfile
 import unittest
 
 from backend import create_app
@@ -11,15 +9,27 @@ from backend.api import _rate_buckets
 
 class ApiTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.db_path = os.path.join(self.tmp.name, "test.db")
-        self.app = create_app({"TESTING": True, "DATABASE": self.db_path})
+        self.dsn = os.environ.get("TEST_DATABASE_URL", "")
+        if not self.dsn:
+            self.skipTest("TEST_DATABASE_URL 未设置")
+        self.app = create_app(
+            {
+                "TESTING": True,
+                "DATABASE_URL": self.dsn,
+                "AUTO_MIGRATE": True,
+            }
+        )
         self.client = self.app.test_client()
+        self.pool = self.app.extensions["ites_db_pool"]
+        with self.pool.connection() as conn:
+            conn.execute("TRUNCATE messages RESTART IDENTITY CASCADE")
         _rate_buckets.clear()
 
     def tearDown(self) -> None:
         _rate_buckets.clear()
-        self.tmp.cleanup()
+        pool = getattr(self, "pool", None)
+        if pool is not None:
+            pool.close()
 
     def test_health(self) -> None:
         response = self.client.get("/api/health")
@@ -120,13 +130,13 @@ class ApiTestCase(unittest.TestCase):
         message_id = response.get_json()["data"]["id"]
         self.assertIsInstance(message_id, int)
 
-        with sqlite3.connect(self.db_path) as connection:
-            row = connection.execute(
-                "SELECT name, email, subject, message FROM messages WHERE id = ?",
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT name, email, subject, message FROM messages WHERE id = %s",
                 (message_id,),
             ).fetchone()
-        self.assertEqual(row[0], "测试同学")
-        self.assertEqual(row[1], "test@example.com")
+        self.assertEqual(row["name"], "测试同学")
+        self.assertEqual(row["email"], "test@example.com")
 
     def test_contact_honeypot_does_not_persist(self) -> None:
         response = self.client.post(
@@ -140,8 +150,8 @@ class ApiTestCase(unittest.TestCase):
             },
         )
         self.assertEqual(response.status_code, 201)
-        with sqlite3.connect(self.db_path) as connection:
-            count = connection.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+        with self.pool.connection() as conn:
+            count = conn.execute("SELECT COUNT(*) AS n FROM messages").fetchone()["n"]
         self.assertEqual(count, 0)
 
     def test_contact_rate_limit(self) -> None:

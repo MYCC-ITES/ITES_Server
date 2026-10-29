@@ -6,7 +6,7 @@ import re
 from collections import defaultdict, deque
 from time import monotonic
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from . import content
 from .db import get_db
@@ -16,7 +16,7 @@ api_bp = Blueprint("api", __name__)
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 # A small in-process limit is enough for a low-traffic club site. If the API
-# runs behind multiple workers, use a shared store (SQLite/Redis) instead.
+# runs behind multiple workers, use a shared store (PostgreSQL/Redis) instead.
 RATE_LIMIT = 5
 RATE_WINDOW_SECONDS = 60
 _rate_buckets: dict[str, deque[float]] = defaultdict(deque)
@@ -51,7 +51,11 @@ def health():
 
 @api_bp.get("/site")
 def site():
-    return ok(content.site_payload())
+    data = content.site_payload()
+    admin_url = str(current_app.config.get("ADMIN_BASE_URL", "")).rstrip("/")
+    if admin_url:
+        data["admin_url"] = admin_url
+    return ok(data)
 
 
 @api_bp.get("/home")
@@ -160,12 +164,13 @@ def contact():
         return fail("rate_limited", "提交过于频繁，请稍后再试", 429)
 
     db = get_db()
-    cursor = db.execute(
+    row = db.execute(
         """
         INSERT INTO messages (name, email, subject, message)
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
+        RETURNING id
         """,
         (name, email, subject, message),
-    )
+    ).fetchone()
     db.commit()
-    return ok({"id": cursor.lastrowid}, 201)
+    return ok({"id": row["id"]}, 201)

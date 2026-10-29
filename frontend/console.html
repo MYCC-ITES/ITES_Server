@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <!-- @include head -->
+    <meta name="robots" content="noindex, nofollow" />
+    <title>ITES 管理台</title>
+    <link rel="stylesheet" href="/src/styles/admin.css" />
+    <script type="module" src="/src/js/admin/console.js"></script>
+  </head>
+  <body data-page="console" class="admin-body">
+    <a class="skip-link" href="#admin-main">跳到主要内容</a>
+
+    <main id="admin-main" class="admin-shell" aria-live="polite">
+      <section class="admin-card admin-center" data-admin-loading>
+        <p class="eyebrow">ITES CONSOLE</p>
+        <h1>正在检查登录状态</h1>
+        <p class="admin-muted">如果停留过久，请确认管理台域名与后端健康检查。</p>
+      </section>
+
+      <section class="admin-card admin-center" data-admin-bind hidden>
+        <p class="eyebrow">BIND PASSKEY</p>
+        <h1>绑定通行密钥</h1>
+        <p class="admin-muted">
+          这是一次性绑定链接，只能使用一次。建议同时绑定平台通行密钥与硬件密钥，并至少保留两把。
+        </p>
+        <div class="admin-form">
+          <label for="bind-label">密钥备注</label>
+          <input id="bind-label" maxlength="64" placeholder="例如：MacBook 触控 ID" />
+          <button class="btn btn-primary" type="button" data-bind>使用这台设备的通行密钥</button>
+        </div>
+        <p class="admin-status" data-bind-status role="status"></p>
+      </section>
+
+      <section class="admin-card admin-center" data-admin-login hidden>
+        <p class="eyebrow">PASSKEY ONLY</p>
+        <h1>管理台登录</h1>
+        <p class="admin-muted">本站不提供密码登录；浏览器会直接列出这个站点可用的通行密钥，无需输入账号。</p>
+        <button class="btn btn-primary" type="button" data-login>使用通行密钥登录</button>
+        <p class="admin-status" data-login-status role="status"></p>
+      </section>
+
+      <section data-admin-dashboard hidden>
+        <header class="admin-topbar">
+          <div>
+            <p class="eyebrow">ITES CONSOLE</p>
+            <h1>管理台</h1>
+          </div>
+          <div class="admin-actions">
+            <span class="admin-identity" data-admin-identity></span>
+            <button class="btn btn-secondary btn-sm" type="button" data-logout>退出登录</button>
+          </div>
+        </header>
+
+        <div class="admin-grid">
+          <section class="admin-card">
+            <h2>当前会话</h2>
+            <dl class="admin-kv" data-admin-session></dl>
+            <button class="btn btn-ghost btn-sm" type="button" data-refresh>刷新</button>
+          </section>
+
+          <section class="admin-card">
+            <h2>登录历史</h2>
+            <div class="admin-table-wrap">
+              <table class="admin-table">
+                <thead>
+                  <tr><th>时间</th><th>IP</th><th>来源</th><th>操作</th></tr>
+                </thead>
+                <tbody data-admin-sessions></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <section class="admin-card" data-admin-admins-card hidden>
+          <h2>管理员</h2>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr><th>账号</th><th>角色</th><th>状态</th><th>密钥</th><th>会话</th><th>最近登录</th></tr>
+              </thead>
+              <tbody data-admin-admins></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="admin-card" data-admin-audit-card hidden>
+          <h2>审计日志</h2>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>IP</th></tr>
+              </thead>
+              <tbody data-admin-audit></tbody>
+            </table>
+          </div>
+        </section>
+
+        <p class="admin-status" data-dashboard-status role="status"></p>
+      </section>
+    </main>
+  </body>
+</html>
