@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from flask import Blueprint, current_app, g, jsonify, request
+from psycopg.errors import UniqueViolation
 from webauthn import (
     base64url_to_bytes,
     generate_authentication_options,
@@ -25,6 +27,7 @@ from webauthn.helpers.structs import (
 )
 
 from . import auth, db
+from . import content_repo as repo
 from .api import fail, ok
 
 admin_bp = Blueprint("admin_api", __name__, url_prefix="/api/admin")
@@ -710,3 +713,359 @@ def audit_list():
             for row in rows
         ]
     )
+
+
+# ---------- content CRUD ----------
+
+PAGE_KEYS = {"site", "home", "about", "achievements"}
+CONTENT_STATUSES = {"draft", "published", "archived"}
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+def _text(payload: dict, key: str, *, required: bool = True, max_len: int = 5000) -> str:
+    value = str(payload.get(key, "")).strip()
+    if required and not value:
+        raise auth.AuthError("validation_error", f"缺少字段：{key}", 400)
+    if len(value) > max_len:
+        raise auth.AuthError("validation_error", f"字段过长：{key}", 400)
+    return value
+
+
+def _slug(payload: dict) -> str:
+    value = _text(payload, "slug", max_len=80).lower()
+    if not SLUG_RE.match(value):
+        raise auth.AuthError("validation_error", "slug 只能包含小写字母、数字和连字符", 400)
+    return value
+
+
+def _status(payload: dict) -> str:
+    value = str(payload.get("status", "draft")).strip()
+    if value not in CONTENT_STATUSES:
+        raise auth.AuthError("validation_error", "status 只能是 draft/published/archived", 400)
+    return value
+
+
+def _list(payload: dict, key: str) -> list:
+    value = payload.get(key, [])
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise auth.AuthError("validation_error", f"{key} 必须是数组", 400)
+    return value
+
+
+def _version(payload: dict, fallback=None) -> int:
+    value = payload.get("version", fallback)
+    try:
+        version = int(value)
+    except (TypeError, ValueError) as exc:
+        raise auth.AuthError("invalid_version", "缺少 version，或版本号无效", 400) from exc
+    if version < 1:
+        raise auth.AuthError("invalid_version", "版本号无效", 400)
+    return version
+
+
+def _work_payload(payload: dict) -> dict:
+    data = {
+        "slug": _slug(payload),
+        "title": _text(payload, "title", max_len=200),
+        "summary": _text(payload, "summary", max_len=1000),
+        "year": _text(payload, "year", max_len=20),
+        "featured": bool(payload.get("featured", False)),
+        "cover": _text(payload, "cover", required=False, max_len=40) or "grid",
+        "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
+        "body": _list(payload, "body"),
+        "meta": _list(payload, "meta"),
+        "results": _list(payload, "results"),
+        "tags": [str(item).strip()[:40] for item in _list(payload, "tags") if str(item).strip()],
+        "status": _status(payload),
+        "sort_order": int(payload.get("sort_order", 0) or 0),
+    }
+    return data
+
+
+def _news_payload(payload: dict) -> dict:
+    raw_date = _text(payload, "date", max_len=20)
+    try:
+        date.fromisoformat(raw_date)
+    except ValueError as exc:
+        raise auth.AuthError("validation_error", "date 必须是 YYYY-MM-DD", 400) from exc
+    return {
+        "slug": _slug(payload),
+        "title": _text(payload, "title", max_len=200),
+        "date": raw_date,
+        "category": _text(payload, "category", max_len=40),
+        "summary": _text(payload, "summary", max_len=1000),
+        "featured": bool(payload.get("featured", False)),
+        "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
+        "image": _text(payload, "image", required=False, max_len=500),
+        "image_alt": _text(payload, "image_alt", required=False, max_len=300),
+        "image_caption": _text(payload, "image_caption", required=False, max_len=300),
+        "body": _list(payload, "body"),
+        "status": _status(payload),
+        "sort_order": int(payload.get("sort_order", 0) or 0),
+    }
+
+
+def _team_payload(payload: dict) -> dict:
+    return {
+        "slug": _slug(payload),
+        "name": _text(payload, "name", max_len=80),
+        "role": _text(payload, "role", max_len=120),
+        "grade": _text(payload, "grade", max_len=120),
+        "initials": _text(payload, "initials", max_len=8),
+        "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
+        "bio": _text(payload, "bio", required=False, max_len=3000),
+        "skills": [str(item).strip()[:40] for item in _list(payload, "skills") if str(item).strip()],
+        "project_slugs": [
+            str(item).strip()[:80] for item in _list(payload, "project_slugs") if str(item).strip()
+        ],
+        "status": _status(payload),
+        "sort_order": int(payload.get("sort_order", 0) or 0),
+    }
+
+
+def _content_audit(action: str, entity: str, entity_id: str) -> None:
+    conn = db.get_db()
+    auth.audit(
+        conn,
+        action,
+        actor_admin_id=uuid.UUID(g.admin["id"]),
+        entity=entity,
+        entity_id=entity_id,
+        ip=auth.client_ip() or None,
+        ua=auth.user_agent() or None,
+    )
+    conn.commit()
+
+
+def _content_error(exc: Exception):
+    if isinstance(exc, UniqueViolation):
+        return fail("slug_exists", "slug 已存在", 409)
+    if isinstance(exc, auth.AuthError):
+        return _fail_from(exc)
+    current_app.logger.exception("content operation failed")
+    return fail("content_failed", "内容操作失败", 400)
+
+
+# --- works ---
+
+
+@admin_bp.get("/works")
+@auth.session_required
+def admin_works():
+    return ok(repo.admin_works())
+
+
+@admin_bp.get("/works/<int:work_id>")
+@auth.session_required
+def admin_work(work_id: int):
+    item = repo.admin_work(work_id)
+    if item is None:
+        return fail("not_found", "作品不存在", 404)
+    return ok(item)
+
+
+@admin_bp.post("/works")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_work_create():
+    try:
+        data = _work_payload(_body())
+        item = repo.create_work(data, uuid.UUID(g.admin["id"]))
+        _content_audit("content.create.work", "work", str(item["id"]))
+        return ok(item, 201)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.put("/works/<int:work_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_work_update(work_id: int):
+    try:
+        payload = _body()
+        data = _work_payload(payload)
+        item = repo.update_work(work_id, data, _version(payload), uuid.UUID(g.admin["id"]))
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.update.work", "work", str(work_id))
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/works/<int:work_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_work_delete(work_id: int):
+    try:
+        payload = _body()
+        if not repo.delete_work(work_id, _version(payload), uuid.UUID(g.admin["id"])):
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.delete.work", "work", str(work_id))
+        return ok({"deleted": work_id})
+    except Exception as exc:
+        return _content_error(exc)
+
+
+# --- news ---
+
+
+@admin_bp.get("/news")
+@auth.session_required
+def admin_news():
+    return ok(repo.admin_news())
+
+
+@admin_bp.get("/news/<int:news_id>")
+@auth.session_required
+def admin_news_item(news_id: int):
+    item = repo.admin_news_item(news_id)
+    if item is None:
+        return fail("not_found", "消息不存在", 404)
+    return ok(item)
+
+
+@admin_bp.post("/news")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_news_create():
+    try:
+        item = repo.create_news(_news_payload(_body()), uuid.UUID(g.admin["id"]))
+        _content_audit("content.create.news", "news", str(item["id"]))
+        return ok(item, 201)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.put("/news/<int:news_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_news_update(news_id: int):
+    try:
+        payload = _body()
+        item = repo.update_news(
+            news_id, _news_payload(payload), _version(payload), uuid.UUID(g.admin["id"])
+        )
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.update.news", "news", str(news_id))
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/news/<int:news_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_news_delete(news_id: int):
+    try:
+        payload = _body()
+        if not repo.delete_news(news_id, _version(payload), uuid.UUID(g.admin["id"])):
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.delete.news", "news", str(news_id))
+        return ok({"deleted": news_id})
+    except Exception as exc:
+        return _content_error(exc)
+
+
+# --- team ---
+
+
+@admin_bp.get("/team")
+@auth.session_required
+def admin_team():
+    return ok(repo.admin_team())
+
+
+@admin_bp.get("/team/<int:member_id>")
+@auth.session_required
+def admin_team_member(member_id: int):
+    item = repo.admin_team_member(member_id)
+    if item is None:
+        return fail("not_found", "成员不存在", 404)
+    return ok(item)
+
+
+@admin_bp.post("/team")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_team_create():
+    try:
+        item = repo.create_team(_team_payload(_body()), uuid.UUID(g.admin["id"]))
+        _content_audit("content.create.team", "team_member", str(item["id"]))
+        return ok(item, 201)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.put("/team/<int:member_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_team_update(member_id: int):
+    try:
+        payload = _body()
+        item = repo.update_team(
+            member_id, _team_payload(payload), _version(payload), uuid.UUID(g.admin["id"])
+        )
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.update.team", "team_member", str(member_id))
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/team/<int:member_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_team_delete(member_id: int):
+    try:
+        payload = _body()
+        if not repo.delete_team(member_id, _version(payload), uuid.UUID(g.admin["id"])):
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.delete.team", "team_member", str(member_id))
+        return ok({"deleted": member_id})
+    except Exception as exc:
+        return _content_error(exc)
+
+
+# --- pages ---
+
+
+@admin_bp.get("/pages")
+@auth.session_required
+def admin_pages():
+    return ok(repo.admin_pages())
+
+
+@admin_bp.get("/pages/<key>")
+@auth.session_required
+def admin_page(key: str):
+    if key not in PAGE_KEYS:
+        return fail("not_found", "页面不存在", 404)
+    item = repo.admin_page(key)
+    if item is None:
+        return fail("not_found", "页面不存在", 404)
+    return ok(item)
+
+
+@admin_bp.put("/pages/<key>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_page_update(key: str):
+    if key not in PAGE_KEYS:
+        return fail("not_found", "页面不存在", 404)
+    try:
+        payload = _body()
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise auth.AuthError("validation_error", "data 必须是 JSON 对象", 400)
+        item = repo.update_page(key, data, _version(payload), uuid.UUID(g.admin["id"]))
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.update.page", "page", key)
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)

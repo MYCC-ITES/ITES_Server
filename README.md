@@ -17,6 +17,7 @@
 - 关于我们、历史成绩、作品列表 / 详情、消息列表 / 详情、团队列表 / 详情
 - 独立联系页与表单，提交后写入 PostgreSQL
 - 独立管理台（Passkey-only）：一次性绑定链接、多管理员、会话与审计日志
+- 管理台内容管理：作品 / 消息 / 团队 / 页面文案的草稿、发布、排序、版本冲突检测与修订
 - 品牌规范页：按钮、开关、徽标、chip、表单控件状态展示
 - 深色模式、移动端汉堡菜单、作品/消息筛选、404 页面
 - 内容整理自 `docs/实验室资料`，当前为**资料整理版**，页脚标注「资料整理版 · 2026」
@@ -298,6 +299,13 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET | `/api/admin/sessions` | 当前管理员的会话列表 |
 | GET | `/api/admin/admins` | 管理员列表（owner） |
 | GET | `/api/admin/audit` | 审计日志（owner） |
+| GET/POST | `/api/admin/works` | 作品列表 / 新建 |
+| GET/PUT/DELETE | `/api/admin/works/<id>` | 作品详情 / 更新 / 软删除 |
+| GET/POST | `/api/admin/news` | 消息列表 / 新建 |
+| GET/PUT/DELETE | `/api/admin/news/<id>` | 消息详情 / 更新 / 软删除 |
+| GET/POST | `/api/admin/team` | 团队列表 / 新建 |
+| GET/PUT/DELETE | `/api/admin/team/<id>` | 成员详情 / 更新 / 软删除 |
+| GET/PUT | `/api/admin/pages/<key>` | 页面文案读取 / 更新 |
 
 成功响应：
 
@@ -363,7 +371,7 @@ CLI：
 - 成员名单：85 名在册成员、12 位核心成员
 - 新闻与活动资料：2026 迎新会、科博会、嵌入式选题评估、年度总结
 
-内容集中在 `backend/content.py`。当前包含 5 个作品、5 条消息、7 位成员（含指导教师）。新增作品 / 消息 / 成员 slug 后，同步更新 `frontend/public/sitemap.xml` 并重新构建。
+内容存放在 PostgreSQL，`backend/content.py` 仅作为首启种子（已存在的数据不会被覆盖）。新增作品 / 消息 / 成员 slug 后，同步更新 `frontend/public/sitemap.xml` 并重新构建。
 
 社团照片已复制到 `frontend/public/media/`，并在复制时移除 EXIF/GPS 信息。
 

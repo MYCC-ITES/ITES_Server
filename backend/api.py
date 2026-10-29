@@ -8,7 +8,7 @@ from time import monotonic
 
 from flask import Blueprint, current_app, jsonify, request
 
-from . import content
+from . import content_repo as repo
 from .db import get_db
 
 api_bp = Blueprint("api", __name__)
@@ -51,7 +51,7 @@ def health():
 
 @api_bp.get("/site")
 def site():
-    data = content.site_payload()
+    data = repo.site_payload()
     admin_url = str(current_app.config.get("ADMIN_BASE_URL", "")).rstrip("/")
     if admin_url:
         data["admin_url"] = admin_url
@@ -60,28 +60,28 @@ def site():
 
 @api_bp.get("/home")
 def home():
-    return ok(content.home_payload())
+    return ok(repo.home_payload())
 
 
 @api_bp.get("/about")
 def about():
-    return ok(content.ABOUT)
+    return ok(repo.about_payload())
 
 
 @api_bp.get("/achievements")
 def achievements():
-    return ok(content.ACHIEVEMENTS)
+    return ok(repo.achievements_payload())
 
 
 @api_bp.get("/works")
 def works():
     tag = request.args.get("tag", "").strip() or None
-    return ok(content.works_payload(tag))
+    return ok(repo.works_payload(tag))
 
 
 @api_bp.get("/works/<slug>")
 def work_detail(slug: str):
-    data = content.work_detail(slug)
+    data = repo.work_detail(slug)
     if data is None:
         return fail("not_found", "作品不存在", 404)
     return ok(data)
@@ -90,12 +90,12 @@ def work_detail(slug: str):
 @api_bp.get("/news")
 def news():
     category = request.args.get("category", "").strip() or None
-    return ok(content.news_payload(category))
+    return ok(repo.news_payload(category))
 
 
 @api_bp.get("/news/<slug>")
 def news_detail(slug: str):
-    data = content.news_detail(slug)
+    data = repo.news_detail(slug)
     if data is None:
         return fail("not_found", "消息不存在", 404)
     return ok(data)
@@ -103,12 +103,12 @@ def news_detail(slug: str):
 
 @api_bp.get("/team")
 def team():
-    return ok(content.team_payload())
+    return ok(repo.team_payload())
 
 
 @api_bp.get("/team/<slug>")
 def team_detail(slug: str):
-    data = content.team_detail(slug)
+    data = repo.team_detail(slug)
     if data is None:
         return fail("not_found", "成员不存在", 404)
     return ok(data)

@@ -222,6 +222,57 @@ class AdminAuthTestCase(unittest.TestCase):
         public_key = response.get_json()["data"]["publicKey"]
         self.assertNotIn("allowCredentials", public_key)
 
+    def test_content_crud_http_and_version_conflict(self) -> None:
+        _authenticator, csrf = self._register()
+        slug = "test-http-content-work"
+        payload = {
+            "slug": slug,
+            "title": "HTTP 测试作品",
+            "summary": "通过管理 API 创建的作品。",
+            "year": "2026",
+            "featured": False,
+            "cover": "grid",
+            "accent": "teal",
+            "body": [],
+            "meta": [],
+            "results": [],
+            "tags": ["HTTP"],
+            "status": "published",
+            "sort_order": 99,
+        }
+        try:
+            created = self.client.post(
+                "/api/admin/works", json=payload, headers=self._headers(csrf)
+            )
+            self.assertEqual(created.status_code, 201, created.get_json())
+            item = created.get_json()["data"]
+            self.assertEqual(item["version"], 1)
+            self.assertIn(slug, [row["slug"] for row in self.client.get("/api/works").get_json()["data"]["items"]])
+
+            update_payload = {**payload, "title": "HTTP 测试作品（更新）", "version": 1}
+            updated = self.client.put(
+                f"/api/admin/works/{item['id']}", json=update_payload, headers=self._headers(csrf)
+            )
+            self.assertEqual(updated.status_code, 200, updated.get_json())
+            self.assertEqual(updated.get_json()["data"]["version"], 2)
+
+            conflict = self.client.put(
+                f"/api/admin/works/{item['id']}",
+                json={**update_payload, "version": 1},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(conflict.status_code, 409)
+
+            deleted = self.client.delete(
+                f"/api/admin/works/{item['id']}",
+                json={"version": 2},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(deleted.status_code, 200, deleted.get_json())
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
     def test_unknown_handle_does_not_leak(self) -> None:
         response = self.client.post(
             "/api/admin/webauthn/login/options",

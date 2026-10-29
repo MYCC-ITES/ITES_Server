@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 
-from . import content, db
+from . import content_repo, db
 from .admin_api import admin_bp
 from .api import api_bp
 from .auth import admin_cli
@@ -32,9 +32,9 @@ PAGE_FILES = {
 }
 
 DETAIL_ROUTES = [
-    ("/works/<slug>", "work.html", content.get_work, "works"),
-    ("/news/<slug>", "news-detail.html", content.get_news, "news"),
-    ("/team/<slug>", "team-detail.html", content.get_team, "team"),
+    ("/works/<slug>", "work.html", content_repo.work_detail, "works"),
+    ("/news/<slug>", "news-detail.html", content_repo.news_detail, "news"),
+    ("/team/<slug>", "team-detail.html", content_repo.team_detail, "team"),
 ]
 
 

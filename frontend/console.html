@@ -71,6 +71,22 @@
           </section>
         </div>
 
+        <section class="admin-card" data-admin-content-card>
+          <div class="admin-section-head">
+            <h2>内容管理</h2>
+            <div class="admin-tabs" role="tablist" aria-label="内容类型">
+              <button class="admin-tab" type="button" role="tab" data-content-tab="works">作品</button>
+              <button class="admin-tab" type="button" role="tab" data-content-tab="news">消息</button>
+              <button class="admin-tab" type="button" role="tab" data-content-tab="team">团队</button>
+              <button class="admin-tab" type="button" role="tab" data-content-tab="pages">页面文案</button>
+            </div>
+            <button class="btn btn-primary btn-sm" type="button" data-content-new>新建</button>
+          </div>
+          <div class="admin-list" data-content-list></div>
+          <div class="admin-editor" data-content-editor hidden></div>
+          <p class="admin-status" data-content-status role="status"></p>
+        </section>
+
         <section class="admin-card" data-admin-admins-card hidden>
           <h2>管理员</h2>
           <div class="admin-table-wrap">
