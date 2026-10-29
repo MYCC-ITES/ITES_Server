@@ -8,6 +8,7 @@ from time import monotonic
 
 from flask import Blueprint, current_app, jsonify, request
 
+from . import auth
 from . import content_repo as repo
 from .db import get_db
 
@@ -56,6 +57,20 @@ def site():
     if admin_url:
         data["admin_url"] = admin_url
     return ok(data)
+
+
+@api_bp.get("/preview/<token>")
+def preview(token: str):
+    try:
+        payload = auth.read_preview_token(token)
+    except auth.AuthError as exc:
+        return fail(exc.code, exc.message, exc.status)
+    data = repo.preview_payload(payload["kind"], payload["id"])
+    if data is None:
+        return fail("not_found", "内容不存在", 404)
+    response = ok(data)
+    response[0].headers["Cache-Control"] = "no-store"
+    return response
 
 
 @api_bp.get("/home")

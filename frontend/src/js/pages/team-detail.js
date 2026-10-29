@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import {
   escapeHtml,
+  getQuery,
   renderDetailError,
   setPageMeta,
   slugFromPath,
@@ -9,6 +10,7 @@ import {
 
 const contentEl = document.querySelector('[data-team-detail-content]');
 const slug = slugFromPath('team');
+const previewToken = getQuery('preview');
 
 function render(member) {
   setPageMeta({
@@ -78,7 +80,7 @@ function render(member) {
 }
 
 async function load() {
-  if (!slug) {
+  if (!slug && !previewToken) {
     renderDetailError(contentEl, {
       message: '没有找到对应的成员地址。',
       backHref: '/team',
@@ -88,7 +90,7 @@ async function load() {
   }
 
   try {
-    const member = await api.teamMember(slug);
+    const member = previewToken ? await api.preview(previewToken) : await api.teamMember(slug);
     render(member);
   } catch (error) {
     renderDetailError(contentEl, {

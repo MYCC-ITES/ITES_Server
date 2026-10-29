@@ -5,3 +5,4 @@ psycopg[binary]==3.3.6
 psycopg_pool==3.3.3
 webauthn==3.0.1
 cbor2==6.1.5
+bleach[css]==6.4.0

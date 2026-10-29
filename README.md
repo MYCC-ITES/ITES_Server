@@ -252,6 +252,7 @@ sudo ites nginx
 | `WEBAUTHN_RP_ID` | `mycc-ites.top` | 通行密钥 RP ID（父域，兼容 test/www/admin 子域） |
 | `WEBAUTHN_ORIGINS` | 空 | 允许的管理台 Origin，逗号分隔 |
 | `ADMIN_BASE_URL` | 空 | 管理台根地址，用于生成绑定链接 |
+| `PUBLIC_BASE_URL` | 空 | 主站根地址，用于生成草稿预览链接；`ites` 默认按 `ITES_PUBLIC_HOST` 推导 |
 | `SESSION_IDLE_MINUTES` | `30` | 会话空闲超时 |
 | `SESSION_ABSOLUTE_HOURS` | `12` | 会话绝对超时 |
 | `FLASK_DEBUG` | 未设置 | 生产环境不要开启 |
@@ -290,6 +291,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET | `/api/news/<slug>` | 消息详情 |
 | GET | `/api/team` | 团队列表 |
 | GET | `/api/team/<slug>` | 成员详情 |
+| GET | `/api/preview/<token>` | 凭管理台签发的 10 分钟 Token 读取草稿/已发布详情 |
 | POST | `/api/contact` | 创建留言，写入 PostgreSQL |
 | POST | `/api/admin/webauthn/register/options` | 用一次性绑定链接开始注册通行密钥 |
 | POST | `/api/admin/webauthn/register/verify` | 完成注册并建立会话 |
@@ -306,6 +308,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET/POST | `/api/admin/team` | 团队列表 / 新建 |
 | GET/PUT/DELETE | `/api/admin/team/<id>` | 成员详情 / 更新 / 软删除 |
 | GET/PUT | `/api/admin/pages/<key>` | 页面文案读取 / 更新 |
+| POST | `/api/admin/preview-token` | 为作品/消息/成员签发主站网页预览链接 |
 
 成功响应：
 
@@ -346,6 +349,8 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 - 所有写请求校验 CSRF token 与 Origin；登录/注册接口同样校验 Origin
 - 管理台 nginx 仅监听 `127.0.0.1:8080`，由 Cloudflare Tunnel 回源，公网无法直连
 - 管理员角色：owner / editor / viewer；审计日志记录登录、绑定、登出、会话吊销等操作
+- 内容编辑：作品/消息正文为富文本，服务端用 bleach 白名单清洗 HTML 与内联样式；编辑器提供字体、字号、行距、加粗、列表、对齐等格式工具
+- 网页预览：编辑器“保存并预览”会先保存，再由管理 API 签发 10 分钟预览 Token，在主站对应详情页读取草稿；预览接口不缓存，Token 只读
 
 ## 联系表单
 

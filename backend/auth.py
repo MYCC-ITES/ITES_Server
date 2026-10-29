@@ -12,12 +12,15 @@ from typing import Any
 
 import click
 from flask import current_app, g, has_request_context, jsonify, request
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from psycopg.types.json import Jsonb
 
 from . import db
 
 SESSION_COOKIE_DEFAULT = "admin_session"
 CEREMONY_TTL_SECONDS = 5 * 60
+PREVIEW_TOKEN_SALT = "ites-preview"
+PREVIEW_TOKEN_TTL_SECONDS = 10 * 60
 _buckets: dict[str, deque[float]] = defaultdict(deque)
 
 
@@ -70,6 +73,30 @@ def session_idle_seconds() -> int:
 
 def session_absolute_seconds() -> int:
     return int(current_app.config.get("SESSION_ABSOLUTE_HOURS", 12)) * 3600
+
+
+def _preview_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt=PREVIEW_TOKEN_SALT)
+
+
+def make_preview_token(kind: str, content_id: int) -> str:
+    return _preview_serializer().dumps({"kind": kind, "id": int(content_id)})
+
+
+def read_preview_token(token: str) -> dict[str, Any]:
+    try:
+        payload = _preview_serializer().loads(token, max_age=PREVIEW_TOKEN_TTL_SECONDS)
+    except SignatureExpired as exc:
+        raise AuthError("preview_expired", "预览链接已过期，请回到管理台重新生成。", 410) from exc
+    except BadSignature as exc:
+        raise AuthError("preview_invalid", "预览链接无效。", 403) from exc
+    if not isinstance(payload, dict):
+        raise AuthError("preview_invalid", "预览链接无效。", 403)
+    kind = payload.get("kind")
+    content_id = payload.get("id")
+    if kind not in {"works", "news", "team"} or not isinstance(content_id, int):
+        raise AuthError("preview_invalid", "预览链接无效。", 403)
+    return {"kind": kind, "id": content_id}
 
 
 def client_ip() -> str:

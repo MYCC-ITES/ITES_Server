@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import {
   escapeHtml,
   formatDate,
+  getQuery,
   newsCard,
   renderDetailError,
   renderSections,
@@ -11,6 +12,7 @@ import {
 
 const contentEl = document.querySelector('[data-news-detail-content]');
 const slug = slugFromPath('news');
+const previewToken = getQuery('preview');
 
 function render(item) {
   setPageMeta({
@@ -77,7 +79,7 @@ function render(item) {
 }
 
 async function load() {
-  if (!slug) {
+  if (!slug && !previewToken) {
     renderDetailError(contentEl, {
       message: '没有找到对应的消息地址。',
       backHref: '/news',
@@ -87,7 +89,7 @@ async function load() {
   }
 
   try {
-    const item = await api.newsItem(slug);
+    const item = previewToken ? await api.preview(previewToken) : await api.newsItem(slug);
     render(item);
   } catch (error) {
     renderDetailError(contentEl, {

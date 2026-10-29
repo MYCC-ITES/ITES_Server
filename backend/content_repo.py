@@ -298,6 +298,84 @@ def team_detail(slug: str) -> dict[str, Any] | None:
     return {**current, "projects": projects}
 
 
+def _work_detail_from(item: dict[str, Any]) -> dict[str, Any]:
+    works = _published_works()
+    scored = []
+    for other in works:
+        if other["slug"] == item["slug"]:
+            continue
+        score = len(set(other["tags"]) & set(item["tags"]))
+        scored.append((score, other))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return {
+        "slug": item["slug"],
+        "title": item["title"],
+        "summary": item["summary"],
+        "tags": item["tags"],
+        "year": item["year"],
+        "featured": item["featured"],
+        "cover": item["cover"],
+        "accent": item["accent"],
+        "meta": item["meta"],
+        "body": item["body"],
+        "results": item["results"],
+        "related": [work_summary(other) for _, other in scored[:2]],
+    }
+
+
+def _news_detail_from(item: dict[str, Any]) -> dict[str, Any]:
+    items = _published_news()
+    related = [
+        news_summary(other)
+        for other in items
+        if other["slug"] != item["slug"] and other["category"] == item["category"]
+    ]
+    if len(related) < 2:
+        related += [
+            news_summary(other)
+            for other in items
+            if other["slug"] != item["slug"] and other["category"] != item["category"]
+        ]
+    return {
+        "slug": item["slug"],
+        "title": item["title"],
+        "date": item["date"],
+        "category": item["category"],
+        "summary": item["summary"],
+        "featured": item["featured"],
+        "accent": item["accent"],
+        "image": item["image"],
+        "image_alt": item["image_alt"],
+        "image_caption": item["image_caption"],
+        "body": item["body"],
+        "related": related[:2],
+    }
+
+
+def preview_payload(kind: str, content_id: int) -> dict[str, Any] | None:
+    """Return a draft/published item for a signed admin preview link."""
+    if kind == "works":
+        item = admin_work(content_id)
+        if item is None or item["deleted_at"]:
+            return None
+        return _work_detail_from(item)
+    if kind == "news":
+        item = admin_news_item(content_id)
+        if item is None or item["deleted_at"]:
+            return None
+        return _news_detail_from(item)
+    if kind == "team":
+        item = admin_team_member(content_id)
+        if item is None or item["deleted_at"]:
+            return None
+        works = {work["slug"]: work for work in _published_works()}
+        projects = [
+            work_summary(works[name]) for name in item["project_slugs"] if name in works
+        ]
+        return {**item, "projects": projects}
+    return None
+
+
 def home_payload() -> dict[str, Any]:
     home = _page("home") or {}
     works = _published_works()

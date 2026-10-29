@@ -114,6 +114,7 @@ class AdminAuthTestCase(unittest.TestCase):
                 "WEBAUTHN_RP_NAME": "ITES Test",
                 "WEBAUTHN_ORIGINS": [ORIGIN],
                 "ADMIN_BASE_URL": ORIGIN,
+                "PUBLIC_BASE_URL": "https://preview.test",
                 "SESSION_COOKIE_SECURE": False,
                 "ADMIN_COOKIE_NAME": "admin_session",
             }
@@ -269,6 +270,66 @@ class AdminAuthTestCase(unittest.TestCase):
                 headers=self._headers(csrf),
             )
             self.assertEqual(deleted.status_code, 200, deleted.get_json())
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
+    def test_rich_text_is_sanitized_and_preview_token_reads_draft(self) -> None:
+        _authenticator, csrf = self._register()
+        slug = "test-http-rich-preview"
+        payload = {
+            "slug": slug,
+            "title": "富文本预览测试",
+            "summary": "验证清洗和预览链接。",
+            "year": "2026",
+            "featured": False,
+            "cover": "grid",
+            "accent": "pink",
+            "body": [
+                {
+                    "heading": "正文",
+                    "html": (
+                        '<p onclick="alert(1)">段落<script>alert(1)</script>'
+                        '<span style="font-size:24px;color:red;position:fixed">大字</span></p>'
+                    ),
+                }
+            ],
+            "meta": [],
+            "results": [],
+            "tags": [],
+            "status": "draft",
+            "sort_order": 99,
+        }
+        try:
+            created = self.client.post(
+                "/api/admin/works", json=payload, headers=self._headers(csrf)
+            )
+            self.assertEqual(created.status_code, 201, created.get_json())
+            item = created.get_json()["data"]
+            html = item["body"][0]["html"]
+            self.assertIn("font-size:24px", html)
+            self.assertIn("color:red", html)
+            self.assertNotIn("script", html)
+            self.assertNotIn("onclick", html)
+            self.assertNotIn("position", html)
+
+            self.assertEqual(self.client.get(f"/api/works/{slug}").status_code, 404)
+            preview = self.client.post(
+                "/api/admin/preview-token",
+                json={"kind": "works", "id": item["id"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(preview.status_code, 200, preview.get_json())
+            url = preview.get_json()["data"]["url"]
+            self.assertTrue(url.startswith(f"https://preview.test/works/{slug}?preview="))
+            token = url.split("preview=", 1)[1]
+            public = self.client.get(f"/api/preview/{token}")
+            self.assertEqual(public.status_code, 200, public.get_json())
+            self.assertEqual(public.get_json()["data"]["title"], "富文本预览测试")
+            self.assertEqual(public.headers["Cache-Control"], "no-store")
+
+            invalid = self.client.get("/api/preview/not-a-token")
+            self.assertEqual(invalid.status_code, 403)
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = %s", (slug,))

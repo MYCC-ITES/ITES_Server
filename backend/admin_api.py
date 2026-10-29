@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import quote
 
 from flask import Blueprint, current_app, g, jsonify, request
 from psycopg.errors import UniqueViolation
@@ -29,6 +30,7 @@ from webauthn.helpers.structs import (
 from . import auth, db
 from . import content_repo as repo
 from .api import fail, ok
+from .richtext import clean_body
 
 admin_bp = Blueprint("admin_api", __name__, url_prefix="/api/admin")
 
@@ -715,6 +717,46 @@ def audit_list():
     )
 
 
+@admin_bp.post("/preview-token")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def create_preview_token():
+    payload = _body()
+    kind = str(payload.get("kind", "")).strip()
+    try:
+        content_id = int(payload.get("id"))
+    except (TypeError, ValueError) as exc:
+        raise auth.AuthError("invalid_preview", "预览内容无效", 400) from exc
+    if kind == "works":
+        item = repo.admin_work(content_id)
+        path = f"/works/{item['slug']}" if item else ""
+    elif kind == "news":
+        item = repo.admin_news_item(content_id)
+        path = f"/news/{item['slug']}" if item else ""
+    elif kind == "team":
+        item = repo.admin_team_member(content_id)
+        path = f"/team/{item['slug']}" if item else ""
+    else:
+        return fail("preview_unsupported", "该内容暂不支持网页预览", 400)
+    if item is None or item.get("deleted_at"):
+        return fail("not_found", "内容不存在", 404)
+    base = str(current_app.config.get("PUBLIC_BASE_URL", "")).strip().rstrip("/")
+    if not base:
+        return fail("preview_unavailable", "主站地址未配置，暂时无法生成预览链接", 503)
+    token = auth.make_preview_token(kind, content_id)
+    _content_audit(
+        "content.preview",
+        {"works": "work", "news": "news", "team": "team"}[kind],
+        str(content_id),
+    )
+    return ok(
+        {
+            "url": f"{base}{path}?preview={quote(token)}",
+            "expires_in": auth.PREVIEW_TOKEN_TTL_SECONDS,
+        }
+    )
+
+
 # ---------- content CRUD ----------
 
 PAGE_KEYS = {"site", "home", "about", "achievements"}
@@ -774,7 +816,7 @@ def _work_payload(payload: dict) -> dict:
         "featured": bool(payload.get("featured", False)),
         "cover": _text(payload, "cover", required=False, max_len=40) or "grid",
         "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
-        "body": _list(payload, "body"),
+        "body": clean_body(payload.get("body", [])),
         "meta": _list(payload, "meta"),
         "results": _list(payload, "results"),
         "tags": [str(item).strip()[:40] for item in _list(payload, "tags") if str(item).strip()],
@@ -801,7 +843,7 @@ def _news_payload(payload: dict) -> dict:
         "image": _text(payload, "image", required=False, max_len=500),
         "image_alt": _text(payload, "image_alt", required=False, max_len=300),
         "image_caption": _text(payload, "image_caption", required=False, max_len=300),
-        "body": _list(payload, "body"),
+        "body": clean_body(payload.get("body", [])),
         "status": _status(payload),
         "sort_order": int(payload.get("sort_order", 0) or 0),
     }

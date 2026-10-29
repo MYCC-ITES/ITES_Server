@@ -39,80 +39,50 @@
         <p class="admin-status" data-login-status role="status"></p>
       </section>
 
-      <section data-admin-dashboard hidden>
-        <header class="admin-topbar">
-          <div>
-            <p class="eyebrow">ITES CONSOLE</p>
-            <h1>管理台</h1>
-          </div>
-          <div class="admin-actions">
-            <span class="admin-identity" data-admin-identity></span>
-            <button class="btn btn-secondary btn-sm" type="button" data-logout>退出登录</button>
-          </div>
-        </header>
+      <div class="admin-app" data-admin-app hidden>
+        <aside class="admin-sidebar">
+          <a class="admin-brand" href="#/overview">
+            <img src="/media/club-logo.png" alt="" width="36" height="36" />
+            <span>
+              <strong>ITES</strong>
+              <small>管理台</small>
+            </span>
+          </a>
 
-        <div class="admin-grid">
-          <section class="admin-card">
-            <h2>当前会话</h2>
-            <dl class="admin-kv" data-admin-session></dl>
-            <button class="btn btn-ghost btn-sm" type="button" data-refresh>刷新</button>
-          </section>
+          <nav class="admin-nav" aria-label="管理台导航">
+            <a href="#/overview" data-nav="overview">概览</a>
+            <p class="admin-nav-label">内容</p>
+            <a href="#/content/works" data-nav="content-works">作品</a>
+            <a href="#/content/news" data-nav="content-news">消息</a>
+            <a href="#/content/team" data-nav="content-team">团队</a>
+            <a href="#/content/pages" data-nav="content-pages">页面文案</a>
+            <p class="admin-nav-label">系统</p>
+            <a href="#/sessions" data-nav="sessions">登录会话</a>
+            <a href="#/admins" data-nav="admins" data-owner>管理员</a>
+            <a href="#/audit" data-nav="audit" data-owner>审计日志</a>
+          </nav>
 
-          <section class="admin-card">
-            <h2>登录历史</h2>
-            <div class="admin-table-wrap">
-              <table class="admin-table">
-                <thead>
-                  <tr><th>时间</th><th>IP</th><th>来源</th><th>操作</th></tr>
-                </thead>
-                <tbody data-admin-sessions></tbody>
-              </table>
+          <div class="admin-sidebar-footer">
+            <span data-admin-identity></span>
+            <button class="btn btn-secondary btn-sm" type="button" data-logout>退出</button>
+          </div>
+        </aside>
+
+        <section class="admin-main-panel">
+          <header class="admin-topbar">
+            <div>
+              <p class="eyebrow" data-view-eyebrow>ITES CONSOLE</p>
+              <h1 data-view-title>概览</h1>
             </div>
-          </section>
-        </div>
-
-        <section class="admin-card" data-admin-content-card>
-          <div class="admin-section-head">
-            <h2>内容管理</h2>
-            <div class="admin-tabs" role="tablist" aria-label="内容类型">
-              <button class="admin-tab" type="button" role="tab" data-content-tab="works">作品</button>
-              <button class="admin-tab" type="button" role="tab" data-content-tab="news">消息</button>
-              <button class="admin-tab" type="button" role="tab" data-content-tab="team">团队</button>
-              <button class="admin-tab" type="button" role="tab" data-content-tab="pages">页面文案</button>
+            <div class="admin-actions">
+              <a class="btn btn-secondary btn-sm" href="/" target="_blank" rel="noopener">查看网站</a>
             </div>
-            <button class="btn btn-primary btn-sm" type="button" data-content-new>新建</button>
-          </div>
-          <div class="admin-list" data-content-list></div>
-          <div class="admin-editor" data-content-editor hidden></div>
-          <p class="admin-status" data-content-status role="status"></p>
-        </section>
+          </header>
 
-        <section class="admin-card" data-admin-admins-card hidden>
-          <h2>管理员</h2>
-          <div class="admin-table-wrap">
-            <table class="admin-table">
-              <thead>
-                <tr><th>账号</th><th>角色</th><th>状态</th><th>密钥</th><th>会话</th><th>最近登录</th></tr>
-              </thead>
-              <tbody data-admin-admins></tbody>
-            </table>
-          </div>
+          <div data-view-root></div>
+          <p class="admin-status" data-view-status role="status"></p>
         </section>
-
-        <section class="admin-card" data-admin-audit-card hidden>
-          <h2>审计日志</h2>
-          <div class="admin-table-wrap">
-            <table class="admin-table">
-              <thead>
-                <tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>IP</th></tr>
-              </thead>
-              <tbody data-admin-audit></tbody>
-            </table>
-          </div>
-        </section>
-
-        <p class="admin-status" data-dashboard-status role="status"></p>
-      </section>
+      </div>
     </main>
   </body>
 </html>

@@ -62,15 +62,17 @@ def create_app(test_config: dict | None = None) -> Flask:
     admin_base_url = os.environ.get("ADMIN_BASE_URL", "").strip().rstrip("/")
     if not admin_base_url and origins:
         admin_base_url = origins[0]
+    public_base_url = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "dev-secret-change-me"),
         DATABASE_URL=os.environ.get("DATABASE_URL", ""),
         AUTO_MIGRATE=auto_migrate,
-        MAX_CONTENT_LENGTH=32 * 1024,
+        MAX_CONTENT_LENGTH=2 * 1024 * 1024,
         WEBAUTHN_RP_ID=os.environ.get("WEBAUTHN_RP_ID", "mycc-ites.top"),
         WEBAUTHN_RP_NAME=os.environ.get("WEBAUTHN_RP_NAME", "ITES 管理台"),
         WEBAUTHN_ORIGINS=origins,
         ADMIN_BASE_URL=admin_base_url,
+        PUBLIC_BASE_URL=public_base_url,
         SESSION_IDLE_MINUTES=int(os.environ.get("SESSION_IDLE_MINUTES", "30")),
         SESSION_ABSOLUTE_HOURS=int(os.environ.get("SESSION_ABSOLUTE_HOURS", "12")),
         SESSION_COOKIE_SECURE=secure_cookie,

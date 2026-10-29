@@ -39,6 +39,7 @@
 # ITES_WEBAUTHN_RP_NAME=ITES 管理台
 # ITES_WEBAUTHN_ORIGINS=https://test-admin-panel.mycc-ites.top,https://admin-panel.mycc-ites.top
 # ITES_ADMIN_BASE_URL=https://test-admin-panel.mycc-ites.top
+# ITES_PUBLIC_BASE_URL=https://test.mycc-ites.top
 # ITES_SESSION_IDLE_MINUTES=30
 # ITES_SESSION_ABSOLUTE_HOURS=12
 # ITES_SESSION_COOKIE_SECURE=1
