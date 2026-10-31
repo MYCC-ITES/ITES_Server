@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import random
 import re
 
 from flask import Blueprint, current_app, jsonify, request
 
-from . import auth
+from . import auth, ratelimit
 from . import content_repo as repo
 from .db import get_db
 
@@ -18,6 +17,10 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # 联系表单的限流桶存放在 PostgreSQL，多个 gunicorn worker 共享同一份计数。
 RATE_LIMIT = 5
 RATE_WINDOW_SECONDS = 60
+
+# 预览令牌同样匿名可访问，限制无效令牌的尝试次数。
+PREVIEW_RATE_LIMIT = 20
+PREVIEW_RATE_WINDOW_SECONDS = 60
 
 
 def _client_ip() -> str:
@@ -38,29 +41,26 @@ def fail(code: str, message: str, status: int = 400, fields: dict | None = None)
     return jsonify(ok=False, error=error), status
 
 
-def _rate_limited(client_ip: str) -> bool:
-    db = get_db()
-    row = db.execute(
-        """
-        INSERT INTO contact_rate_limits (ip, window_start, count)
-        VALUES (%s, now(), 1)
-        ON CONFLICT (ip) DO UPDATE SET
-            count = CASE
-                WHEN contact_rate_limits.window_start <= now() - make_interval(secs => %s)
-                THEN 1 ELSE contact_rate_limits.count + 1 END,
-            window_start = CASE
-                WHEN contact_rate_limits.window_start <= now() - make_interval(secs => %s)
-                THEN now() ELSE contact_rate_limits.window_start END
-        RETURNING count
-        """,
-        (client_ip, RATE_WINDOW_SECONDS, RATE_WINDOW_SECONDS),
-    ).fetchone()
-    if random.random() < 0.01:
-        db.execute(
-            "DELETE FROM contact_rate_limits WHERE window_start < now() - interval '1 day'"
-        )
-    db.commit()
-    return int(row["count"]) > RATE_LIMIT
+def rate_limited_response(retry_after: int, message: str = "提交过于频繁，请稍后再试"):
+    response = fail("rate_limited", message, 429)
+    response[0].headers["Retry-After"] = str(max(1, int(retry_after)))
+    return response
+
+
+def _text_field(payload: dict, key: str) -> tuple[str, bool]:
+    """取字符串字段：``None`` 视为未填写，其它非字符串类型视为格式错误。"""
+    value = payload.get(key)
+    if value is None:
+        return "", True
+    if not isinstance(value, str):
+        return "", False
+    return value.strip(), True
+
+
+def _rate_limited(client_ip: str) -> int:
+    return ratelimit.consume(
+        f"contact:{client_ip}", RATE_LIMIT, RATE_WINDOW_SECONDS
+    )
 
 
 @api_bp.get("/health")
@@ -75,15 +75,16 @@ def health():
 
 @api_bp.get("/site")
 def site():
-    data = repo.site_payload()
-    admin_url = str(current_app.config.get("ADMIN_BASE_URL", "")).rstrip("/")
-    if admin_url:
-        data["admin_url"] = admin_url
-    return ok(data)
+    return ok(repo.site_payload())
 
 
 @api_bp.get("/preview/<token>")
 def preview(token: str):
+    retry_after = ratelimit.consume(
+        f"preview:{_client_ip()}", PREVIEW_RATE_LIMIT, PREVIEW_RATE_WINDOW_SECONDS
+    )
+    if retry_after:
+        return rate_limited_response(retry_after, "请求过于频繁，请稍后再试")
     try:
         payload = auth.read_preview_token(token)
     except auth.AuthError as exc:
@@ -170,35 +171,44 @@ def contact():
 
     # 先按 IP 计数，再处理蜜罐和字段校验，避免失败请求绕过限流。
     client_ip = _client_ip()
-    if _rate_limited(client_ip):
-        return fail("rate_limited", "提交过于频繁，请稍后再试", 429)
+    retry_after = _rate_limited(client_ip)
+    if retry_after:
+        return rate_limited_response(retry_after)
 
     # Hidden field: real users never fill this in.
-    if str(payload.get("website") or "").strip():
+    if payload.get("website"):
         return ok({"id": None}, 201)
 
-    name = str(payload.get("name") or "").strip()
-    email = str(payload.get("email") or "").strip()
-    subject = str(payload.get("subject") or "").strip()
-    message = str(payload.get("message") or "").strip()
+    name, name_ok = _text_field(payload, "name")
+    email, email_ok = _text_field(payload, "email")
+    subject, subject_ok = _text_field(payload, "subject")
+    message, message_ok = _text_field(payload, "message")
 
     fields: dict[str, str] = {}
-    if not name:
+    if not name_ok:
+        fields["name"] = "姓名格式不正确"
+    elif not name:
         fields["name"] = "请填写姓名"
     elif len(name) > 50:
         fields["name"] = "姓名不能超过 50 个字符"
 
-    if not email:
+    if not email_ok:
+        fields["email"] = "邮箱格式不正确"
+    elif not email:
         fields["email"] = "请填写邮箱"
     elif len(email) > 254 or not EMAIL_RE.match(email):
         fields["email"] = "请输入有效的邮箱地址"
 
-    if not subject:
+    if not subject_ok:
+        fields["subject"] = "主题格式不正确"
+    elif not subject:
         fields["subject"] = "请填写主题"
     elif len(subject) > 100:
         fields["subject"] = "主题不能超过 100 个字符"
 
-    if not message:
+    if not message_ok:
+        fields["message"] = "留言格式不正确"
+    elif not message:
         fields["message"] = "请填写留言内容"
     elif len(message) < 10:
         fields["message"] = "留言至少 10 个字符"
