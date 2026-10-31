@@ -20,7 +20,7 @@
 - 管理台内容管理：作品 / 消息 / 团队的草稿、发布、排序与版本冲突检测；页面按区块可视化编辑，支持列表增删排序与站点信息同步
 - 品牌规范页：按钮、开关、徽标、chip、表单控件状态展示
 - 深色模式、移动端汉堡菜单、作品/消息筛选、404 页面
-- 内容整理自 `docs/实验室资料`，当前为**资料整理版**，页脚标注「资料整理版 · 2026」
+- 内容整理自社团公开资料（原始 `docs/实验室资料` 未随仓库提供；设计资料见 `docs/设计资料`），当前为**资料整理版**，页脚标注「资料整理版 · 2026」
 
 ## 目录结构
 
@@ -130,6 +130,8 @@ sudo systemctl reload nginx
 
 按实际部署路径修改 `deploy/nginx.conf` 中的 `root` 与 `server_name`。HTTPS 建议使用 certbot 申请证书后补充 443 `server` 块。
 
+标准 Nginx 不会自动安装管理台 vhost（`ites nginx` 仅在宝塔面板下安装）。请把 `deploy/nginx-admin.conf` 复制到 `/etc/nginx/conf.d/ites-admin.conf`，替换 `@ADMIN_HOST@`、`@ADMIN_PORT@`、`@WEB_ROOT@`、`@PUBLIC_HOST@`、`@BACKEND_PORT@` 后执行 `sudo nginx -t && sudo systemctl reload nginx`。该 vhost 只监听回环地址，需由 Cloudflare Tunnel 回源；公网 vhost 中的 `/console.html`、`/console-9f3c2a7e` 返回 404 是预期行为。
+
 ### 4. systemd
 
 ```bash
@@ -147,7 +149,12 @@ sudo systemctl enable --now ites-api
 SECRET_KEY=替换为随机长字符串
 DATABASE_URL=postgresql://ites_app:替换为密码@127.0.0.1:5432/ites
 AUTO_MIGRATE=1
+# 管理台（标准 Nginx / systemd 手动部署时需要显式填写）
+WEBAUTHN_ORIGINS=https://admin.example.com
+ADMIN_BASE_URL=https://admin.example.com
 ```
+
+使用 `ites` 部署时，设置 `ITES_ADMIN_HOST=admin.example.com` 会自动推导 `ADMIN_BASE_URL` 与 `WEBAUTHN_ORIGINS`，无需重复填写。
 
 > 生产环境必须设置强随机 `SECRET_KEY`。应用启动时会自动执行未应用的迁移；迁移失败则拒绝启动。
 
@@ -250,8 +257,8 @@ sudo ites nginx
 | `DATABASE_URL` | 空 | PostgreSQL 连接串；由 `ites` 从 `ITES_DATABASE_URL` 同步到 `.env` |
 | `AUTO_MIGRATE` | `1` | 启动时自动应用迁移；设为 `0` 可关闭 |
 | `WEBAUTHN_RP_ID` | `mycc-ites.top` | 通行密钥 RP ID（父域，兼容 test/www/admin 子域） |
-| `WEBAUTHN_ORIGINS` | 空 | 允许的管理台 Origin，逗号分隔 |
-| `ADMIN_BASE_URL` | 空 | 管理台根地址，用于生成绑定链接 |
+| `WEBAUTHN_ORIGINS` | 空 | 允许的管理台 Origin，逗号分隔；设置 `ITES_ADMIN_HOST` 时自动推导 |
+| `ADMIN_BASE_URL` | 空 | 管理台根地址，用于生成绑定链接；设置 `ITES_ADMIN_HOST` 时自动推导 |
 | `PUBLIC_BASE_URL` | 空 | 主站根地址，用于生成草稿预览链接；`ites` 默认按 `ITES_PUBLIC_HOST` 推导 |
 | `SESSION_IDLE_MINUTES` | `30` | 会话空闲超时 |
 | `SESSION_ABSOLUTE_HOURS` | `12` | 会话绝对超时 |
@@ -347,7 +354,8 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 - 只接受 WebAuthn 通行密钥，无密码、无 TOTP、无恢复码
 - 绑定必须使用 `sudo ites admin invite` 生成的一次性链接；链接 10 分钟有效、单次使用
 - 会话为服务端不透明 token，Cookie `__Host-admin_session`（HttpOnly / Secure / SameSite=Strict）
-- 所有写请求校验 CSRF token 与 Origin；登录/注册接口同样校验 Origin
+- 所有写请求校验 CSRF token；请求携带 Origin 时同时校验 Origin（浏览器同源写请求会携带）
+- 登录/注册接口始终校验 Origin
 - 管理台 nginx 仅监听 `127.0.0.1:8080`，由 Cloudflare Tunnel 回源，公网无法直连
 - 管理员角色：owner / editor / viewer；审计日志记录登录、绑定、登出、会话吊销等操作
 - 内容编辑：作品/消息正文为富文本，服务端用 bleach 白名单清洗 HTML 与内联样式；编辑器提供字体、字号、行距、加粗、列表、对齐等格式工具
@@ -357,7 +365,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 ## 联系表单
 
 - 服务端校验、隐藏 honeypot、5 次/分钟/IP 限流
-- 限流为进程内实现；多 worker 部署下每个 worker 独立计数，如需严格限流可换 Redis 共享计数
+- 限流计数存放在 PostgreSQL，多个 gunicorn worker 共享同一份计数；蜜罐和校验失败请求同样计数
 - 当前只入库，不发送邮件；如需邮件通知可接入 SMTP 或异步任务
 
 CLI：
@@ -369,13 +377,13 @@ CLI：
 
 ## 内容来源与更新
 
-当前第一版内容整理自 `docs/实验室资料`（只读，未修改原文件）：
+当前第一版内容整理自社团公开资料（原始 `docs/实验室资料` 未随仓库提供；设计资料见 `docs/设计资料`）：
 
 - 社团简介：成立时间、定位标语、历年荣誉、QQ 招新群
 - 2025 年度总结：30 支队伍、国家级 9 项、省级 50+ 项
 - 技能培训总结：5 场培训、200+ 人次、STM32 / 焊接 / PCB / 图像识别
 - 高通边缘智能大赛项目书：5 个项目的背景、技术路线与指标
-- 成员名单：85 名在册成员、12 位核心成员
+- 成员名单：85 名在册成员、历届核心成员累计 12 位（当前展示 7 位）
 - 新闻与活动资料：2026 迎新会、科博会、嵌入式选题评估、年度总结
 
 内容存放在 PostgreSQL，`backend/content.py` 仅作为首启种子（已存在的数据不会被覆盖）。新增作品 / 消息 / 成员 slug 后，同步更新 `frontend/public/sitemap.xml` 并重新构建。
@@ -425,5 +433,5 @@ npm run build
 
 - 页面内容由前端请求 `/api/*` 后渲染（CSR）；详情页会动态更新 `title`、description 与 canonical
 - 如对 SEO 有更高要求，可在构建期增加预渲染，或把内容改为 Flask 模板首屏输出
-- Nginx 对任意 `/works/<slug>` 等详情路径返回对应壳页面，slug 无效时由前端展示错误态；Flask 托管模式会直接返回 404
+- Nginx 将任意 `/works/<slug>` 等详情路径反代给 Flask 校验，slug 无效时返回真实 404；纯 Flask 托管模式行为一致
 - `docs/` 目录保留原始模板说明，不属于运行时产物

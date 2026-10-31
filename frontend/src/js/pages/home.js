@@ -49,13 +49,14 @@ function render(data) {
   updateLink('[data-home-hero-primary]', hero.primary_cta, '[data-home-hero-primary-label]');
   updateLink('[data-home-hero-secondary]', hero.secondary_cta);
 
-  if (chipsEl && data.chips?.length) {
+  if (chipsEl && Array.isArray(data.chips)) {
     chipsEl.innerHTML = data.chips
       .map(
         (chip) =>
           `<span class="chip"><span class="chip-key">${escapeHtml(chip.label)}</span> ${escapeHtml(chip.value)}</span>`,
       )
       .join('');
+    chipsEl.hidden = data.chips.length === 0;
   }
 
   updateText('[data-home-cta-title]', data.cta?.title);
@@ -63,19 +64,19 @@ function render(data) {
   updateLink('[data-home-cta-link]', data.cta, '[data-home-cta-label]');
 
   if (featuresEl) {
-    featuresEl.innerHTML = data.features.map(featureCard).join('');
+    featuresEl.innerHTML = (data.features || []).map(featureCard).join('');
     featuresEl.setAttribute('aria-busy', 'false');
   }
   if (worksEl) {
-    worksEl.innerHTML = data.works.map(workCard).join('');
+    worksEl.innerHTML = (data.works || []).map(workCard).join('');
     worksEl.setAttribute('aria-busy', 'false');
   }
   if (newsEl) {
-    newsEl.innerHTML = data.news.map(newsCard).join('');
+    newsEl.innerHTML = (data.news || []).map(newsCard).join('');
     newsEl.setAttribute('aria-busy', 'false');
   }
   if (teamEl) {
-    teamEl.innerHTML = data.team.map(teamCard).join('');
+    teamEl.innerHTML = (data.team || []).map(teamCard).join('');
     teamEl.setAttribute('aria-busy', 'false');
   }
   if (statsEl && data.hero?.stats) {

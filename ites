@@ -187,6 +187,14 @@ SESSION_IDLE_MINUTES="${ITES_SESSION_IDLE_MINUTES:-30}"
 SESSION_ABSOLUTE_HOURS="${ITES_SESSION_ABSOLUTE_HOURS:-12}"
 SESSION_COOKIE_SECURE="${ITES_SESSION_COOKIE_SECURE:-1}"
 ADMIN_HOST="${ITES_ADMIN_HOST:-}"
+if [ -n "$ADMIN_HOST" ]; then
+    if [ -z "$ADMIN_BASE_URL" ]; then
+        ADMIN_BASE_URL="https://${ADMIN_HOST}"
+    fi
+    if [ -z "$WEBAUTHN_ORIGINS" ]; then
+        WEBAUTHN_ORIGINS="$ADMIN_BASE_URL"
+    fi
+fi
 ADMIN_PORT="${ITES_ADMIN_PORT:-8080}"
 ADMIN_CONF_NAME="${ITES_ADMIN_CONF_NAME:-ites-admin.conf}"
 PUBLIC_HOST=""
@@ -1062,12 +1070,9 @@ direct_restart_backend() {
     mkdir -p "$LOG_DIR"
     mkdir -p "$(dirname "$pid_file")"
     log_file="$LOG_DIR/gunicorn.log"
-    envs=""
-    if [ -f "$ROOT/.env" ]; then
-        envs="set -a; . $(q "$ROOT/.env"); set +a; "
-    fi
+    # .env 由 Python 端的 python-dotenv 读取；不要 source，避免 $(...)/$$ 被 shell 展开。
     echo "[ites] 直接启动 gunicorn..."
-    run_as_user "${envs}cd $(q "$ROOT") && nohup $(q "$VENV/bin/gunicorn") --workers $WORKERS --bind 127.0.0.1:$PORT --pid $(q "$pid_file") --access-logfile - --error-logfile - wsgi:app >> $(q "$log_file") 2>&1 < /dev/null &"
+    run_as_user "cd $(q "$ROOT") && nohup $(q "$VENV/bin/gunicorn") --workers $WORKERS --bind 127.0.0.1:$PORT --pid $(q "$pid_file") --access-logfile - --error-logfile - wsgi:app >> $(q "$log_file") 2>&1 < /dev/null &"
 }
 
 restart_backend() {

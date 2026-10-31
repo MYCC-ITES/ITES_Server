@@ -53,7 +53,7 @@ function render(data) {
   contentEl.innerHTML = `
     <section class="section" aria-label="社团数据">
       <div class="container">
-        <div class="stats-grid">${data.stats.map(statCard).join('')}</div>
+        <div class="stats-grid">${(data.stats || []).map(statCard).join('')}</div>
       </div>
     </section>
 
@@ -66,7 +66,7 @@ function render(data) {
           </div>
         </div>
         <div class="prose">
-          ${data.paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('')}
+          ${(data.paragraphs || []).map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('')}
         </div>
       </div>
     </section>
@@ -79,7 +79,7 @@ function render(data) {
             <h2 id="about-values-title" class="section-title">三条做事原则</h2>
           </div>
         </div>
-        <div class="features-grid">${data.values.map(valueCard).join('')}</div>
+        <div class="features-grid">${(data.values || []).map(valueCard).join('')}</div>
       </div>
     </section>
 
@@ -91,7 +91,7 @@ function render(data) {
             <h2 id="about-timeline-title" class="section-title">一路走到这里</h2>
           </div>
         </div>
-        <ol class="timeline">${data.timeline.map(timelineItem).join('')}</ol>
+        <ol class="timeline">${(data.timeline || []).map(timelineItem).join('')}</ol>
       </div>
     </section>
   `;

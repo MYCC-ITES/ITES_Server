@@ -430,7 +430,11 @@ def admin_works() -> list[dict[str, Any]]:
 
 
 def admin_work(work_id: int) -> dict[str, Any] | None:
-    return _work_by_id(db.get_db(), work_id)
+    row = db.get_db().execute(
+        f"SELECT {WORK_COLUMNS} FROM works w WHERE w.id = %s AND w.deleted_at IS NULL",
+        (work_id,),
+    ).fetchone()
+    return _work_row(row) if row else None
 
 
 def _set_work_tags(conn, work_id: int, tags: list[str]) -> None:
@@ -561,7 +565,11 @@ def admin_news() -> list[dict[str, Any]]:
 
 
 def admin_news_item(news_id: int) -> dict[str, Any] | None:
-    return _news_by_id(db.get_db(), news_id)
+    row = db.get_db().execute(
+        f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.id = %s AND n.deleted_at IS NULL",
+        (news_id,),
+    ).fetchone()
+    return _news_row(row) if row else None
 
 
 def create_news(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str, Any]:
@@ -660,7 +668,11 @@ def admin_team() -> list[dict[str, Any]]:
 
 
 def admin_team_member(member_id: int) -> dict[str, Any] | None:
-    return _team_by_id(db.get_db(), member_id)
+    row = db.get_db().execute(
+        f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.id = %s AND m.deleted_at IS NULL",
+        (member_id,),
+    ).fetchone()
+    return _team_row(row) if row else None
 
 
 def _set_member_projects(conn, member_id: int, slugs: list[str]) -> None:

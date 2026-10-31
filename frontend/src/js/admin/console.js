@@ -17,6 +17,8 @@ const state = {
   editor: null,
   activeRichBlock: null,
   viewToken: 0,
+  lastHash: '',
+  bypassDirty: false,
 };
 
 let closeActiveModal = null;
@@ -264,7 +266,14 @@ function parseBindToken() {
   if (!raw.startsWith('bind=')) {
     return '';
   }
-  const token = decodeURIComponent(raw.slice('bind='.length));
+  let token;
+  try {
+    token = decodeURIComponent(raw.slice('bind='.length));
+  } catch (error) {
+    // 畸形百分号编码（如被截断的邀请链接）不应让管理台停在 loading。
+    window.history.replaceState({}, '', window.location.pathname + window.location.search);
+    return null;
+  }
   window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
   return token;
 }
@@ -372,10 +381,14 @@ async function startApp() {
   $$('[data-owner]').forEach((node) => {
     node.hidden = session.admin.role !== 'owner';
   });
+  $$('[data-staff]').forEach((node) => {
+    node.hidden = !['owner', 'editor'].includes(session.admin.role);
+  });
   showSection('app');
   if (!window.location.hash || window.location.hash === '#') {
     window.history.replaceState({}, '', '#/overview');
   }
+  state.lastHash = window.location.hash || '#/overview';
   await renderRoute();
 }
 
@@ -387,6 +400,7 @@ async function logout() {
   }
   state.csrf = '';
   state.admin = null;
+  state.editor = null;
   showSection('login');
   setStatus('[data-login-status]', '已退出登录。', 'ok');
 }
@@ -398,8 +412,11 @@ async function renderRoute() {
   const parts = routeParts();
   const token = ++state.viewToken;
   const root = $('[data-view-root]');
-  document.body.dataset.editor =
-    parts[0] === 'content' && Boolean(parts[2]) ? 'true' : 'false';
+  const isEditorRoute = parts[0] === 'content' && Boolean(parts[2]);
+  if (!isEditorRoute) {
+    state.editor = null;
+  }
+  document.body.dataset.editor = isEditorRoute ? 'true' : 'false';
   root.setAttribute('aria-busy', 'true');
   setStatus('[data-view-status]', '');
   try {
@@ -410,6 +427,10 @@ async function renderRoute() {
         return;
       }
       state.contentKind = kind;
+      if (parts[2] === 'new' && kind === 'pages') {
+        navigate('content/pages');
+        return;
+      }
       if (parts[2] === 'new') {
         setActiveNav(`content-${kind}`);
         await renderEditor(kind, null);
@@ -420,9 +441,20 @@ async function renderRoute() {
         setActiveNav(`content-${kind}`);
         await renderContentList(kind);
       }
+    } else if (parts[0] === 'messages') {
+      setActiveNav('messages');
+      if (parts[1]) {
+        await renderMessageDetail(parts[1]);
+      } else {
+        await renderMessages();
+      }
     } else if (parts[0] === 'admins') {
       setActiveNav('admins');
-      await renderAdmins();
+      if (parts[2] === 'credentials') {
+        await renderCredentials(parts[1]);
+      } else {
+        await renderAdmins();
+      }
     } else if (parts[0] === 'sessions') {
       setActiveNav('sessions');
       await renderSessions();
@@ -437,6 +469,7 @@ async function renderRoute() {
       return;
     }
     root.setAttribute('aria-busy', 'false');
+    state.lastHash = window.location.hash || '#/overview';
   } catch (error) {
     if (token !== state.viewToken) {
       return;
@@ -888,6 +921,10 @@ async function renderEditor(kind, rawId) {
     navigate(`content/${kind}`);
     return;
   }
+  if (kind === 'pages' && !rawId) {
+    navigate('content/pages');
+    return;
+  }
   const isNew = rawId === null;
   const loadedItem = isNew
     ? {}
@@ -1175,6 +1212,7 @@ async function saveEditor(statusOverride = '', { stay = false, pageAction = 'dra
       }
       return saved;
     }
+    state.editor.dirty = false;
     navigate(`content/${kind}`);
     return saved;
   } catch (error) {
@@ -1252,6 +1290,7 @@ async function deleteEditor() {
     await mutate(`/${state.editor.kind}/${state.editor.item.id}`, 'DELETE', {
       version: state.editor.item.version,
     });
+    state.editor.dirty = false;
     navigate(`content/${state.editor.kind}`);
   } catch (error) {
     setStatus('[data-view-status]', error.message, 'error');
@@ -1284,7 +1323,10 @@ async function renderAdmins() {
                     <td><span class="admin-badge" data-tone="${item.status === 'active' ? 'ok' : 'muted'}">${escapeHtml(ACCOUNT_STATUS_LABELS[item.status] || item.status)}</span></td>
                     <td>${escapeHtml(item.keys)}</td>
                     <td>${escapeHtml(item.last_login_at ? formatTime(item.last_login_at) : '—')}</td>
-                    <td><button class="btn btn-ghost btn-sm" type="button" data-invite-admin="${escapeHtml(item.id)}">生成绑定链接</button></td>
+                    <td>
+                      <a class="btn btn-ghost btn-sm" href="#/admins/${encodeURIComponent(item.id)}/credentials">通行密钥</a>
+                      <button class="btn btn-ghost btn-sm" type="button" data-invite-admin="${escapeHtml(item.id)}">生成绑定链接</button>
+                    </td>
                   </tr>
                 `,
               )
@@ -1363,6 +1405,102 @@ async function renderAudit() {
           </tbody>
         </table>
       </div>
+    </section>
+  `;
+}
+
+async function renderMessages() {
+  setHeader('留言', 'MESSAGES');
+  const data = await request('/messages?page=1&page_size=50');
+  const rows = data.items
+    .map(
+      (item) => `
+        <article class="admin-list-row">
+          <div class="admin-list-title">
+            ${item.read_at ? '' : '<span class="admin-badge" data-tone="warn">未读</span> '}
+            ${escapeHtml(item.subject)}
+          </div>
+          <div class="admin-list-meta">
+            <span>${escapeHtml(item.name)} · ${escapeHtml(item.email)}</span>
+            <span>${escapeHtml(formatTime(item.created_at))}</span>
+            ${item.archived_at ? '<span>已归档</span>' : ''}
+          </div>
+          <p class="admin-muted">${escapeHtml(item.excerpt)}</p>
+          <div class="admin-actions">
+            <a class="btn btn-secondary btn-sm" href="#/messages/${item.id}">查看</a>
+          </div>
+        </article>
+      `,
+    )
+    .join('');
+  $('[data-view-root]').innerHTML = `
+    <section class="admin-card">
+      <div class="admin-list-head">
+        <h2>联系留言</h2>
+        <span class="admin-muted">共 ${data.total} 条 · 未读 ${data.unread} 条</span>
+      </div>
+      <div class="admin-list">${rows || '<p class="admin-empty">暂无留言。</p>'}</div>
+    </section>
+  `;
+}
+
+async function renderMessageDetail(messageId) {
+  setHeader('留言详情', 'MESSAGES');
+  const item = await request(`/messages/${encodeURIComponent(messageId)}`);
+  const status = item.archived_at ? '已归档' : item.read_at ? '已读' : '未读';
+  $('[data-view-root]').innerHTML = `
+    <section class="admin-card">
+      <div class="admin-list-head">
+        <h2>${escapeHtml(item.subject)}</h2>
+        <a class="btn btn-ghost btn-sm" href="#/messages">返回列表</a>
+      </div>
+      <dl class="page-meta-list">
+        <div><dt>来自</dt><dd>${escapeHtml(item.name)} &lt;${escapeHtml(item.email)}&gt;</dd></div>
+        <div><dt>时间</dt><dd>${escapeHtml(formatTime(item.created_at))}</dd></div>
+        <div><dt>状态</dt><dd>${status}</dd></div>
+      </dl>
+      <div class="admin-message-body">${escapeHtml(item.message)}</div>
+      <div class="admin-actions">
+        ${item.read_at ? '' : '<button class="btn btn-secondary btn-sm" type="button" data-message-read>标记已读</button>'}
+        <button class="btn btn-ghost btn-sm" type="button" data-message-archive="${item.archived_at ? 'false' : 'true'}">${item.archived_at ? '取消归档' : '归档'}</button>
+      </div>
+    </section>
+  `;
+}
+
+async function renderCredentials(adminId) {
+  if (state.admin.role !== 'owner') {
+    navigate('overview');
+    return;
+  }
+  setHeader('通行密钥', 'ADMINS');
+  const data = await request(`/admins/${encodeURIComponent(adminId)}/credentials`);
+  const rows = data.items
+    .map(
+      (item) => `
+        <article class="admin-list-row">
+          <div class="admin-list-title">${escapeHtml(item.label || '未命名密钥')}</div>
+          <div class="admin-list-meta">
+            <span>${escapeHtml(item.id)}</span>
+            <span>创建 ${escapeHtml(formatTime(item.created_at))}</span>
+            <span>最后使用 ${escapeHtml(item.last_used_at ? formatTime(item.last_used_at) : '—')}</span>
+            <span>${escapeHtml((item.transports || []).join(',') || '—')}</span>
+          </div>
+          <div class="admin-actions">
+            <button class="btn btn-secondary btn-sm" type="button" data-revoke-credential="${escapeHtml(item.id)}">吊销</button>
+          </div>
+        </article>
+      `,
+    )
+    .join('');
+  $('[data-view-root]').innerHTML = `
+    <section class="admin-card">
+      <div class="admin-list-head">
+        <h2>${escapeHtml(data.admin.display_name)} 的通行密钥</h2>
+        <a class="btn btn-ghost btn-sm" href="#/admins">返回管理员</a>
+      </div>
+      <p class="admin-muted">吊销后该密钥立即无法登录；禁用管理员时也可以选择吊销全部密钥。</p>
+      <div class="admin-list">${rows || '<p class="admin-empty">还没有通行密钥。</p>'}</div>
     </section>
   `;
 }
@@ -1524,6 +1662,52 @@ async function handleViewClick(event) {
 
   if (event.target.closest('[data-editor-delete]')) {
     await deleteEditor();
+    return;
+  }
+
+  const markRead = event.target.closest('[data-message-read]');
+  if (markRead) {
+    try {
+      await mutate(`/messages/${encodeURIComponent(window.location.hash.split('/').pop())}`, 'PATCH', {
+        read: true,
+      });
+      await renderRoute();
+    } catch (error) {
+      setStatus('[data-view-status]', error.message, 'error');
+    }
+    return;
+  }
+
+  const archive = event.target.closest('[data-message-archive]');
+  if (archive) {
+    try {
+      await mutate(`/messages/${encodeURIComponent(window.location.hash.split('/').pop())}`, 'PATCH', {
+        archived: archive.dataset.messageArchive === 'true',
+      });
+      await renderRoute();
+    } catch (error) {
+      setStatus('[data-view-status]', error.message, 'error');
+    }
+    return;
+  }
+
+  const revokeCredential = event.target.closest('[data-revoke-credential]');
+  if (revokeCredential) {
+    const confirmed = await confirmDialog({
+      eyebrow: 'REVOKE PASSKEY',
+      title: '吊销这把通行密钥？',
+      message: '吊销后该设备将无法再登录管理台，此操作不可撤销。',
+      confirmLabel: '吊销',
+    });
+    if (!confirmed) {
+      return;
+    }
+    try {
+      await mutate(`/credentials/${encodeURIComponent(revokeCredential.dataset.revokeCredential)}`, 'DELETE');
+      await renderRoute();
+    } catch (error) {
+      setStatus('[data-view-status]', error.message, 'error');
+    }
     return;
   }
 
@@ -1698,6 +1882,12 @@ function wireEvents() {
   });
 
   $('[data-logout]')?.addEventListener('click', logout);
+  $('[data-bind-login]')?.addEventListener('click', (event) => {
+    event.preventDefault();
+    state.bindToken = '';
+    showSection('login');
+    setStatus('[data-login-status]', '已有账号，请直接使用通行密钥登录。', 'ok');
+  });
   $('[data-view-root]')?.addEventListener('click', handleViewClick);
   $('[data-view-root]')?.addEventListener('input', handleViewInput);
   $('[data-view-root]')?.addEventListener('change', handleViewChange);
@@ -1719,9 +1909,36 @@ function wireEvents() {
       saveEditor('', { stay: isPage, pageAction: 'draft' });
     }
   });
-  window.addEventListener('hashchange', () => {
-    if (state.admin) {
-      renderRoute();
+  window.addEventListener('hashchange', async () => {
+    if (!state.admin) {
+      return;
+    }
+    const nextHash = window.location.hash || '#/overview';
+    if (state.editor?.dirty && !state.bypassDirty) {
+      const previous = state.lastHash || '#/overview';
+      window.history.replaceState({}, '', previous);
+      const confirmed = await confirmDialog({
+        eyebrow: 'UNSAVED CHANGES',
+        title: '离开编辑页？',
+        message: '当前编辑内容还没有保存，离开后修改会丢失。',
+        confirmLabel: '放弃修改',
+        cancelLabel: '继续编辑',
+      });
+      if (!confirmed) {
+        return;
+      }
+      state.bypassDirty = true;
+      window.location.hash = nextHash;
+      return;
+    }
+    state.bypassDirty = false;
+    state.lastHash = nextHash;
+    await renderRoute();
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (state.editor?.dirty) {
+      event.preventDefault();
+      event.returnValue = '';
     }
   });
 }
@@ -1729,6 +1946,11 @@ function wireEvents() {
 async function init() {
   wireEvents();
   const token = parseBindToken();
+  if (token === null) {
+    showSection('login');
+    setStatus('[data-login-status]', '绑定链接无效或已损坏，请重新获取邀请链接。', 'error');
+    return;
+  }
   if (token) {
     state.bindToken = token;
     showSection('bind');

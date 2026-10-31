@@ -200,7 +200,7 @@ class AdminAuthTestCase(unittest.TestCase):
         )
         self.assertEqual(options.status_code, 200, options.get_json())
         data = options.get_json()["data"]
-        self.assertIn("allowCredentials", data["publicKey"])
+        self.assertNotIn("allowCredentials", data["publicKey"])
 
         login = self.client.post(
             "/api/admin/webauthn/login/verify",
@@ -437,3 +437,198 @@ class AdminAuthTestCase(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json()["error"]["code"], "invalid_invite")
+
+    def _work_payload(self, slug: str, **overrides) -> dict:
+        payload = {
+            "slug": slug,
+            "title": "测试作品",
+            "summary": "用于回归测试的作品。",
+            "year": "2026",
+            "featured": False,
+            "cover": "grid",
+            "accent": "teal",
+            "body": [],
+            "meta": [],
+            "results": [],
+            "tags": [],
+            "status": "draft",
+            "sort_order": 99,
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_null_and_overlong_body_are_rejected(self) -> None:
+        _authenticator, csrf = self._register()
+        null_title = self.client.post(
+            "/api/admin/works",
+            json=self._work_payload("test-http-null-title", title=None),
+            headers=self._headers(csrf),
+        )
+        self.assertEqual(null_title.status_code, 400)
+
+        too_many_blocks = self.client.post(
+            "/api/admin/works",
+            json=self._work_payload(
+                "test-http-too-many-blocks",
+                body=[{"heading": f"h{i}", "paragraphs": ["p"]} for i in range(101)],
+            ),
+            headers=self._headers(csrf),
+        )
+        self.assertEqual(too_many_blocks.status_code, 400)
+
+        string_paragraphs = self.client.post(
+            "/api/admin/works",
+            json=self._work_payload(
+                "test-http-string-paragraphs", body=[{"paragraphs": "abc"}]
+            ),
+            headers=self._headers(csrf),
+        )
+        self.assertEqual(string_paragraphs.status_code, 400)
+
+        long_paragraph = self.client.post(
+            "/api/admin/works",
+            json=self._work_payload(
+                "test-http-long-paragraph", body=[{"paragraphs": ["x" * 6000]}]
+            ),
+            headers=self._headers(csrf),
+        )
+        self.assertEqual(long_paragraph.status_code, 400)
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM works WHERE slug LIKE 'test-http-%'")
+
+    def test_plain_text_fields_are_stripped(self) -> None:
+        _authenticator, csrf = self._register()
+        created = self.client.post(
+            "/api/admin/works",
+            json=self._work_payload(
+                "test-http-rich-plain",
+                body=[
+                    {
+                        "heading": "<img src=x onerror=alert(1)>",
+                        "paragraphs": ["<script>alert(1)</script>安全文本"],
+                        "html": '<a href="javascript:alert(1)">点击</a>',
+                    }
+                ],
+            ),
+            headers=self._headers(csrf),
+        )
+        self.assertEqual(created.status_code, 201, created.get_json())
+        item = created.get_json()["data"]
+        self.assertEqual(item["body"][0]["heading"], "")
+        self.assertEqual(item["body"][0]["paragraphs"], ["alert(1)安全文本"])
+        self.assertEqual(item["body"][0]["html"], "<a>点击</a>")
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM works WHERE slug = 'test-http-rich-plain'")
+
+    def test_page_publish_requires_complete_data(self) -> None:
+        _authenticator, csrf = self._register()
+        about = self.client.get("/api/admin/pages/about").get_json()["data"]
+        invalid = self.client.put(
+            "/api/admin/pages/about",
+            json={"data": {"title": "x"}, "version": about["version"], "action": "publish"},
+            headers=self._headers(csrf),
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.get_json())
+        self.assertEqual(invalid.get_json()["error"]["code"], "validation_error")
+
+        valid = self.client.put(
+            "/api/admin/pages/about",
+            json={"data": about["data"], "version": about["version"], "action": "publish"},
+            headers=self._headers(csrf),
+        )
+        self.assertEqual(valid.status_code, 200, valid.get_json())
+
+    def test_soft_deleted_content_is_404_and_slug_can_be_reused(self) -> None:
+        _authenticator, csrf = self._register()
+        slug = "test-http-soft-delete-reuse"
+        payload = self._work_payload(slug)
+        created = self.client.post("/api/admin/works", json=payload, headers=self._headers(csrf))
+        self.assertEqual(created.status_code, 201, created.get_json())
+        work_id = created.get_json()["data"]["id"]
+        deleted = self.client.delete(
+            f"/api/admin/works/{work_id}", json={"version": 1}, headers=self._headers(csrf)
+        )
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(self.client.get(f"/api/admin/works/{work_id}").status_code, 404)
+        self.assertEqual(
+            self.client.put(
+                f"/api/admin/works/{work_id}",
+                json={**payload, "version": 2},
+                headers=self._headers(csrf),
+            ).status_code,
+            404,
+        )
+        recreated = self.client.post("/api/admin/works", json=payload, headers=self._headers(csrf))
+        self.assertEqual(recreated.status_code, 201, recreated.get_json())
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
+    def test_credentials_can_be_listed_and_revoked(self) -> None:
+        authenticator, csrf = self._register()
+        listed = self.client.get(
+            f"/api/admin/admins/{self.admin_id}/credentials", headers=self._headers()
+        )
+        self.assertEqual(listed.status_code, 200, listed.get_json())
+        items = listed.get_json()["data"]["items"]
+        self.assertEqual(len(items), 1)
+        revoked = self.client.delete(
+            f"/api/admin/credentials/{items[0]['id']}", headers=self._headers(csrf)
+        )
+        self.assertEqual(revoked.status_code, 200, revoked.get_json())
+        self.assertEqual(
+            self.client.get(
+                f"/api/admin/admins/{self.admin_id}/credentials", headers=self._headers()
+            ).get_json()["data"]["items"],
+            [],
+        )
+        options = self.client.post(
+            "/api/admin/webauthn/login/options",
+            json={"handle": "tester"},
+            headers=self._headers(),
+        )
+        data = options.get_json()["data"]
+        login = self.client.post(
+            "/api/admin/webauthn/login/verify",
+            json={
+                "ceremony_id": data["ceremony_id"],
+                "credential": authenticator.assertion(
+                    data["publicKey"]["challenge"], self.admin_id
+                ),
+            },
+            headers=self._headers(),
+        )
+        self.assertEqual(login.status_code, 401)
+
+    def test_messages_list_detail_and_mark_read(self) -> None:
+        _authenticator, csrf = self._register()
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO messages (name, email, subject, message)
+                VALUES ('测试留言', 'test-message@example.com', '主题', '这是一条测试留言正文。')
+                RETURNING id
+                """
+            ).fetchone()
+        message_id = row["id"]
+        try:
+            listed = self.client.get("/api/admin/messages", headers=self._headers())
+            self.assertEqual(listed.status_code, 200, listed.get_json())
+            ids = [item["id"] for item in listed.get_json()["data"]["items"]]
+            self.assertIn(message_id, ids)
+
+            detail = self.client.get(
+                f"/api/admin/messages/{message_id}", headers=self._headers()
+            )
+            self.assertEqual(detail.status_code, 200, detail.get_json())
+            self.assertEqual(detail.get_json()["data"]["message"], "这是一条测试留言正文。")
+
+            marked = self.client.patch(
+                f"/api/admin/messages/{message_id}",
+                json={"read": True},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(marked.status_code, 200, marked.get_json())
+            self.assertIsNotNone(marked.get_json()["data"]["read_at"])
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM messages WHERE id = %s", (message_id,))
