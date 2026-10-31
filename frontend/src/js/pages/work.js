@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { enhanceCodeBlocks } from '../code-blocks.js';
 import {
   escapeHtml,
   getQuery,
@@ -82,6 +83,7 @@ function render(work) {
         : ''
     }
   `;
+  enhanceCodeBlocks(contentEl.querySelector('.prose'));
 }
 
 async function load() {

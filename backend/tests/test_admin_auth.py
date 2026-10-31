@@ -520,6 +520,62 @@ class AdminAuthTestCase(unittest.TestCase):
         with self.pool.connection() as conn:
             conn.execute("DELETE FROM works WHERE slug = 'test-http-rich-plain'")
 
+    def test_rich_text_extended_blocks_survive_sanitizing(self) -> None:
+        _authenticator, csrf = self._register()
+        html = (
+            '<h5>五级标题</h5><h6>六级标题</h6>'
+            '<pre class="language-python"><code>print("x")</code></pre>'
+            '<hr>'
+            '<table><thead><tr><th>功能</th></tr></thead>'
+            '<tbody><tr><td colspan="2">表格</td></tr></tbody></table>'
+            '<img src="/media/example.png" alt="示例" width="320" onerror="alert(1)">'
+            '<img src="data:image/png;base64,AAAA" alt="粘贴图片">'
+            '<img src="data:image/svg+xml;base64,AAAA" alt="不允许的图片">'
+            '<img src=" data:image/svg+xml;base64,AAAA" alt="不允许的图片">'
+            '<p><a href="data:text/html;base64,AAAA">危险链接</a></p>'
+            '<p><a href=" data:text/html;base64,AAAA">空格危险链接</a></p>'
+            '<p>foo href="data:text/html" bar</p>'
+            '<p style="background-color:#fff3cd;text-align:justify;position:fixed">高亮</p>'
+            '<p><span style="text-decoration-line: underline">下划线</span></p>'
+            '<p><a href="https://example.com" style="color:#e74c3c">红色链接</a></p>'
+            '<blockquote><p>引用</p></blockquote>'
+        )
+        slug = "test-http-rich-extended"
+        try:
+            created = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(slug, body=[{"heading": "正文", "html": html}]),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(created.status_code, 201, created.get_json())
+            cleaned = created.get_json()["data"]["body"][0]["html"]
+            for fragment in (
+                "<h5>五级标题</h5>",
+                "<h6>六级标题</h6>",
+                'class="language-python"',
+                "<table>",
+                'colspan="2"',
+                'src="/media/example.png"',
+                'width="320"',
+                'src="data:image/png;base64,AAAA"',
+                "background-color:#fff3cd",
+                "text-align:justify",
+                "text-decoration-line: underline",
+                "color:#e74c3c",
+                "<hr>",
+                "<blockquote>",
+            ):
+                self.assertIn(fragment, cleaned)
+            self.assertNotIn("onerror", cleaned)
+            self.assertNotIn("position", cleaned)
+            self.assertNotIn("script", cleaned)
+            self.assertNotIn("svg+xml", cleaned)
+            self.assertNotIn('<a href="data:', cleaned)
+            self.assertIn('foo href="data:text/html" bar', cleaned)
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
     def test_page_publish_requires_complete_data(self) -> None:
         _authenticator, csrf = self._register()
         about = self.client.get("/api/admin/pages/about").get_json()["data"]

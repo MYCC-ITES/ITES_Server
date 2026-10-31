@@ -11,6 +11,7 @@ Two contracts are enforced here:
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 
 import bleach
@@ -25,6 +26,7 @@ ALLOWED_TAGS = [
     "i",
     "u",
     "s",
+    "del",
     "span",
     "div",
     "ul",
@@ -34,14 +36,72 @@ ALLOWED_TAGS = [
     "h2",
     "h3",
     "h4",
+    "h5",
+    "h6",
     "a",
+    "code",
+    "pre",
+    "hr",
+    "img",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    "caption",
+    "colgroup",
+    "col",
 ]
+_ALLOWED_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$", re.IGNORECASE
+)
+
+
+def _is_safe_img_src(value: str) -> bool:
+    candidate = value.strip()
+    if not candidate:
+        return False
+    if candidate.startswith("data:"):
+        return bool(_ALLOWED_DATA_IMAGE_RE.match(candidate))
+    if candidate.startswith("//"):
+        return False
+    return candidate.startswith(("/", "http://", "https://"))
+
+
+def _img_attributes(_tag: str, name: str, value: str) -> bool:
+    if name == "src":
+        return _is_safe_img_src(value)
+    return name in {"alt", "title", "width", "height"}
+
+
+def _anchor_attributes(_tag: str, name: str, value: str) -> bool:
+    if name == "href":
+        return not value.strip().lower().startswith("data:")
+    return name in {"title", "rel", "target", "style"}
+
+
 ALLOWED_ATTRIBUTES = {
-    "a": ["href", "title", "rel"],
+    "a": _anchor_attributes,
     "span": ["style"],
     "p": ["style"],
     "div": ["style"],
     "li": ["style"],
+    "ul": ["style"],
+    "ol": ["style"],
+    "h2": ["style"],
+    "h3": ["style"],
+    "h4": ["style"],
+    "h5": ["style"],
+    "h6": ["style"],
+    "blockquote": ["style"],
+    "pre": ["style", "class"],
+    "code": ["style", "class"],
+    "table": ["style", "class"],
+    "th": ["style", "colspan", "rowspan"],
+    "td": ["style", "colspan", "rowspan"],
+    "img": _img_attributes,
 }
 CSS_SANITIZER = CSSSanitizer(
     allowed_css_properties=[
@@ -53,14 +113,18 @@ CSS_SANITIZER = CSSSanitizer(
         "letter-spacing",
         "text-align",
         "text-decoration",
+        "text-decoration-line",
+        "text-decoration-style",
+        "text-decoration-color",
         "color",
+        "background-color",
     ]
 )
 
 BLOCK_LIMIT = 100
 TEXT_LIMIT = 5000
 HEADING_LIMIT = 200
-HTML_LIMIT = 200_000
+HTML_LIMIT = 1_500_000
 
 
 class RichTextError(ValueError):
@@ -78,7 +142,7 @@ def clean_html(value: Any) -> str:
         value,
         tags=ALLOWED_TAGS,
         attributes=ALLOWED_ATTRIBUTES,
-        protocols=["http", "https", "mailto"],
+        protocols=["http", "https", "mailto", "data"],
         strip=True,
         strip_comments=True,
         css_sanitizer=CSS_SANITIZER,
@@ -131,7 +195,7 @@ def clean_body(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         raise RichTextError("body 必须是数组")
     if len(value) > BLOCK_LIMIT:
-        raise RichTextError(f"body 最多 {BLOCK_LIMIT} 个小节")
+        raise RichTextError(f"body 最多 {BLOCK_LIMIT} 个正文块")
     blocks: list[dict[str, Any]] = []
     for index, raw in enumerate(value, start=1):
         if not isinstance(raw, dict):
@@ -140,13 +204,13 @@ def clean_body(value: Any) -> list[dict[str, Any]]:
         if isinstance(heading_raw, bool) or not isinstance(
             heading_raw, (str, int, float, type(None))
         ):
-            raise RichTextError(f"第 {index} 个小节的 heading 必须是字符串")
+            raise RichTextError(f"第 {index} 个正文块的 heading 必须是字符串")
         heading = clean_plain_text(heading_raw, limit=HEADING_LIMIT)
         if len(heading) > HEADING_LIMIT:
-            raise RichTextError(f"第 {index} 个小节的 heading 不能超过 {HEADING_LIMIT} 个字符")
+            raise RichTextError(f"第 {index} 个正文块的 heading 不能超过 {HEADING_LIMIT} 个字符")
 
-        paragraphs = _string_items(raw.get("paragraphs"), f"第 {index} 个小节的 paragraphs")
-        bullets = _string_items(raw.get("bullets"), f"第 {index} 个小节的 bullets")
+        paragraphs = _string_items(raw.get("paragraphs"), f"第 {index} 个正文块的 paragraphs")
+        bullets = _string_items(raw.get("bullets"), f"第 {index} 个正文块的 bullets")
         html_value = clean_html(raw.get("html", ""))
         block: dict[str, Any] = {
             "heading": heading,

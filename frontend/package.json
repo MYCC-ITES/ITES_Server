@@ -10,5 +10,8 @@
   },
   "devDependencies": {
     "vite": "^8.3.5"
+  },
+  "dependencies": {
+    "mermaid": "^12.2.0"
   }
 }
