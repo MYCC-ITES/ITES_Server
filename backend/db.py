@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import logging
 import sqlite3
@@ -323,6 +324,14 @@ def init_app(app) -> None:
         raise DatabaseError(f"无法建立 PostgreSQL 连接池：{exc}") from exc
 
     app.extensions["ites_db_pool"] = pool
+
+    def close_pool_at_exit() -> None:
+        try:
+            pool.close()
+        except Exception:  # pragma: no cover - best effort during shutdown
+            pass
+
+    atexit.register(close_pool_at_exit)
     app.teardown_appcontext(close_db)
     app.cli.add_command(init_db_command)
     app.cli.add_command(import_sqlite_command)
