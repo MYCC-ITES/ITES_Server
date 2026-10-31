@@ -191,10 +191,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; "
+            "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; "
-            "connect-src 'self'; base-uri 'self'; form-action 'self'; "
+            "connect-src 'self' https://cloudflareinsights.com; base-uri 'self'; form-action 'self'; "
             "frame-ancestors 'self'",
         )
         if request.path.startswith("/api/"):

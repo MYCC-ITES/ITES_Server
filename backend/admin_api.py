@@ -35,7 +35,6 @@ from .richtext import clean_body
 
 admin_bp = Blueprint("admin_api", __name__, url_prefix="/api/admin")
 
-
 # ---------- helpers ----------
 
 
@@ -357,36 +356,17 @@ def login_options():
         _rate("admin-login-options", 30, 60)
         if not auth.rp_id():
             raise auth.AuthError("server_config", "管理台未配置 RP ID", 500)
-        payload = request.get_json(silent=True) or {}
-        handle = str(payload.get("handle", "")).strip().lower() if isinstance(payload, dict) else ""
-        allow_credentials = None
-        if handle:
-            conn = db.get_db()
-            rows = conn.execute(
-                """
-                SELECT c.credential_id, c.transports
-                FROM admin_credentials c
-                JOIN admins a ON a.id = c.admin_id
-                WHERE a.handle = %s AND a.status = 'active'
-                """,
-                (handle,),
-            ).fetchall()
-            if not rows:
-                # 不区分“账号不存在”和“账号无可用密钥”，避免 handle 枚举。
-                allow_credentials = []
-            else:
-                allow_credentials = _credential_descriptors(rows)
+        # 忽略 handle：统一走 discoverable credential 流程，避免通过
+        # allowCredentials 的形状差异枚举管理员 handle。
         options = generate_authentication_options(
             rp_id=auth.rp_id(),
             user_verification=UserVerificationRequirement.REQUIRED,
-            allow_credentials=allow_credentials,
         )
         conn = db.get_db()
         ceremony_id = _create_ceremony(conn, "login", options.challenge)
         conn.commit()
         public_key = json.loads(options_to_json(options))
-        if not public_key.get("allowCredentials"):
-            public_key.pop("allowCredentials", None)
+        public_key.pop("allowCredentials", None)
         return ok(
             {
                 "ceremony_id": str(ceremony_id),
@@ -689,6 +669,219 @@ def invite_create():
         return _fail_from(exc)
 
 
+def _credential_row(row) -> dict:
+    return {
+        "id": str(row["id"]),
+        "label": row["label"],
+        "transports": list(row["transports"] or []),
+        "created_at": row["created_at"].isoformat(),
+        "last_used_at": row["last_used_at"].isoformat()
+        if row["last_used_at"]
+        else None,
+        "backup_eligible": bool(row["backup_eligible"]),
+        "backup_state": bool(row["backup_state"]),
+        "aaguid": str(row["aaguid"]) if row["aaguid"] else None,
+    }
+
+
+@admin_bp.get("/admins/<admin_id>/credentials")
+@auth.session_required
+@auth.role_required("owner")
+def admin_credentials_list(admin_id: str):
+    try:
+        target = uuid.UUID(admin_id)
+    except ValueError:
+        return fail("not_found", "管理员不存在", 404)
+    conn = db.get_db()
+    admin_row = conn.execute(
+        "SELECT handle, display_name, role, status FROM admins WHERE id = %s",
+        (target,),
+    ).fetchone()
+    if admin_row is None:
+        return fail("not_found", "管理员不存在", 404)
+    rows = conn.execute(
+        """
+        SELECT id, label, transports, created_at, last_used_at,
+               backup_eligible, backup_state, aaguid
+        FROM admin_credentials
+        WHERE admin_id = %s
+        ORDER BY created_at
+        """,
+        (target,),
+    ).fetchall()
+    return ok(
+        {
+            "admin": {
+                "id": str(target),
+                "handle": admin_row["handle"],
+                "display_name": admin_row["display_name"],
+                "role": admin_row["role"],
+                "status": admin_row["status"],
+            },
+            "items": [_credential_row(row) for row in rows],
+        }
+    )
+
+
+@admin_bp.delete("/credentials/<credential_id>")
+@auth.session_required
+@auth.role_required("owner")
+def admin_credential_revoke(credential_id: str):
+    try:
+        target = uuid.UUID(credential_id)
+    except ValueError:
+        return fail("not_found", "通行密钥不存在", 404)
+    conn = db.get_db()
+    row = conn.execute(
+        """
+        DELETE FROM admin_credentials
+        WHERE id = %s
+        RETURNING id, admin_id, label, credential_id
+        """,
+        (target,),
+    ).fetchone()
+    if row is None:
+        return fail("not_found", "通行密钥不存在", 404)
+    auth.audit(
+        conn,
+        "admin.revoke_credential",
+        actor_admin_id=uuid.UUID(g.admin["id"]),
+        entity="admin_credential",
+        entity_id=str(row["id"]),
+        detail={"admin_id": str(row["admin_id"]), "label": row["label"]},
+        ip=auth.client_ip() or None,
+        ua=auth.user_agent() or None,
+    )
+    conn.commit()
+    return ok({"revoked": str(row["id"]), "admin_id": str(row["admin_id"])})
+
+
+# ---------- contact messages ----------
+
+
+def _message_row(row, *, include_body: bool) -> dict:
+    data = {
+        "id": row["id"],
+        "name": row["name"],
+        "email": row["email"],
+        "subject": row["subject"],
+        "created_at": row["created_at"].isoformat(),
+        "read_at": row["read_at"].isoformat() if row["read_at"] else None,
+        "archived_at": row["archived_at"].isoformat() if row["archived_at"] else None,
+    }
+    if include_body:
+        data["message"] = row["message"]
+    else:
+        data["excerpt"] = row["message"][:160]
+    return data
+
+
+@admin_bp.get("/messages")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_messages():
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+    except ValueError:
+        page = 1
+    try:
+        page_size = int(request.args.get("page_size", "50"))
+    except ValueError:
+        page_size = 50
+    page_size = min(100, max(1, page_size))
+    unread_only = request.args.get("unread", "").lower() in {"1", "true", "yes"}
+    where = []
+    params: list = []
+    if unread_only:
+        where.append("read_at IS NULL")
+    if request.args.get("archived", "").lower() not in {"1", "true", "yes"}:
+        where.append("archived_at IS NULL")
+    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    conn = db.get_db()
+    total = conn.execute(
+        f"SELECT count(*) AS n FROM messages {clause}", params
+    ).fetchone()["n"]
+    rows = conn.execute(
+        f"""
+        SELECT id, name, email, subject, message, read_at, archived_at, created_at
+        FROM messages
+        {clause}
+        ORDER BY id DESC
+        LIMIT %s OFFSET %s
+        """,
+        [*params, page_size, (page - 1) * page_size],
+    ).fetchall()
+    return ok(
+        {
+            "items": [_message_row(row, include_body=False) for row in rows],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "unread": conn.execute(
+                "SELECT count(*) AS n FROM messages WHERE read_at IS NULL AND archived_at IS NULL"
+            ).fetchone()["n"],
+        }
+    )
+
+
+@admin_bp.get("/messages/<int:message_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_message_detail(message_id: int):
+    row = db.get_db().execute(
+        """
+        SELECT id, name, email, subject, message, read_at, archived_at, created_at
+        FROM messages WHERE id = %s
+        """,
+        (message_id,),
+    ).fetchone()
+    if row is None:
+        return fail("not_found", "留言不存在", 404)
+    return ok(_message_row(row, include_body=True))
+
+
+@admin_bp.patch("/messages/<int:message_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_message_update(message_id: int):
+    payload = _body()
+    updates: list[str] = []
+    values: list = []
+    if "read" in payload:
+        updates.append("read_at = CASE WHEN %s THEN COALESCE(read_at, now()) ELSE NULL END")
+        values.append(bool(payload.get("read")))
+    if "archived" in payload:
+        updates.append(
+            "archived_at = CASE WHEN %s THEN COALESCE(archived_at, now()) ELSE NULL END"
+        )
+        values.append(bool(payload.get("archived")))
+    if not updates:
+        return fail("validation_error", "没有可更新的字段", 400)
+    conn = db.get_db()
+    row = conn.execute(
+        f"""
+        UPDATE messages SET {", ".join(updates)}
+        WHERE id = %s
+        RETURNING id, name, email, subject, message, read_at, archived_at, created_at
+        """,
+        [*values, message_id],
+    ).fetchone()
+    if row is None:
+        return fail("not_found", "留言不存在", 404)
+    auth.audit(
+        conn,
+        "contact.message_update",
+        actor_admin_id=uuid.UUID(g.admin["id"]),
+        entity="message",
+        entity_id=str(message_id),
+        detail={"fields": sorted(key for key in payload if key in {"read", "archived"})},
+        ip=auth.client_ip() or None,
+        ua=auth.user_agent() or None,
+    )
+    conn.commit()
+    return ok(_message_row(row, include_body=True))
+
+
 @admin_bp.get("/audit")
 @auth.session_required
 @auth.role_required("owner")
@@ -789,12 +982,25 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
 def _text(payload: dict, key: str, *, required: bool = True, max_len: int = 5000) -> str:
-    value = str(payload.get(key, "")).strip()
+    raw = payload.get(key)
+    if raw is None:
+        value = ""
+    elif isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        raise auth.AuthError("validation_error", f"字段格式错误：{key}", 400)
+    else:
+        value = str(raw).strip()
     if required and not value:
         raise auth.AuthError("validation_error", f"缺少字段：{key}", 400)
     if len(value) > max_len:
         raise auth.AuthError("validation_error", f"字段过长：{key}", 400)
     return value
+
+
+def _body_blocks(payload: dict) -> list[dict]:
+    try:
+        return clean_body(payload.get("body", []))
+    except ValueError as exc:
+        raise auth.AuthError("validation_error", str(exc), 400) from exc
 
 
 def _slug(payload: dict) -> str:
@@ -840,7 +1046,7 @@ def _work_payload(payload: dict) -> dict:
         "featured": bool(payload.get("featured", False)),
         "cover": _text(payload, "cover", required=False, max_len=40) or "grid",
         "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
-        "body": clean_body(payload.get("body", [])),
+        "body": _body_blocks(payload),
         "meta": _list(payload, "meta"),
         "results": _list(payload, "results"),
         "tags": [str(item).strip()[:40] for item in _list(payload, "tags") if str(item).strip()],
@@ -867,7 +1073,7 @@ def _news_payload(payload: dict) -> dict:
         "image": _text(payload, "image", required=False, max_len=500),
         "image_alt": _text(payload, "image_alt", required=False, max_len=300),
         "image_caption": _text(payload, "image_caption", required=False, max_len=300),
-        "body": clean_body(payload.get("body", [])),
+        "body": _body_blocks(payload),
         "status": _status(payload),
         "sort_order": int(payload.get("sort_order", 0) or 0),
     }
@@ -914,6 +1120,67 @@ def _content_error(exc: Exception):
     return fail("content_failed", "内容操作失败", 400)
 
 
+def _validate_page_data(key: str, data: dict) -> list[str]:
+    """Return the missing/incorrect fields required by each structured page."""
+    problems: list[str] = []
+
+    def need_string(field: str) -> None:
+        value = data.get(field)
+        # 允许管理员清空可选文案，但字段必须存在且为字符串。
+        if not isinstance(value, str):
+            problems.append(field)
+
+    def need_list(field: str, item_type: type) -> None:
+        value = data.get(field)
+        if not isinstance(value, list) or any(
+            not isinstance(item, item_type) for item in value
+        ):
+            problems.append(field)
+
+    if key == "site":
+        for field in (
+            "name",
+            "short_name",
+            "college",
+            "school",
+            "slogan",
+            "description",
+            "email",
+            "qq_group",
+            "location",
+            "office_hours",
+        ):
+            need_string(field)
+    elif key == "home":
+        hero = data.get("hero")
+        if not isinstance(hero, dict):
+            problems.append("hero")
+        else:
+            title_lines = hero.get("title_lines")
+            if not isinstance(title_lines, list) or any(
+                not isinstance(item, str) for item in title_lines
+            ):
+                problems.append("hero.title_lines")
+            stats = hero.get("stats")
+            if not isinstance(stats, list) or any(
+                not isinstance(item, dict) for item in stats
+            ):
+                problems.append("hero.stats")
+        need_list("chips", dict)
+        need_list("features", dict)
+        if not isinstance(data.get("cta"), dict):
+            problems.append("cta")
+    elif key == "about":
+        need_list("stats", dict)
+        need_list("paragraphs", str)
+        need_list("values", dict)
+        need_list("timeline", dict)
+    elif key == "achievements":
+        need_list("stats", dict)
+        need_list("items", dict)
+    return problems
+
+
 # --- works ---
 
 
@@ -949,6 +1216,8 @@ def admin_work_create():
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_work_update(work_id: int):
+    if repo.admin_work(work_id) is None:
+        return fail("not_found", "作品不存在", 404)
     try:
         payload = _body()
         data = _work_payload(payload)
@@ -965,6 +1234,8 @@ def admin_work_update(work_id: int):
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_work_delete(work_id: int):
+    if repo.admin_work(work_id) is None:
+        return fail("not_found", "作品不存在", 404)
     try:
         payload = _body()
         if not repo.delete_work(work_id, _version(payload), uuid.UUID(g.admin["id"])):
@@ -1009,6 +1280,8 @@ def admin_news_create():
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_news_update(news_id: int):
+    if repo.admin_news_item(news_id) is None:
+        return fail("not_found", "消息不存在", 404)
     try:
         payload = _body()
         item = repo.update_news(
@@ -1026,6 +1299,8 @@ def admin_news_update(news_id: int):
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_news_delete(news_id: int):
+    if repo.admin_news_item(news_id) is None:
+        return fail("not_found", "消息不存在", 404)
     try:
         payload = _body()
         if not repo.delete_news(news_id, _version(payload), uuid.UUID(g.admin["id"])):
@@ -1070,6 +1345,8 @@ def admin_team_create():
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_team_update(member_id: int):
+    if repo.admin_team_member(member_id) is None:
+        return fail("not_found", "成员不存在", 404)
     try:
         payload = _body()
         item = repo.update_team(
@@ -1087,6 +1364,8 @@ def admin_team_update(member_id: int):
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_team_delete(member_id: int):
+    if repo.admin_team_member(member_id) is None:
+        return fail("not_found", "成员不存在", 404)
     try:
         payload = _body()
         if not repo.delete_team(member_id, _version(payload), uuid.UUID(g.admin["id"])):
@@ -1128,6 +1407,13 @@ def admin_page_update(key: str):
         data = payload.get("data")
         if not isinstance(data, dict):
             raise auth.AuthError("validation_error", "data 必须是 JSON 对象", 400)
+        problems = _validate_page_data(key, data)
+        if problems:
+            raise auth.AuthError(
+                "validation_error",
+                "页面数据不完整或类型错误：" + ", ".join(problems),
+                400,
+            )
         action = str(payload.get("action", "draft")).strip()
         actor = uuid.UUID(g.admin["id"])
         if action == "publish":

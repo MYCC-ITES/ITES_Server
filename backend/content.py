@@ -1,8 +1,10 @@
 """Content for the ITES club portal.
 
-The material in this module was adapted from ``docs/实验室资料`` (read-only)
-on 2026-10-28. Contact details, member profiles and project descriptions
-should be verified by the club before a public launch.
+The material in this module was adapted from the club's public materials
+(``docs/实验室资料`` was not shipped with the repository; see
+``docs/设计资料`` for design assets) on 2026-10-28. Contact details, member
+profiles and project descriptions should be verified by the club before a
+public launch.
 """
 
 from __future__ import annotations
@@ -73,7 +75,7 @@ INFO_CHIPS = [
     {"label": "类别", "value": "人工智能学院专业社团"},
     {"label": "成立", "value": "2023.09"},
     {"label": "方向", "value": "嵌入式 · 智能车 · AI"},
-    {"label": "规模", "value": "85 名成员 · 12 位核心"},
+    {"label": "规模", "value": "85 名成员 · 历届核心 12 位"},
     {"label": "覆盖", "value": "8+ 专业"},
 ]
 
@@ -128,7 +130,7 @@ ABOUT: dict[str, Any] = {
     ],
     "stats": [
         {"value": "85", "label": "在册成员"},
-        {"value": "12", "label": "核心成员"},
+        {"value": "12", "label": "历届核心成员"},
         {"value": "30+", "label": "2025 参赛队伍"},
         {"value": "200+", "label": "培训人次"},
     ],

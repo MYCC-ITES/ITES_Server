@@ -150,7 +150,9 @@ def _seed_pages(conn: psycopg.Connection) -> None:
 
 
 def _work_id(conn: psycopg.Connection, slug: str) -> int | None:
-    row = conn.execute("SELECT id FROM works WHERE slug = %s", (slug,)).fetchone()
+    row = conn.execute(
+        "SELECT id FROM works WHERE slug = %s AND deleted_at IS NULL", (slug,)
+    ).fetchone()
     return int(row["id"]) if row else None
 
 
@@ -163,7 +165,7 @@ def _seed_works(conn: psycopg.Connection) -> None:
                 body, meta, results, status, sort_order, published_at
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'published', %s, now())
-            ON CONFLICT (slug) DO NOTHING
+            ON CONFLICT (slug) WHERE deleted_at IS NULL DO NOTHING
             RETURNING id
             """,
             (
@@ -217,7 +219,7 @@ def _seed_news(conn: psycopg.Connection) -> None:
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                     'published', %s, %s)
-            ON CONFLICT (slug) DO NOTHING
+            ON CONFLICT (slug) WHERE deleted_at IS NULL DO NOTHING
             """,
             (
                 item["slug"],
@@ -246,7 +248,7 @@ def _seed_team(conn: psycopg.Connection) -> None:
                 status, sort_order
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'published', %s)
-            ON CONFLICT (slug) DO NOTHING
+            ON CONFLICT (slug) WHERE deleted_at IS NULL DO NOTHING
             RETURNING id
             """,
             (

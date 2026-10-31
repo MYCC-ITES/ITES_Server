@@ -387,15 +387,22 @@ def admin_cli() -> None:
 @click.option("--rebind", is_flag=True, help="为已有管理员重新签发绑定链接")
 def admin_invite(handle: str, display_name: str, role: str, rebind: bool) -> None:
     handle = handle.strip().lower()
-    display_name = display_name.strip() or handle
+    requested_name = display_name.strip() or handle
+    existing = False
     with db._connect(db._dsn(), autocommit=False) as conn:
-        row = conn.execute("SELECT id, status FROM admins WHERE handle = %s", (handle,)).fetchone()
+        row = conn.execute(
+            "SELECT id, status, role, display_name FROM admins WHERE handle = %s",
+            (handle,),
+        ).fetchone()
         if row is not None and not rebind:
             raise click.ClickException(f"管理员 {handle} 已存在；重新绑定请加 --rebind")
         if row is not None:
             if row["status"] != "active":
                 raise click.ClickException(f"管理员 {handle} 已禁用")
+            existing = True
             admin_id = row["id"]
+            actual_role = row["role"]
+            actual_name = row["display_name"]
         else:
             admin_id = conn.execute(
                 """
@@ -403,12 +410,85 @@ def admin_invite(handle: str, display_name: str, role: str, rebind: bool) -> Non
                 VALUES (%s, %s, %s)
                 RETURNING id
                 """,
-                (handle, display_name, role),
+                (handle, requested_name, role),
             ).fetchone()["id"]
-        token = create_invite(conn, admin_id, purpose="rebind" if row else "bind")
+            actual_role = role
+            actual_name = requested_name
+        token = create_invite(conn, admin_id, purpose="rebind" if existing else "bind")
         conn.commit()
-    click.echo(f"管理员: {handle} ({role})")
+    click.echo(f"管理员: {handle} ({actual_role})")
+    if existing and (requested_name != actual_name or role != actual_role):
+        click.echo(
+            f"提示：--rebind 不会修改已有管理员的角色/显示名；"
+            f"当前为 {actual_role} / {actual_name}"
+        )
     click.echo(f"绑定链接（10 分钟内有效，仅显示一次）:\n{invite_url(token)}")
+
+
+@admin_cli.group("credential")
+def admin_credential_cli() -> None:
+    """查看与吊销管理员的通行密钥。"""
+
+
+@admin_credential_cli.command("list")
+@click.argument("handle")
+def admin_credential_list(handle: str) -> None:
+    with db._connect(db._dsn(), autocommit=True) as conn:
+        admin = conn.execute(
+            "SELECT id, handle FROM admins WHERE handle = %s",
+            (handle.strip().lower(),),
+        ).fetchone()
+        if admin is None:
+            raise click.ClickException(f"管理员不存在: {handle}")
+        rows = conn.execute(
+            """
+            SELECT id, label, transports, created_at, last_used_at
+            FROM admin_credentials
+            WHERE admin_id = %s
+            ORDER BY created_at
+            """,
+            (admin["id"],),
+        ).fetchall()
+    if not rows:
+        click.echo(f"{admin['handle']} 还没有通行密钥")
+        return
+    for row in rows:
+        transports = ",".join(row["transports"] or [])
+        click.echo(
+            f"{row['id']}  {row['label'] or '-'}  "
+            f"created={row['created_at'].isoformat()}  "
+            f"last_used={row['last_used_at'].isoformat() if row['last_used_at'] else '-'}  "
+            f"transports={transports or '-'}"
+        )
+
+
+@admin_credential_cli.command("revoke")
+@click.argument("credential_id")
+def admin_credential_revoke(credential_id: str) -> None:
+    try:
+        target = uuid.UUID(credential_id)
+    except ValueError as exc:
+        raise click.ClickException("通行密钥 ID 无效") from exc
+    with db._connect(db._dsn(), autocommit=False) as conn:
+        row = conn.execute(
+            """
+            DELETE FROM admin_credentials
+            WHERE id = %s
+            RETURNING id, admin_id, label
+            """,
+            (target,),
+        ).fetchone()
+        if row is None:
+            raise click.ClickException(f"通行密钥不存在: {credential_id}")
+        audit(
+            conn,
+            "admin.revoke_credential",
+            entity="admin_credential",
+            entity_id=str(row["id"]),
+            detail={"source": "cli", "admin_id": str(row["admin_id"]), "label": row["label"]},
+        )
+        conn.commit()
+    click.echo(f"已吊销通行密钥 {row['id']}（{row['label'] or '未命名'}）")
 
 
 @admin_cli.command("list")
@@ -434,7 +514,12 @@ def admin_list() -> None:
 
 @admin_cli.command("disable")
 @click.argument("handle")
-def admin_disable(handle: str) -> None:
+@click.option(
+    "--revoke-credentials",
+    is_flag=True,
+    help="同时吊销该管理员的全部通行密钥（重新启用不会恢复）",
+)
+def admin_disable(handle: str, revoke_credentials: bool) -> None:
     with db._connect(db._dsn(), autocommit=False) as conn:
         row = conn.execute(
             "UPDATE admins SET status = 'disabled' WHERE handle = %s RETURNING id",
@@ -446,8 +531,15 @@ def admin_disable(handle: str) -> None:
             "UPDATE admin_sessions SET revoked_at = now() WHERE admin_id = %s AND revoked_at IS NULL",
             (row["id"],),
         )
+        revoked = 0
+        if revoke_credentials:
+            revoked = conn.execute(
+                "DELETE FROM admin_credentials WHERE admin_id = %s", (row["id"],)
+            ).rowcount
         conn.commit()
     click.echo(f"已禁用 {handle}，并吊销其全部会话")
+    if revoke_credentials:
+        click.echo(f"已吊销 {revoked} 把通行密钥")
 
 
 @admin_cli.command("enable")

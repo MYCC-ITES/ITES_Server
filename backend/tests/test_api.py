@@ -4,7 +4,6 @@ import os
 import unittest
 
 from backend import create_app
-from backend.api import _rate_buckets
 
 
 class ApiTestCase(unittest.TestCase):
@@ -23,10 +22,9 @@ class ApiTestCase(unittest.TestCase):
         self.pool = self.app.extensions["ites_db_pool"]
         with self.pool.connection() as conn:
             conn.execute("TRUNCATE messages RESTART IDENTITY CASCADE")
-        _rate_buckets.clear()
+            conn.execute("TRUNCATE contact_rate_limits")
 
     def tearDown(self) -> None:
-        _rate_buckets.clear()
         pool = getattr(self, "pool", None)
         if pool is not None:
             pool.close()
@@ -167,6 +165,42 @@ class ApiTestCase(unittest.TestCase):
         response = self.client.post("/api/contact", json=payload)
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.get_json()["error"]["code"], "rate_limited")
+
+    def test_contact_failed_attempts_consume_quota(self) -> None:
+        honeypot = {
+            "website": "spam",
+            "name": "bot",
+            "email": "bot@example.com",
+            "subject": "spam",
+            "message": "this is a spam message",
+        }
+        for _ in range(5):
+            response = self.client.post("/api/contact", json=honeypot)
+            self.assertEqual(response.status_code, 201)
+        response = self.client.post("/api/contact", json=honeypot)
+        self.assertEqual(response.status_code, 429)
+
+        invalid = {
+            "name": "测试同学",
+            "email": "bad",
+            "subject": "测试",
+            "message": "这是一条长度足够的留言内容。",
+        }
+        response = self.client.post("/api/contact", json=invalid)
+        self.assertEqual(response.status_code, 429)
+
+    def test_contact_null_name_is_rejected(self) -> None:
+        response = self.client.post(
+            "/api/contact",
+            json={
+                "name": None,
+                "email": "test@example.com",
+                "subject": "测试",
+                "message": "这是一条长度足够的留言内容。",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("name", response.get_json()["error"]["fields"])
 
 
 if __name__ == "__main__":

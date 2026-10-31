@@ -36,7 +36,7 @@ function render(data) {
   contentEl.innerHTML = `
     <section class="section" aria-label="成绩数据">
       <div class="container">
-        <div class="stats-grid">${data.stats.map(statCard).join('')}</div>
+        <div class="stats-grid">${(data.stats || []).map(statCard).join('')}</div>
       </div>
     </section>
 
@@ -49,7 +49,7 @@ function render(data) {
           </div>
           <p class="section-note">示例数据 · 可在后端 content.py 中替换</p>
         </div>
-        <ol class="timeline">${data.items.map(achievementItem).join('')}</ol>
+        <ol class="timeline">${(data.items || []).map(achievementItem).join('')}</ol>
       </div>
     </section>
   `;

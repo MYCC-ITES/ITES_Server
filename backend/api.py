@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
+import random
 import re
-from collections import defaultdict, deque
-from time import monotonic
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -16,12 +15,9 @@ api_bp = Blueprint("api", __name__)
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
-# A small in-process limit is enough for a low-traffic club site. If the API
-# runs behind multiple workers, use a shared store (PostgreSQL/Redis) instead.
+# 联系表单的限流桶存放在 PostgreSQL，多个 gunicorn worker 共享同一份计数。
 RATE_LIMIT = 5
 RATE_WINDOW_SECONDS = 60
-RATE_BUCKET_LIMIT = 10000
-_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
 
 
 def _client_ip() -> str:
@@ -42,22 +38,29 @@ def fail(code: str, message: str, status: int = 400, fields: dict | None = None)
     return jsonify(ok=False, error=error), status
 
 
-def _rate_limited(key: str) -> bool:
-    now = monotonic()
-    bucket = _rate_buckets[key]
-    while bucket and now - bucket[0] > RATE_WINDOW_SECONDS:
-        bucket.popleft()
-    if len(bucket) >= RATE_LIMIT:
-        return True
-    bucket.append(now)
-    if len(_rate_buckets) > RATE_BUCKET_LIMIT:
-        for old_key in list(_rate_buckets):
-            old_bucket = _rate_buckets[old_key]
-            while old_bucket and now - old_bucket[0] > RATE_WINDOW_SECONDS:
-                old_bucket.popleft()
-            if not old_bucket:
-                _rate_buckets.pop(old_key, None)
-    return False
+def _rate_limited(client_ip: str) -> bool:
+    db = get_db()
+    row = db.execute(
+        """
+        INSERT INTO contact_rate_limits (ip, window_start, count)
+        VALUES (%s, now(), 1)
+        ON CONFLICT (ip) DO UPDATE SET
+            count = CASE
+                WHEN contact_rate_limits.window_start <= now() - make_interval(secs => %s)
+                THEN 1 ELSE contact_rate_limits.count + 1 END,
+            window_start = CASE
+                WHEN contact_rate_limits.window_start <= now() - make_interval(secs => %s)
+                THEN now() ELSE contact_rate_limits.window_start END
+        RETURNING count
+        """,
+        (client_ip, RATE_WINDOW_SECONDS, RATE_WINDOW_SECONDS),
+    ).fetchone()
+    if random.random() < 0.01:
+        db.execute(
+            "DELETE FROM contact_rate_limits WHERE window_start < now() - interval '1 day'"
+        )
+    db.commit()
+    return int(row["count"]) > RATE_LIMIT
 
 
 @api_bp.get("/health")
@@ -165,14 +168,19 @@ def contact():
     if not isinstance(payload, dict):
         return fail("invalid_json", "请求体必须是 JSON 对象", 400)
 
+    # 先按 IP 计数，再处理蜜罐和字段校验，避免失败请求绕过限流。
+    client_ip = _client_ip()
+    if _rate_limited(client_ip):
+        return fail("rate_limited", "提交过于频繁，请稍后再试", 429)
+
     # Hidden field: real users never fill this in.
-    if str(payload.get("website", "")).strip():
+    if str(payload.get("website") or "").strip():
         return ok({"id": None}, 201)
 
-    name = str(payload.get("name", "")).strip()
-    email = str(payload.get("email", "")).strip()
-    subject = str(payload.get("subject", "")).strip()
-    message = str(payload.get("message", "")).strip()
+    name = str(payload.get("name") or "").strip()
+    email = str(payload.get("email") or "").strip()
+    subject = str(payload.get("subject") or "").strip()
+    message = str(payload.get("message") or "").strip()
 
     fields: dict[str, str] = {}
     if not name:
@@ -199,10 +207,6 @@ def contact():
 
     if fields:
         return fail("validation_error", "请检查表单内容", 400, fields)
-
-    client_ip = _client_ip()
-    if _rate_limited(client_ip):
-        return fail("rate_limited", "提交过于频繁，请稍后再试", 429)
 
     db = get_db()
     row = db.execute(

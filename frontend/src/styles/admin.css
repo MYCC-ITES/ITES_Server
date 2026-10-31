@@ -1274,6 +1274,17 @@ body[data-editor='true'] .admin-shell {
   }
 }
 
+.admin-message-body {
+  margin: 18px 0;
+  padding: 18px;
+  border: 1px solid var(--line, #e5e1da);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.7;
+}
+
 @media (max-width: 820px) {
   .admin-stat-grid,
   .admin-overview-grid,
