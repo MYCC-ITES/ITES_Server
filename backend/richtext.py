@@ -54,8 +54,36 @@ ALLOWED_TAGS = [
     "colgroup",
     "col",
 ]
+_ALLOWED_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$", re.IGNORECASE
+)
+
+
+def _is_safe_img_src(value: str) -> bool:
+    candidate = value.strip()
+    if not candidate:
+        return False
+    if candidate.startswith("data:"):
+        return bool(_ALLOWED_DATA_IMAGE_RE.match(candidate))
+    if candidate.startswith("//"):
+        return False
+    return candidate.startswith(("/", "http://", "https://"))
+
+
+def _img_attributes(_tag: str, name: str, value: str) -> bool:
+    if name == "src":
+        return _is_safe_img_src(value)
+    return name in {"alt", "title", "width", "height"}
+
+
+def _anchor_attributes(_tag: str, name: str, value: str) -> bool:
+    if name == "href":
+        return not value.strip().lower().startswith("data:")
+    return name in {"title", "rel", "target", "style"}
+
+
 ALLOWED_ATTRIBUTES = {
-    "a": ["href", "title", "rel", "target", "style"],
+    "a": _anchor_attributes,
     "span": ["style"],
     "p": ["style"],
     "div": ["style"],
@@ -73,7 +101,7 @@ ALLOWED_ATTRIBUTES = {
     "table": ["style", "class"],
     "th": ["style", "colspan", "rowspan"],
     "td": ["style", "colspan", "rowspan"],
-    "img": ["src", "alt", "title", "width", "height"],
+    "img": _img_attributes,
 }
 CSS_SANITIZER = CSSSanitizer(
     allowed_css_properties=[
@@ -98,23 +126,6 @@ TEXT_LIMIT = 5000
 HEADING_LIMIT = 200
 HTML_LIMIT = 1_500_000
 
-_ALLOWED_DATA_IMAGE_RE = re.compile(
-    r"^data:image/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$", re.IGNORECASE
-)
-_DATA_URL_ATTR_RE = re.compile(r'(\s(?:src|href))="(data:[^"]*)"', re.IGNORECASE)
-
-
-def _strip_unsafe_data_urls(markup: str) -> str:
-    """Keep only base64 data images in ``img[src]`` after bleaching."""
-
-    def replace(match: re.Match[str]) -> str:
-        attribute, url = match.group(1), match.group(2)
-        if attribute.strip().lower() == "src" and _ALLOWED_DATA_IMAGE_RE.match(url):
-            return match.group(0)
-        return ""
-
-    return _DATA_URL_ATTR_RE.sub(replace, markup)
-
 
 class RichTextError(ValueError):
     """Raised when a body payload violates the documented limits/types."""
@@ -127,7 +138,7 @@ def clean_html(value: Any) -> str:
         raise RichTextError("html 必须是字符串")
     if len(value) > HTML_LIMIT:
         raise RichTextError(f"html 不能超过 {HTML_LIMIT} 个字符")
-    cleaned = bleach.clean(
+    return bleach.clean(
         value,
         tags=ALLOWED_TAGS,
         attributes=ALLOWED_ATTRIBUTES,
@@ -136,7 +147,6 @@ def clean_html(value: Any) -> str:
         strip_comments=True,
         css_sanitizer=CSS_SANITIZER,
     )
-    return _strip_unsafe_data_urls(cleaned)
 
 
 def clean_plain_text(value: Any, *, limit: int = TEXT_LIMIT) -> str:

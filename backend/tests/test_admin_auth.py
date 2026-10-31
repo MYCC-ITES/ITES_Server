@@ -531,7 +531,10 @@ class AdminAuthTestCase(unittest.TestCase):
             '<img src="/media/example.png" alt="示例" width="320" onerror="alert(1)">'
             '<img src="data:image/png;base64,AAAA" alt="粘贴图片">'
             '<img src="data:image/svg+xml;base64,AAAA" alt="不允许的图片">'
+            '<img src=" data:image/svg+xml;base64,AAAA" alt="不允许的图片">'
             '<p><a href="data:text/html;base64,AAAA">危险链接</a></p>'
+            '<p><a href=" data:text/html;base64,AAAA">空格危险链接</a></p>'
+            '<p>foo href="data:text/html" bar</p>'
             '<p style="background-color:#fff3cd;text-align:justify;position:fixed">高亮</p>'
             '<p><span style="text-decoration-line: underline">下划线</span></p>'
             '<p><a href="https://example.com" style="color:#e74c3c">红色链接</a></p>'
@@ -567,7 +570,8 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertNotIn("position", cleaned)
             self.assertNotIn("script", cleaned)
             self.assertNotIn("svg+xml", cleaned)
-            self.assertNotIn('href="data:', cleaned)
+            self.assertNotIn('<a href="data:', cleaned)
+            self.assertIn('foo href="data:text/html" bar', cleaned)
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = %s", (slug,))

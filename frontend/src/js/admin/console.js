@@ -1011,21 +1011,6 @@ function normalizeDocStructure(doc) {
       }
     },
   );
-  Array.from(doc.querySelectorAll('tbody tr')).forEach((row) => {
-    Array.from(row.children).forEach((cell) => {
-      if (cell.tagName !== 'TH') {
-        return;
-      }
-      const td = document.createElement('td');
-      Array.from(cell.attributes).forEach((attribute) => {
-        td.setAttribute(attribute.name, attribute.value);
-      });
-      while (cell.firstChild) {
-        td.appendChild(cell.firstChild);
-      }
-      cell.replaceWith(td);
-    });
-  });
 }
 
 function normalizeImageWidths(doc) {
@@ -1075,15 +1060,14 @@ function parseDocBlocks(doc) {
       const paragraphs = Array.from(holder.querySelectorAll('p'))
         .map((paragraph) => paragraph.textContent.trim())
         .filter(Boolean);
-      const bullets = Array.from(holder.querySelectorAll('li'))
-        .map((item) => item.textContent.trim())
-        .filter(Boolean);
       const hasStructuralContent = Boolean(
         holder.querySelector('img, table, hr, pre, blockquote, ul, ol'),
       );
       const hasContent =
-        Boolean(holder.textContent.trim()) || bullets.length > 0 || hasStructuralContent;
-      const block = { heading, paragraphs, bullets };
+        Boolean(holder.textContent.trim()) ||
+        hasStructuralContent ||
+        paragraphs.length > 0;
+      const block = { heading, paragraphs: [], bullets: [] };
       if (hasContent) {
         block.html = holder.innerHTML;
       }
@@ -2527,6 +2511,7 @@ async function compressPastedImage(file) {
   const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
   const width = Math.max(1, Math.round(image.width * scale));
   const height = Math.max(1, Math.round(image.height * scale));
+  const preserveAlpha = /^image\/(png|gif|webp)$/i.test(file.type);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -2534,9 +2519,15 @@ async function compressPastedImage(file) {
   if (!context) {
     return '';
   }
-  context.fillStyle = '#fff9ee';
-  context.fillRect(0, 0, width, height);
+  if (!preserveAlpha) {
+    context.fillStyle = '#fff9ee';
+    context.fillRect(0, 0, width, height);
+  }
   context.drawImage(image, 0, 0, width, height);
+  if (preserveAlpha) {
+    const webp = canvas.toDataURL('image/webp', 0.85);
+    return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/png');
+  }
   return canvas.toDataURL('image/jpeg', 0.82);
 }
 
@@ -3006,8 +2997,12 @@ function insertImage() {
   const altInput = $('[data-image-alt]');
   const widthInput = $('[data-image-width]');
   const src = srcInput?.value.trim() || '';
-  if (!/^(https?:\/\/|\/(?!\/))/i.test(src)) {
-    setStatus('[data-view-status]', '图片地址必须是 http(s):// 或 / 开头的站内路径。', 'error');
+  if (!/^\/(?!\/)/.test(src)) {
+    setStatus(
+      '[data-view-status]',
+      '图片地址必须是 / 开头的站内路径（例如 /media/example.jpg）。',
+      'error',
+    );
     return;
   }
   const alt = altInput?.value.trim() || '';

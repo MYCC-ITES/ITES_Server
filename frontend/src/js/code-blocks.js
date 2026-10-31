@@ -173,12 +173,20 @@ function renderMermaid(source, wrapper, diagram, toggle) {
     });
 }
 
+function codeSource(node) {
+  const clone = node.cloneNode(true);
+  clone.querySelectorAll('br').forEach((lineBreak) => {
+    lineBreak.replaceWith('\n');
+  });
+  return clone.textContent;
+}
+
 function enhanceCodeBlock(pre) {
   if (pre.closest('.code-block')) {
     return;
   }
   const codeElement = pre.querySelector('code');
-  const source = (codeElement || pre).textContent;
+  const source = codeSource(codeElement || pre);
   const classMatch = (codeElement?.className || pre.className || '').match(
     /(?:language|lang)-([a-z0-9_-]+)/i,
   );
