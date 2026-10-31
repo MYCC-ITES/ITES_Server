@@ -122,9 +122,10 @@ class AdminAuthTestCase(unittest.TestCase):
         )
         self.client = self.app.test_client()
         self.pool = self.app.extensions["ites_db_pool"]
-        auth.reset_rate_limits()
         with self.pool.connection() as conn:
             conn.execute("TRUNCATE admins CASCADE")
+            conn.execute("TRUNCATE rate_limits")
+            conn.execute("TRUNCATE webauthn_ceremonies")
 
         self.admin_id = uuid.uuid4()
         self.token = "test-invite-token"
@@ -145,7 +146,6 @@ class AdminAuthTestCase(unittest.TestCase):
             )
 
     def tearDown(self) -> None:
-        auth.reset_rate_limits()
         pool = getattr(self, "pool", None)
         if pool is not None:
             pool.close()
@@ -420,6 +420,36 @@ class AdminAuthTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_json())
         public_key = response.get_json()["data"]["publicKey"]
         self.assertNotIn("allowCredentials", public_key)
+
+    def test_login_options_rejects_malformed_json(self) -> None:
+        response = self.client.post(
+            "/api/admin/webauthn/login/options",
+            data="{bad",
+            content_type="application/json",
+            headers=self._headers(),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"]["code"], "invalid_json")
+
+    def test_login_options_allows_empty_body(self) -> None:
+        response = self.client.post(
+            "/api/admin/webauthn/login/options",
+            headers=self._headers(),
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+
+    def test_login_options_rate_limit_returns_retry_after(self) -> None:
+        response = None
+        for _ in range(31):
+            response = self.client.post(
+                "/api/admin/webauthn/login/options",
+                json={},
+                headers=self._headers(),
+            )
+        self.assertIsNotNone(response)
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["error"]["code"], "rate_limited")
+        self.assertGreaterEqual(int(response.headers["Retry-After"]), 1)
 
     def test_origin_is_required(self) -> None:
         response = self.client.post(

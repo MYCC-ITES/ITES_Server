@@ -158,6 +158,17 @@ ADMIN_BASE_URL=https://admin.example.com
 
 > 生产环境必须设置强随机 `SECRET_KEY`。应用启动时会自动执行未应用的迁移；迁移失败则拒绝启动。
 
+### 5. 边缘与 DNS 加固（Cloudflare）
+
+以下项只能在 Cloudflare / DNS 控制台完成，部署后逐项确认：
+
+- **强制 HTTPS**：开启 *Always Use HTTPS*（80 端口一律 301/308 到 HTTPS）；否则明文响应中的 HSTS 会被浏览器忽略。
+- **HSTS**：`www`、`test`、`admin-panel`、`test-admin-panel` 统一为 `max-age=31536000; includeSubDomains`；确认所有子域均可 HTTPS 后再考虑 `preload`。
+- **缓存**：把 *Browser Cache TTL* 改为 *Respect Existing Headers*。Cloudflare Cache Rules 无法按响应状态码匹配，4xx 不进缓存的可靠做法是源站返回 `Cache-Control: no-store`（本项目已对 404 生效）。
+- **WAF**：启用 Cloudflare Managed Rules（至少 OWASP Core Ruleset）与请求体检查；对 `/.env`、`/.git/*`、`/wp-login.php` 等路径直接拦截。
+- **DNS**：按实际邮件方案配置 SPF / DMARC；评估启用 DNSSEC（DS 需到注册商处添加）。注意：Cloudflare 托管 DNS 时会自动并入其 CA 的 CAA 记录，CAA 无法用于收窄签发范围，如需严格限制需更换 DNS 托管方。
+- **编码绕过**：自定义 WAF / 网关规则不要基于未规范化的字面路径。nginx 已对 `%2f`、`%5c` 返回 400，应用层也会拒绝同一类请求。
+
 ## 运维工具 ites
 
 仓库根目录的 `ites` 是部署运维 CLI（参考 BEMS 的 `bems` 思路），自动适配两种部署形态：
@@ -288,7 +299,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/health` | 健康检查 |
-| GET | `/api/site` | 站点名、域名、导航、社团信息 |
+| GET | `/api/site` | 站点名、域名、导航、社团信息（不包含管理端主机或入口路径） |
 | GET | `/api/home` | 首页聚合数据 |
 | GET | `/api/about` | 关于页内容 |
 | GET | `/api/achievements` | 历史成绩 |
@@ -298,11 +309,11 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET | `/api/news/<slug>` | 消息详情 |
 | GET | `/api/team` | 团队列表 |
 | GET | `/api/team/<slug>` | 成员详情 |
-| GET | `/api/preview/<token>` | 凭管理台签发的 10 分钟 Token 读取草稿/已发布内容；页面预览返回 `{kind:"pages", key, data}` |
+| GET | `/api/preview/<token>` | 凭管理台签发的 10 分钟 Token 读取草稿/已发布内容；页面预览返回 `{kind:"pages", key, data}`；20 次/分钟/IP |
 | POST | `/api/contact` | 创建留言，写入 PostgreSQL |
 | POST | `/api/admin/webauthn/register/options` | 用一次性绑定链接开始注册通行密钥 |
 | POST | `/api/admin/webauthn/register/verify` | 完成注册并建立会话 |
-| POST | `/api/admin/webauthn/login/options` | 开始登录；默认发现式凭据，内部支持 `handle` 排障 |
+| POST | `/api/admin/webauthn/login/options` | 开始登录；默认发现式凭据，请求体可省略，非空时必须是 JSON 对象；`handle` 不参与登录 |
 | POST | `/api/admin/webauthn/login/verify` | 完成登录并建立会话 |
 | GET | `/api/admin/session` | 当前管理员、CSRF token、会话信息 |
 | GET | `/api/admin/sessions` | 当前管理员的会话列表 |
@@ -349,7 +360,9 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 
 ## 管理台与安全
 
-- 入口：`https://test-admin-panel.mycc-ites.top/console-9f3c2a7e`（生产为 `admin-panel`）
+- 入口：`https://test-admin-panel.mycc-ites.top/console-9f3c2a7e`（生产为 `admin-panel`）；公开页面不渲染任何管理入口或管理端主机名，请使用书签直达
+- 匿名端点（WebAuthn 仪式、预览 Token、联系表单）统一使用 PostgreSQL 共享限流，超限返回 `429` + `Retry-After`
+- 同时挂起的 WebAuthn 仪式有全局与 IP 级上限，过期仪式在签发时顺带清理
 - 登录无需输入账号：浏览器直接列出该站点已绑定的通行密钥，服务端按 credential ID 识别管理员
 - 只接受 WebAuthn 通行密钥，无密码、无 TOTP、无恢复码
 - 绑定必须使用 `sudo ites admin invite` 生成的一次性链接；链接 10 分钟有效、单次使用
@@ -364,8 +377,9 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 
 ## 联系表单
 
-- 服务端校验、隐藏 honeypot、5 次/分钟/IP 限流
+- 服务端校验（字段必须是字符串）、隐藏 honeypot、5 次/分钟/IP 限流
 - 限流计数存放在 PostgreSQL，多个 gunicorn worker 共享同一份计数；蜜罐和校验失败请求同样计数
+- 超限返回 `429`，`Retry-After` 给出真实剩余窗口秒数
 - 当前只入库，不发送邮件；如需邮件通知可接入 SMTP 或异步任务
 
 CLI：

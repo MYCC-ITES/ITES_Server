@@ -7,6 +7,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
+from werkzeug.routing import PathConverter, ValidationError
 
 from . import auth, content_repo, db
 from .admin_api import admin_bp
@@ -36,6 +37,22 @@ DETAIL_ROUTES = [
     ("/news/<slug>", "news-detail.html", content_repo.news_detail, "news"),
     ("/team/<slug>", "team-detail.html", content_repo.team_detail, "team"),
 ]
+
+
+class StaticPathConverter(PathConverter):
+    """匹配 dist 下的静态文件，但不托管 ``/api`` 路径。
+
+    通配路由会与 ``/api/*`` 重叠，使 Werkzeug 把 GET/HEAD 也计入
+    这些接口的 ``Allow`` 头，并把未注册方法的请求变成 404。这里在
+    正则层直接排除 ``api`` / ``api/...``，让对应规则完全不参与匹配。
+    """
+
+    regex = r"(?!api(?:/|$)).+"
+
+    def to_python(self, value: str) -> str:
+        if value == "api" or value.startswith("api/"):
+            raise ValidationError()
+        return value
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -87,6 +104,8 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     db.init_app(app)
     app.cli.add_command(admin_cli)
+
+    app.url_map.converters["staticpath"] = StaticPathConverter
 
     app.register_blueprint(api_bp, url_prefix="/api")
     app.register_blueprint(admin_bp)
@@ -145,10 +164,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     def sitemap():
         return send_from_directory(str(DIST_DIR), "sitemap.xml")
 
-    @app.get("/<path:filename>")
+    @app.get("/<staticpath:filename>")
     def static_files(filename: str):
-        if filename == "api" or filename.startswith("api/"):
-            return _api_not_found()
         candidate = DIST_DIR / filename
         if candidate.is_file():
             return send_from_directory(str(DIST_DIR), filename)
@@ -184,6 +201,28 @@ def create_app(test_config: dict | None = None) -> Flask:
             )
         return send_page("404.html", 413)
 
+    @app.before_request
+    def reject_encoded_path_separators():
+        # 部分 WSGI 服务器会把 %2f 解码进 PATH_INFO；为保证路由、日志与
+        # 限流看到的是同一路径，含编码分隔符的请求一律拒绝。
+        raw = request.environ.get("RAW_URI") or request.environ.get("REQUEST_URI") or ""
+        path = raw.split("?", 1)[0].lower()
+        if "%2f" in path or "%5c" in path:
+            if _is_api_path():
+                return (
+                    jsonify(
+                        ok=False,
+                        error={"code": "invalid_path", "message": "请求路径包含非法字符"},
+                    ),
+                    400,
+                )
+            return (
+                "请求路径包含非法字符",
+                400,
+                {"Content-Type": "text/plain; charset=utf-8"},
+            )
+        return None
+
     @app.after_request
     def security_headers(response):
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -197,7 +236,10 @@ def create_app(test_config: dict | None = None) -> Flask:
             "connect-src 'self' https://cloudflareinsights.com; base-uri 'self'; form-action 'self'; "
             "frame-ancestors 'self'",
         )
-        if request.path.startswith("/api/"):
+        if response.status_code == 404:
+            # 错误页不缓存，避免 CDN / 浏览器长期保留失效路径。
+            response.headers["Cache-Control"] = "no-store"
+        elif request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         elif request.path.startswith("/assets/"):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"

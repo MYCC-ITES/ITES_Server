@@ -16,13 +16,15 @@ class ApiTestCase(unittest.TestCase):
                 "TESTING": True,
                 "DATABASE_URL": self.dsn,
                 "AUTO_MIGRATE": True,
+                "ADMIN_BASE_URL": "https://admin-panel.example.test",
             }
         )
         self.client = self.app.test_client()
         self.pool = self.app.extensions["ites_db_pool"]
         with self.pool.connection() as conn:
             conn.execute("TRUNCATE messages RESTART IDENTITY CASCADE")
-            conn.execute("TRUNCATE contact_rate_limits")
+            conn.execute("TRUNCATE rate_limits")
+            conn.execute("TRUNCATE webauthn_ceremonies")
 
     def tearDown(self) -> None:
         pool = getattr(self, "pool", None)
@@ -41,6 +43,35 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(data["founded"], "2023-09")
         self.assertEqual(data["qq_group"], "959471303")
         self.assertEqual(data["domain"], "www.mycc-ites.top")
+
+    def test_site_does_not_expose_admin_endpoint(self) -> None:
+        response = self.client.get("/api/site")
+        self.assertNotIn("admin_url", response.get_json()["data"])
+        self.assertNotIn("admin-panel", response.get_data(as_text=True))
+
+    def test_options_allow_matches_registered_methods(self) -> None:
+        response = self.client.options("/api/contact")
+        self.assertEqual(response.status_code, 200)
+        allowed = {item.strip() for item in response.headers["Allow"].split(",")}
+        self.assertEqual(allowed, {"POST", "OPTIONS"})
+
+        # 未注册的方法必须返回 405，而不是被静态通配路由吞成 404。
+        response = self.client.get("/api/contact")
+        self.assertEqual(response.status_code, 405)
+        self.assertEqual(response.get_json()["error"]["code"], "method_not_allowed")
+
+    def test_encoded_path_separator_rejected(self) -> None:
+        response = self.client.get(
+            "/api/admin/session",
+            environ_overrides={"RAW_URI": "/api/admin%2fsession"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"]["code"], "invalid_path")
+
+    def test_html_404_is_not_cached(self) -> None:
+        response = self.client.get("/no-such-page")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def test_works_list_and_detail(self) -> None:
         payload = self.client.get("/api/works").get_json()["data"]
@@ -165,6 +196,36 @@ class ApiTestCase(unittest.TestCase):
         response = self.client.post("/api/contact", json=payload)
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.get_json()["error"]["code"], "rate_limited")
+        retry_after = int(response.headers["Retry-After"])
+        self.assertGreaterEqual(retry_after, 1)
+        self.assertLessEqual(retry_after, 60)
+
+    def test_contact_rejects_non_string_fields(self) -> None:
+        base = {
+            "name": "测试同学",
+            "email": "test@example.com",
+            "subject": "测试",
+            "message": "这是一条长度足够的留言内容。",
+        }
+        for key, bad_value in (
+            ("name", {"a": 1}),
+            ("email", ["a@b.c"]),
+            ("message", {"text": "你好"}),
+        ):
+            payload = dict(base)
+            payload[key] = bad_value
+            response = self.client.post("/api/contact", json=payload)
+            self.assertEqual(response.status_code, 400, key)
+            self.assertIn(key, response.get_json()["error"]["fields"], key)
+
+    def test_preview_rate_limit(self) -> None:
+        for _ in range(20):
+            response = self.client.get("/api/preview/not-a-token")
+            self.assertEqual(response.status_code, 403)
+        response = self.client.get("/api/preview/not-a-token")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["error"]["code"], "rate_limited")
+        self.assertGreaterEqual(int(response.headers["Retry-After"]), 1)
 
     def test_contact_failed_attempts_consume_quota(self) -> None:
         honeypot = {

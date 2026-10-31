@@ -46,8 +46,6 @@ document.querySelectorAll('[data-year]').forEach((node) => {
   node.textContent = String(new Date().getFullYear());
 });
 
-const adminEntry = document.querySelector('[data-admin-entry]');
-
 function setSiteText(selector, value) {
   if (value === undefined || value === null) {
     return;
@@ -93,11 +91,7 @@ function applySiteInfo(data) {
 fetch('/api/site')
   .then((response) => response.json())
   .then((payload) => {
-    const data = payload?.data;
-    applySiteInfo(data);
-    if (adminEntry && data?.admin_url) {
-      adminEntry.dataset.adminHref = `${data.admin_url.replace(/\/$/, '')}/console-9f3c2a7e`;
-    }
+    applySiteInfo(payload?.data);
   })
   .catch(() => {});
 
@@ -112,31 +106,6 @@ if (previewToken) {
       }
     })
     .catch(() => {});
-}
-
-if (adminEntry) {
-  const requiredClicks = 5;
-  const resetDelay = 900;
-  let clickCount = 0;
-  let resetTimer = 0;
-
-  adminEntry.addEventListener('click', () => {
-    clickCount += 1;
-    window.clearTimeout(resetTimer);
-
-    if (clickCount >= requiredClicks) {
-      clickCount = 0;
-      const adminHref = adminEntry.dataset.adminHref;
-      if (adminHref) {
-        window.location.assign(adminHref);
-      }
-      return;
-    }
-
-    resetTimer = window.setTimeout(() => {
-      clickCount = 0;
-    }, resetDelay);
-  });
 }
 
 const path =

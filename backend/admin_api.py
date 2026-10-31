@@ -28,12 +28,16 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from . import auth, db
+from . import auth, db, ratelimit
 from . import content_repo as repo
 from .api import fail, ok
 from .richtext import clean_body
 
 admin_bp = Blueprint("admin_api", __name__, url_prefix="/api/admin")
+
+# 匿名方可在登录前创建待验证仪式，限制服务端同时挂起的数量。
+MAX_PENDING_CEREMONIES = 1000
+MAX_PENDING_CEREMONIES_PER_IP = 50
 
 # ---------- helpers ----------
 
@@ -57,8 +61,14 @@ def _origin_guard() -> None:
 
 
 def _rate(key: str, limit: int = 20, window: int = 60) -> None:
-    if auth.rate_limited(f"{key}:{auth.client_ip()}", limit, window):
-        raise auth.AuthError("rate_limited", "操作过于频繁，请稍后再试", 429)
+    retry_after = ratelimit.consume(f"{key}:{auth.client_ip()}", limit, window)
+    if retry_after:
+        raise auth.AuthError(
+            "rate_limited",
+            "操作过于频繁，请稍后再试",
+            429,
+            retry_after=retry_after,
+        )
 
 
 def _create_ceremony(
@@ -69,6 +79,32 @@ def _create_ceremony(
     admin_id: uuid.UUID | None = None,
     invite_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
+    conn.execute("DELETE FROM webauthn_ceremonies WHERE expires_at < now()")
+    pending = conn.execute(
+        """
+        SELECT COUNT(*) AS n
+          FROM webauthn_ceremonies
+         WHERE used_at IS NULL AND expires_at > now()
+        """
+    ).fetchone()["n"]
+    ip = auth.client_ip() or None
+    per_ip = 0
+    if ip:
+        per_ip = conn.execute(
+            """
+            SELECT COUNT(*) AS n
+              FROM webauthn_ceremonies
+             WHERE used_at IS NULL AND expires_at > now() AND ip = %s
+            """,
+            (ip,),
+        ).fetchone()["n"]
+    if pending >= MAX_PENDING_CEREMONIES or per_ip >= MAX_PENDING_CEREMONIES_PER_IP:
+        raise auth.AuthError(
+            "rate_limited",
+            "待验证的请求过多，请稍后再试",
+            429,
+            retry_after=60,
+        )
     ceremony_id = uuid.uuid4()
     conn.execute(
         """
@@ -158,7 +194,10 @@ def _audit_failure(action: str, detail: dict) -> None:
 
 
 def _fail_from(exc: auth.AuthError):
-    return fail(exc.code, exc.message, exc.status)
+    response = fail(exc.code, exc.message, exc.status)
+    if exc.retry_after:
+        response[0].headers["Retry-After"] = str(exc.retry_after)
+    return response
 
 
 # ---------- WebAuthn registration ----------
@@ -354,6 +393,11 @@ def login_options():
     try:
         _origin_guard()
         _rate("admin-login-options", 30, 60)
+        # 该端点在登录前调用：空请求体保持兼容，非空时必须能解析为 JSON 对象。
+        # handle 仅为历史兼容保留，发现式凭据流程不会使用它。
+        if request.get_data(cache=True).strip():
+            if not isinstance(request.get_json(silent=True), dict):
+                raise auth.AuthError("invalid_json", "请求体必须是 JSON 对象", 400)
         if not auth.rp_id():
             raise auth.AuthError("server_config", "管理台未配置 RP ID", 500)
         # 忽略 handle：统一走 discoverable credential 流程，避免通过

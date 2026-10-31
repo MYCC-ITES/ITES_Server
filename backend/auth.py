@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Any
@@ -22,15 +21,21 @@ CEREMONY_TTL_SECONDS = 5 * 60
 PREVIEW_TOKEN_SALT = "ites-preview"
 PREVIEW_TOKEN_TTL_SECONDS = 10 * 60
 PAGE_PREVIEW_KEYS = {"site", "home", "about", "achievements"}
-_buckets: dict[str, deque[float]] = defaultdict(deque)
 
 
 class AuthError(Exception):
-    def __init__(self, code: str, message: str, status: int = 400):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status: int = 400,
+        retry_after: int | None = None,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
+        self.retry_after = retry_after
 
 
 def _now() -> datetime:
@@ -134,21 +139,6 @@ def require_origin() -> None:
 
 def hash_token(token: str) -> bytes:
     return hashlib.sha256(token.encode("utf-8")).digest()
-
-
-def rate_limited(key: str, limit: int = 10, window_seconds: int = 60) -> bool:
-    now = _now().timestamp()
-    bucket = _buckets[key]
-    while bucket and now - bucket[0] > window_seconds:
-        bucket.popleft()
-    if len(bucket) >= limit:
-        return True
-    bucket.append(now)
-    return False
-
-
-def reset_rate_limits() -> None:
-    _buckets.clear()
 
 
 def audit(
