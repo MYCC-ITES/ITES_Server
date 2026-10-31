@@ -630,6 +630,27 @@ run_as_user() {
     fi
 }
 
+git_proxy_value() {
+    local value="${ITES_GIT_PROXY:-}" name
+    if [ -z "$value" ]; then
+        for name in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; do
+            value="${!name:-}"
+            [ -n "$value" ] && break
+        done
+    fi
+    if [ -z "$value" ]; then
+        # 手动 git pull 能走代理时，代理也可能只写在用户的全局 git 配置里。
+        value="$(run_as_user "git config --global --get https.proxy 2>/dev/null" || true)"
+        if [ -z "$value" ]; then
+            value="$(run_as_user "git config --global --get http.proxy 2>/dev/null" || true)"
+        fi
+    fi
+    if [ -z "$value" ]; then
+        value="$(run_as_user 'printf "%s" "${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-}}}}"' 2>/dev/null || true)"
+    fi
+    [ -n "$value" ] && printf '%s' "$value"
+}
+
 detect_node_dir() {
     local d
     for d in $(ls -d /home/*/.nvm/versions/node/*/bin 2>/dev/null | sort -V -r) \
@@ -1746,7 +1767,10 @@ from psycopg.rows import dict_row
 
 try:
     with psycopg.connect(sys.argv[1], row_factory=dict_row, options="-c TimeZone=UTC") as conn:
-        print(conn.execute("select count(*) as n from messages").fetchone()["n"])
+        try:
+            print(conn.execute("select count(*) as n from messages").fetchone()["n"])
+        except psycopg.errors.UndefinedTable:
+            print("uninitialized")
 except Exception:
     print("?")
 PY
@@ -1774,12 +1798,14 @@ cmd_update() {
         run_as_user "git -C $(q "$ROOT") status --porcelain --untracked-files=no" | sed 's/^/       /' >&2 || true
         return 1
     fi
-    local git_cmd="git"
-    if [ -n "${ITES_GIT_PROXY:-}" ]; then
-        git_cmd="git -c http.proxy=$(q "$ITES_GIT_PROXY") -c https.proxy=$(q "$ITES_GIT_PROXY")"
+    local git_cmd="git" git_proxy=""
+    git_proxy="$(git_proxy_value || true)"
+    if [ -n "$git_proxy" ]; then
+        debug_log "git 使用代理: $git_proxy"
+        git_cmd="git -c http.proxy=$(q "$git_proxy") -c https.proxy=$(q "$git_proxy")"
     fi
     if ! run_as_user "cd $(q "$ROOT") && $git_cmd fetch --prune && $git_cmd merge --ff-only '@{u}'"; then
-        die "git 更新失败"
+        die "git 更新失败；如果手动 git pull 可用，请检查 ITES_GIT_PROXY 或用户全局 git 代理配置"
     fi
     refresh_installed
 
@@ -2116,12 +2142,18 @@ cmd_doctor() {
         doctor_fail=$((doctor_fail + 1))
     else
         dbcount="$(db_message_count "$db")"
-        if [ "$dbcount" = "?" ]; then
-            fail "PostgreSQL 连接/查询失败"
-            doctor_fail=$((doctor_fail + 1))
-        else
-            ok "PostgreSQL: $dbcount 条留言"
-        fi
+        case "$dbcount" in
+            '?')
+                fail "PostgreSQL 连接/查询失败"
+                doctor_fail=$((doctor_fail + 1))
+                ;;
+            uninitialized)
+                ok "PostgreSQL 连接成功（数据库尚未初始化）"
+                ;;
+            *)
+                ok "PostgreSQL: $dbcount 条留言"
+                ;;
+        esac
     fi
 
     local sk="" f2
@@ -2131,7 +2163,7 @@ cmd_doctor() {
             [ -n "$sk" ] && break
         fi
     done
-    [ -z "$sk" ] && sk="${SECRET_KEY:-}"
+    [ -z "$sk" ] && sk="${APP_SECRET_KEY:-${SECRET_KEY:-}}"
     if [ -z "$sk" ]; then
         warn "未配置 SECRET_KEY（将使用开发默认值，生产环境必须设置）"
     elif [ "$sk" = "change-me-in-production" ] || [ "$sk" = "dev-secret-change-me" ]; then
