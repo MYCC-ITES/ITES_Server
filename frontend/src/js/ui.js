@@ -169,7 +169,7 @@ export function renderSections(sections = []) {
         }`;
       return `
         <section class="prose-section">
-          <h2>${escapeHtml(section.heading)}</h2>
+          ${section.heading ? `<h2>${escapeHtml(section.heading)}</h2>` : ''}
           ${bodyHtml}
         </section>
       `;

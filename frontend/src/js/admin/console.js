@@ -15,13 +15,15 @@ const state = {
   bindToken: '',
   contentKind: 'works',
   editor: null,
-  activeRichBlock: null,
+  docRange: null,
+  selectedImage: null,
   viewToken: 0,
   lastHash: '',
   bypassDirty: false,
 };
 
 let closeActiveModal = null;
+let editorToolbarObserver = null;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -66,6 +68,33 @@ function setStatus(selector, message, tone = '') {
   } else {
     delete node.dataset.tone;
   }
+}
+
+function syncEditorChromeOffset() {
+  const shell = $('.editor-shell');
+  const toolbar = $('.editor-toolbar');
+  if (!shell || !toolbar) {
+    return;
+  }
+  const height = Math.ceil(toolbar.getBoundingClientRect().height);
+  if (height) {
+    shell.style.setProperty('--editor-chrome-offset', `${height}px`);
+  }
+  scheduleOutlineActive();
+}
+
+function observeEditorToolbar() {
+  editorToolbarObserver?.disconnect();
+  editorToolbarObserver = null;
+  const toolbar = $('.editor-toolbar');
+  if (!toolbar) {
+    return;
+  }
+  if (typeof ResizeObserver === 'function') {
+    editorToolbarObserver = new ResizeObserver(syncEditorChromeOffset);
+    editorToolbarObserver.observe(toolbar);
+  }
+  syncEditorChromeOffset();
 }
 
 function confirmDialog({
@@ -415,6 +444,9 @@ async function renderRoute() {
   const isEditorRoute = parts[0] === 'content' && Boolean(parts[2]);
   if (!isEditorRoute) {
     state.editor = null;
+    hideEditorImage();
+    editorToolbarObserver?.disconnect();
+    editorToolbarObserver = null;
   }
   document.body.dataset.editor = isEditorRoute ? 'true' : 'false';
   root.setAttribute('aria-busy', 'true');
@@ -668,48 +700,246 @@ function checkboxField(label, name, checked) {
   `;
 }
 
+const EDITOR_ICONS = {
+  undo: '<path d="M9 14 4 9l5-5M4 9h9a7 7 0 1 1 0 14h-1"/>',
+  redo: '<path d="m15 14 5-5-5-5M20 9h-9a7 7 0 1 0 0 14h1"/>',
+  bold: '<path d="M7 4h5a4 4 0 0 1 0 8H7zM7 12h6a4 4 0 0 1 0 8H7z"/>',
+  italic: '<path d="M10 4h8M6 20h8M14 4l-4 16"/>',
+  underline: '<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14"/>',
+  strike: '<path d="M4 12h16M8 7a4 3 0 0 1 8 0c0 2-2 3-4 3M8 17a4 3 0 0 0 8 0c0-1-.3-1.6-1-2"/>',
+  'code-inline': '<path d="m9 8-4 4 4 4M15 8l4 4-4 4"/>',
+  color: '<path d="M5 19 12 5l7 14M8 14h8M4 22h16"/>',
+  highlight: '<path d="m9 11-5 5v4h4l5-5M14 4l6 6-7 7-6-6z"/>',
+  ul: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  ol: '<path d="M10 6h11M10 12h11M10 18h11M5 4v4M3 8h4M3 12h3l-3 3h3M4 18h2v3H4"/>',
+  indent: '<path d="M3 6h18M3 12h10M3 18h18M20 9l3 3-3 3"/>',
+  outdent: '<path d="M3 6h18M11 12h10M3 18h18M7 9l-3 3 3 3"/>',
+  'align-left': '<path d="M4 6h16M4 12h10M4 18h16"/>',
+  'align-center': '<path d="M4 6h16M7 12h10M4 18h16"/>',
+  'align-right': '<path d="M4 6h16M10 12h10M4 18h16"/>',
+  justify: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/>',
+  quote: '<path d="M8 12H5a3 3 0 0 1 3-3V7a5 5 0 0 0-5 5v5h5v-5ZM19 12h-3a3 3 0 0 1 3-3V7a5 5 0 0 0-5 5v5h5v-5Z"/>',
+  'code-block': '<path d="M8 6 3 12l5 6M16 6l5 6-5 6"/>',
+  hr: '<path d="M4 12h16"/>',
+  table: '<path d="M4 5h16v14H4zM4 10h16M4 15h16M9 5v14M15 5v14"/>',
+  image: '<path d="M4 5h16v14H4zM4 15l4-4 3 3 3-3 6 6M15 9h.01"/>',
+  more: '<path d="M6 12h.01M12 12h.01M18 12h.01"/>',
+  font: '<path d="M5 20 11 5h2l6 15M8 14h8"/>',
+  clear: '<path d="m6 6 12 12M18 6 6 18"/>',
+};
+
+const TOGGLE_COMMANDS = new Set([
+  'bold',
+  'italic',
+  'underline',
+  'strikeThrough',
+  'insertUnorderedList',
+  'insertOrderedList',
+  'justifyLeft',
+  'justifyCenter',
+  'justifyRight',
+  'justifyFull',
+]);
+
+function editorIcon(name) {
+  return `<svg class="editor-tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${EDITOR_ICONS[name] || ''}</svg>`;
+}
+
+function editorToolButton(label, icon, { command = '', action = '', title = label } = {}) {
+  const attribute = command
+    ? `data-format-command="${escapeHtml(command)}"`
+    : `data-tool-action="${escapeHtml(action)}"`;
+  const pressed = TOGGLE_COMMANDS.has(command) || ['quote', 'code-block'].includes(action)
+    ? ' aria-pressed="false"'
+    : '';
+  return `<button type="button" class="editor-tool-btn" ${attribute} title="${escapeHtml(title)}" aria-label="${escapeHtml(label)}"${pressed}>${editorIcon(icon)}<span class="editor-tool-label">${escapeHtml(label)}</span></button>`;
+}
+
+function editorPopover(key, label, icon, body, title = label) {
+  return `
+    <details class="editor-tool-popover" data-editor-popover="${escapeHtml(key)}">
+      <summary class="editor-tool-btn" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">${editorIcon(icon)}<span class="editor-tool-label">${escapeHtml(label)}</span></summary>
+      <div class="editor-popover-panel">${body}</div>
+    </details>
+  `;
+}
+
+function colorSwatch(attribute, value, label) {
+  return `<button type="button" class="editor-swatch" ${attribute}="${escapeHtml(value)}" style="--swatch:${escapeHtml(value)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"></button>`;
+}
+
 function formatToolbarHtml() {
+  const optionalTools = [
+    editorToolButton('增加缩进', 'indent', { command: 'indent' }),
+    editorToolButton('减少缩进', 'outdent', { command: 'outdent' }),
+    editorToolButton('分割线', 'hr', { action: 'hr' }),
+    editorToolButton('清除格式', 'clear', { command: 'removeFormat' }),
+  ].join('');
+  const textColors = [
+    ['#111111', '黑色'],
+    ['#e74c3c', '红色'],
+    ['#e67e22', '橙色'],
+    ['#27ae60', '绿色'],
+    ['#2980b9', '蓝色'],
+    ['#8e44ad', '紫色'],
+    ['#ffffff', '白色'],
+  ];
+  const highlights = [
+    ['#fff3cd', '浅黄色'],
+    ['#d4edda', '浅绿色'],
+    ['#d1ecf1', '浅蓝色'],
+    ['#f8d7da', '浅红色'],
+    ['#e2d9f3', '浅紫色'],
+    ['#ffe9b8', '米黄色'],
+  ];
+  const fontOptions = [
+    ['Archivo, sans-serif', 'Archivo'],
+    ['PingFang SC, sans-serif', '苹方'],
+    ['Noto Serif SC, serif', '思源宋体'],
+    ['Georgia, serif', 'Georgia'],
+    ['ui-monospace, monospace', '等宽'],
+  ]
+    .map(([value, label]) => `<option value="${value}">${label}</option>`)
+    .join('');
+  const sizeOptions = [
+    ['14px', '小'],
+    ['16px', '正文'],
+    ['18px', '大'],
+    ['20px', '更大'],
+    ['24px', '标题'],
+    ['28px', '大标题'],
+  ]
+    .map(([value, label]) => `<option value="${value}">${label}</option>`)
+    .join('');
+  const lineHeightOptions = [
+    ['1.4', '紧凑 1.4'],
+    ['1.6', '标准 1.6'],
+    ['1.8', '宽松 1.8'],
+    ['2', '双倍 2.0'],
+    ['2.2', '超宽 2.2'],
+  ]
+    .map(([value, label]) => `<option value="${value}">${label}</option>`)
+    .join('');
+  const colorPanel = `
+    <strong class="editor-popover-title">文字颜色</strong>
+    <div class="editor-swatches">${textColors.map(([value, label]) => colorSwatch('data-format-color', value, label)).join('')}</div>
+  `;
+  const highlightPanel = `
+    <strong class="editor-popover-title">背景高亮</strong>
+    <div class="editor-swatches">${highlights.map(([value, label]) => colorSwatch('data-format-highlight', value, label)).join('')}</div>
+  `;
+  const fontPanel = `
+    <div class="editor-popover-field"><span>字体</span><select data-format-style="fontFamily"><option value="">默认</option>${fontOptions}</select></div>
+    <div class="editor-popover-field"><span>字号</span><select data-format-style="fontSize"><option value="">默认</option>${sizeOptions}</select></div>
+    <div class="editor-popover-field"><span>行距</span><select data-format-style="lineHeight"><option value="">默认</option>${lineHeightOptions}</select></div>
+  `;
+  const linkPanel = `
+    <strong class="editor-popover-title">插入链接</strong>
+    <label class="editor-popover-field"><span>链接地址</span><input data-link-href placeholder="https:// 或 /works" /></label>
+    <label class="editor-popover-field"><span>链接文字</span><input data-link-text placeholder="选中文字时可留空" /></label>
+    <button type="button" class="btn btn-primary btn-sm" data-tool-action="link-insert">插入链接</button>
+  `;
+  const imagePanel = `
+    <strong class="editor-popover-title">插入图片</strong>
+    <label class="editor-popover-field"><span>图片地址</span><input data-image-src placeholder="/media/example.jpg" /></label>
+    <label class="editor-popover-field"><span>图片描述</span><input data-image-alt placeholder="用于无障碍与图片说明" /></label>
+    <label class="editor-popover-field"><span>显示宽度</span><input data-image-width type="number" min="80" max="2000" placeholder="自适应" /></label>
+    <button type="button" class="btn btn-primary btn-sm" data-tool-action="image-insert">插入图片</button>
+  `;
+  const tablePanel = `
+    <strong class="editor-popover-title">插入表格</strong>
+    <div class="editor-table-size">
+      <label class="editor-popover-field"><span>行数</span><input data-table-rows type="number" min="2" max="20" value="3" /></label>
+      <label class="editor-popover-field"><span>列数</span><input data-table-cols type="number" min="1" max="10" value="3" /></label>
+    </div>
+    <button type="button" class="btn btn-primary btn-sm" data-tool-action="table-insert">插入表格</button>
+    <p class="editor-popover-hint">光标在表格内时：</p>
+    <div class="editor-table-actions">
+      <button type="button" data-tool-action="table-row-before">上方加行</button>
+      <button type="button" data-tool-action="table-row-after">下方加行</button>
+      <button type="button" data-tool-action="table-col-before">左侧加列</button>
+      <button type="button" data-tool-action="table-col-after">右侧加列</button>
+      <button type="button" data-tool-action="table-row-delete">删除当前行</button>
+      <button type="button" data-tool-action="table-col-delete">删除当前列</button>
+      <button type="button" class="danger" data-tool-action="table-delete">删除表格</button>
+    </div>
+  `;
+  const codePanel = `
+    <strong class="editor-popover-title">插入代码块</strong>
+    <label class="editor-popover-field"><span>代码类型</span>
+      <select data-code-language>
+        <option value="text">纯文本</option>
+        <option value="bash">Bash</option>
+        <option value="powershell">PowerShell</option>
+        <option value="python">Python</option>
+        <option value="javascript">JavaScript</option>
+        <option value="typescript">TypeScript</option>
+        <option value="java">Java</option>
+        <option value="html">HTML</option>
+        <option value="css">CSS</option>
+        <option value="json">JSON</option>
+        <option value="sql">SQL</option>
+        <option value="mermaid">Mermaid</option>
+      </select>
+    </label>
+    <button type="button" class="btn btn-primary btn-sm" data-tool-action="code-block-insert">插入代码块</button>
+    <p class="editor-popover-hint">公开页会显示类型与复制按钮；Mermaid 默认渲染为图表，可切换源码。</p>
+  `;
+
   return `
     <div class="editor-format-toolbar" data-format-toolbar aria-label="正文格式工具">
-      <select data-format-style="fontFamily" aria-label="字体">
-        <option value="">字体</option>
-        <option value="Archivo, sans-serif">Archivo</option>
-        <option value="PingFang SC, sans-serif">苹方</option>
-        <option value="Noto Serif SC, serif">思源宋体</option>
-        <option value="Georgia, serif">Georgia</option>
-        <option value="ui-monospace, monospace">等宽</option>
+      <div class="editor-tool-group" role="group" aria-label="历史">
+        ${editorToolButton('撤销', 'undo', { command: 'undo' })}
+        ${editorToolButton('重做', 'redo', { command: 'redo' })}
+      </div>
+      <span class="editor-format-divider" aria-hidden="true"></span>
+      <select class="editor-block-select" data-format-block aria-label="段落格式">
+        <option value="p">正文</option>
+        <option value="h2">标题 2</option>
+        <option value="h3">标题 3</option>
+        <option value="h4">标题 4</option>
+        <option value="h5">标题 5</option>
+        <option value="h6">标题 6</option>
       </select>
-      <select data-format-style="fontSize" aria-label="字号">
-        <option value="">字号</option>
-        <option value="14px">小</option>
-        <option value="16px">正文</option>
-        <option value="18px">大</option>
-        <option value="20px">更大</option>
-        <option value="24px">标题</option>
-        <option value="28px">大标题</option>
-      </select>
-      <select data-format-style="lineHeight" aria-label="行距">
-        <option value="">行距</option>
-        <option value="1.4">紧凑 1.4</option>
-        <option value="1.6">标准 1.6</option>
-        <option value="1.8">宽松 1.8</option>
-        <option value="2">双倍 2.0</option>
-        <option value="2.2">超宽 2.2</option>
-      </select>
+      <div class="editor-tool-group" role="group" aria-label="文字样式">
+        ${editorToolButton('加粗', 'bold', { command: 'bold' })}
+        ${editorToolButton('斜体', 'italic', { command: 'italic' })}
+        ${editorToolButton('下划线', 'underline', { command: 'underline' })}
+        ${editorToolButton('删除线', 'strike', { command: 'strikeThrough' })}
+        ${editorToolButton('行内', 'code-inline', { action: 'inline-code', title: '行内代码' })}
+      </div>
+      <div class="editor-tool-group" role="group" aria-label="颜色">
+        ${editorPopover('color', '颜色', 'color', colorPanel)}
+        ${editorPopover('highlight', '背景', 'highlight', highlightPanel)}
+        ${editorPopover('font', '字号', 'font', fontPanel, '字体与字号')}
+      </div>
       <span class="editor-format-divider" aria-hidden="true"></span>
-      <button type="button" data-format-command="bold" title="加粗"><strong>B</strong></button>
-      <button type="button" data-format-command="italic" title="斜体"><em>I</em></button>
-      <button type="button" data-format-command="underline" title="下划线"><u>U</u></button>
-      <button type="button" data-format-command="strikeThrough" title="删除线"><s>S</s></button>
+      <div class="editor-tool-group" role="group" aria-label="列表">
+        ${editorToolButton('无序', 'ul', { command: 'insertUnorderedList', title: '无序列表' })}
+        ${editorToolButton('有序', 'ol', { command: 'insertOrderedList', title: '有序列表' })}
+      </div>
+      <div class="editor-tool-group" role="group" aria-label="对齐">
+        ${editorToolButton('左对齐', 'align-left', { command: 'justifyLeft' })}
+        ${editorToolButton('居中', 'align-center', { command: 'justifyCenter' })}
+        ${editorToolButton('右对齐', 'align-right', { command: 'justifyRight' })}
+        ${editorToolButton('两端', 'justify', { command: 'justifyFull', title: '两端对齐' })}
+      </div>
       <span class="editor-format-divider" aria-hidden="true"></span>
-      <button type="button" data-format-command="insertUnorderedList" title="无序列表">• 列表</button>
-      <button type="button" data-format-command="insertOrderedList" title="有序列表">1. 编号</button>
-      <span class="editor-format-divider" aria-hidden="true"></span>
-      <button type="button" data-format-command="justifyLeft" title="左对齐">左</button>
-      <button type="button" data-format-command="justifyCenter" title="居中">中</button>
-      <button type="button" data-format-command="justifyRight" title="右对齐">右</button>
-      <span class="editor-format-divider" aria-hidden="true"></span>
-      <button type="button" data-format-command="removeFormat" title="清除格式">清除格式</button>
+      <div class="editor-tool-group" role="group" aria-label="插入">
+        ${editorPopover('link', '链接', 'link', linkPanel)}
+        ${editorToolButton('引用', 'quote', { action: 'quote' })}
+        ${editorPopover('code', '代码块', 'code-block', codePanel, '代码块')}
+        ${editorPopover('table', '表格', 'table', tablePanel)}
+        ${editorPopover('image', '图片', 'image', imagePanel)}
+      </div>
+      <details class="editor-tool-more">
+        <summary class="editor-tool-btn" title="更多工具" aria-label="更多工具">${editorIcon('more')}<span class="editor-tool-label">更多</span></summary>
+        <div class="editor-more-menu">
+          <p class="editor-more-title">更多格式</p>
+          ${optionalTools}
+        </div>
+      </details>
     </div>
   `;
 }
@@ -727,46 +957,161 @@ function blockHtml(block) {
   return paragraphs + bullets;
 }
 
-function renderBodyBlocks() {
-  const container = $('[data-body-blocks]');
-  if (!container || !state.editor) {
+function docHtml(blocks) {
+  const parts = (blocks || []).map((block) => {
+    const heading = block.heading
+      ? `<h2 class="editor-doc-heading">${escapeHtml(block.heading)}</h2>`
+      : '';
+    const body = blockHtml(block) || '<p><br></p>';
+    return `${heading}${body}`;
+  });
+  if (!parts.length) {
+    parts.push('<p><br></p>');
+  }
+  return parts.join('');
+}
+
+function normalizeDocStructure(doc) {
+  const blockTags = new Set([
+    'P',
+    'H2',
+    'H3',
+    'H4',
+    'H5',
+    'H6',
+    'UL',
+    'OL',
+    'PRE',
+    'TABLE',
+    'DIV',
+    'BLOCKQUOTE',
+    'HR',
+  ]);
+  Array.from(doc.querySelectorAll('p')).forEach((paragraph) => {
+    const blocks = Array.from(paragraph.children).filter((child) =>
+      blockTags.has(child.tagName),
+    );
+    if (!blocks.length) {
+      return;
+    }
+    let reference = paragraph;
+    blocks.forEach((block) => {
+      reference.after(block);
+      reference = block;
+    });
+    if (!paragraph.textContent.trim() && !paragraph.querySelector('br, img')) {
+      paragraph.remove();
+    }
+  });
+  Array.from(doc.querySelectorAll('ul > ul, ul > ol, ol > ul, ol > ol')).forEach(
+    (list) => {
+      const previous = list.previousElementSibling;
+      if (previous?.tagName === 'LI') {
+        previous.append(list);
+      }
+    },
+  );
+  Array.from(doc.querySelectorAll('tbody tr')).forEach((row) => {
+    Array.from(row.children).forEach((cell) => {
+      if (cell.tagName !== 'TH') {
+        return;
+      }
+      const td = document.createElement('td');
+      Array.from(cell.attributes).forEach((attribute) => {
+        td.setAttribute(attribute.name, attribute.value);
+      });
+      while (cell.firstChild) {
+        td.appendChild(cell.firstChild);
+      }
+      cell.replaceWith(td);
+    });
+  });
+}
+
+function normalizeImageWidths(doc) {
+  if (!doc) {
     return;
   }
-  const blocks = state.editor.body || [];
-  container.innerHTML =
-    blocks
-      .map(
-        (block, index) => `
-          <article class="editor-block" id="editor-block-${index}">
-            <div class="editor-block-head">
-              <strong>小节 ${index + 1}</strong>
-              <div class="editor-block-tools">
-                <button type="button" data-body-up="${index}" ${index === 0 ? 'disabled' : ''}>↑</button>
-                <button type="button" data-body-down="${index}" ${index === blocks.length - 1 ? 'disabled' : ''}>↓</button>
-                <button type="button" data-body-remove="${index}">删除</button>
-              </div>
-            </div>
-            <label>
-              小节标题
-              <input data-body-index="${index}" data-body-field="heading" value="${escapeHtml(block.heading || '')}" />
-            </label>
-            <div
-              class="editor-rich"
-              contenteditable="true"
-              role="textbox"
-              aria-label="小节 ${index + 1} 正文"
-              aria-multiline="true"
-              data-body-index="${index}"
-              data-body-field="html"
-              data-placeholder="在这里写正文，可使用上方工具栏设置字体、字号、行距和列表…"
-            >${blockHtml(block)}</div>
-          </article>
-        `,
-      )
-      .join('') || '<p class="admin-empty">还没有正文小节，点击「添加小节」开始写。</p>';
+  doc.querySelectorAll('img').forEach((image) => {
+    const rect = image.getBoundingClientRect();
+    if (!rect.width) {
+      return;
+    }
+    const width = Number(image.getAttribute('width'));
+    if (!Number.isFinite(width) || width <= 0 || width > rect.width + 1) {
+      image.setAttribute('width', String(Math.round(rect.width)));
+    }
+  });
+}
+
+function parseDocBlocks(doc) {
+  const blocks = [];
+  let current = null;
+  const pushBlock = (heading = '') => {
+    current = { heading, nodes: [] };
+    blocks.push(current);
+    return current;
+  };
+  pushBlock();
+  Array.from(doc.childNodes).forEach((node) => {
+    if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'H2') {
+      const heading = node.textContent.trim();
+      if (current.heading || current.nodes.length) {
+        pushBlock(heading);
+      } else {
+        current.heading = heading;
+      }
+      return;
+    }
+    if (node.nodeType === Node.TEXT_NODE && !node.textContent.trim()) {
+      return;
+    }
+    current.nodes.push(node);
+  });
+  return blocks
+    .map(({ heading, nodes }) => {
+      const holder = document.createElement('div');
+      nodes.forEach((node) => holder.appendChild(node.cloneNode(true)));
+      const paragraphs = Array.from(holder.querySelectorAll('p'))
+        .map((paragraph) => paragraph.textContent.trim())
+        .filter(Boolean);
+      const bullets = Array.from(holder.querySelectorAll('li'))
+        .map((item) => item.textContent.trim())
+        .filter(Boolean);
+      const hasStructuralContent = Boolean(
+        holder.querySelector('img, table, hr, pre, blockquote, ul, ol'),
+      );
+      const hasContent =
+        Boolean(holder.textContent.trim()) || bullets.length > 0 || hasStructuralContent;
+      const block = { heading, paragraphs, bullets };
+      if (hasContent) {
+        block.html = holder.innerHTML;
+      }
+      return block;
+    })
+    .filter((block) => block.heading || block.html || block.bullets.length);
+}
+
+function renderBodyDoc() {
+  if (!state.editor) {
+    return;
+  }
+  const doc = $('[data-editor-doc]');
+  if (doc) {
+    doc.innerHTML = docHtml(state.editor.body);
+    doc.querySelectorAll('img').forEach((image) => {
+      image.draggable = false;
+    });
+    state.docRange = null;
+  }
+  hideEditorImage();
   renderOutline();
-  state.activeRichBlock = null;
   updateEditorStats();
+}
+
+function docHeadings() {
+  const doc = $('[data-editor-doc]');
+  return doc ? Array.from(doc.querySelectorAll('h2, h3, h4, h5, h6')) : [];
 }
 
 function renderOutline() {
@@ -774,21 +1119,64 @@ function renderOutline() {
   if (!target || !state.editor) {
     return;
   }
-  const blocks = state.editor.body || [];
+  const headings = docHeadings();
   target.innerHTML =
-    blocks
-      .map(
-        (block, index) => `
-          <button type="button" class="editor-outline-item" data-outline-index="${index}">
-            ${escapeHtml(block.heading || `小节 ${index + 1}`)}
-          </button>
-        `,
-      )
-      .join('') || '<p class="admin-muted">还没有小节</p>';
+    headings
+      .map((heading, index) => {
+        heading.dataset.outlineTarget = String(index);
+        const level = Number(heading.tagName.slice(1));
+        const label = heading.textContent.trim() || `标题 ${level}`;
+        return `<button type="button" class="editor-outline-item editor-outline-level-${level}" data-outline-target="${index}" title="${escapeHtml(label)}">${escapeHtml(label)}</button>`;
+      })
+      .join('') || '<p class="admin-muted editor-outline-empty">正文中还没有标题</p>';
   const count = $('[data-outline-count]');
   if (count) {
-    count.textContent = String(blocks.length);
+    count.textContent = String(headings.length);
   }
+  updateOutlineActive();
+}
+
+let outlineTimer = 0;
+
+function scheduleOutline() {
+  window.clearTimeout(outlineTimer);
+  outlineTimer = window.setTimeout(renderOutline, 160);
+}
+
+let outlineFrame = 0;
+
+function updateOutlineActive() {
+  const target = $('[data-outline]');
+  const doc = $('[data-editor-doc]');
+  if (!target || !doc) {
+    return;
+  }
+  const toolbar = $('.editor-toolbar');
+  const offset = (toolbar?.getBoundingClientRect().bottom || 0) + 120;
+  const headings = Array.from(doc.querySelectorAll('h2, h3, h4, h5, h6'));
+  let active = headings.length ? 0 : -1;
+  headings.forEach((heading, index) => {
+    if (heading.getBoundingClientRect().top <= offset) {
+      active = index;
+    }
+  });
+  const atBottom =
+    window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 8;
+  if (atBottom && headings.length) {
+    active = headings.length - 1;
+  }
+  $$('.editor-outline-item', target).forEach((item, index) => {
+    if (index === active) {
+      item.setAttribute('aria-current', 'true');
+    } else {
+      item.removeAttribute('aria-current');
+    }
+  });
+}
+
+function scheduleOutlineActive() {
+  window.cancelAnimationFrame(outlineFrame);
+  outlineFrame = window.requestAnimationFrame(updateOutlineActive);
 }
 
 function updateEditorStats() {
@@ -801,19 +1189,11 @@ function updateEditorStats() {
     values.push(form.elements.title?.value || form.elements.name?.value || '');
     values.push(form.elements.summary?.value || form.elements.bio?.value || '');
   }
-  (state.editor.body || []).forEach((block) => {
-    values.push(block.heading || '');
-    if (block.html) {
-      const holder = document.createElement('div');
-      holder.innerHTML = block.html;
-      values.push(holder.textContent || '');
-    } else {
-      values.push(...(block.paragraphs || []));
-      values.push(...(block.bullets || []));
-    }
-  });
+  const doc = $('[data-editor-doc]');
+  if (doc) {
+    values.push(doc.textContent || '');
+  }
   if (state.editor.kind === 'pages') {
-    const form = $('[data-editor-form]');
     if (form) {
       values.push(...Array.from(form.querySelectorAll('input, textarea')).map((input) => input.value));
     }
@@ -917,6 +1297,7 @@ function settingsFields(kind, item) {
 }
 
 async function renderEditor(kind, rawId) {
+  hideEditorImage();
   if (!canEditContent()) {
     navigate(`content/${kind}`);
     return;
@@ -952,37 +1333,42 @@ async function renderEditor(kind, rawId) {
   const hasBody = kind === 'works' || kind === 'news';
   const canPreview = kind === 'works' || kind === 'news' || kind === 'team';
   const hasPageDraft = isPage && Boolean(item.has_draft ?? item.draft_data);
+  const infoTitle = '文章信息';
 
   const main = isPage
     ? pageMainHtml(item.key, item)
     : `
-      <input
-        class="editor-title"
-        name="${titleName}"
-        value="${escapeHtml(title)}"
-        placeholder="${kind === 'team' ? '成员姓名' : '标题'}"
-        aria-label="${kind === 'team' ? '成员姓名' : '标题'}"
-      />
-      <textarea
-        class="editor-summary"
-        name="${summaryName}"
-        placeholder="${kind === 'team' ? '成员简介' : '摘要，会显示在列表与卡片上'}"
-        aria-label="摘要"
-      >${escapeHtml(summary)}</textarea>
-      ${editorFields(kind, item)}
-      ${
-        kind === 'works' || kind === 'news'
-          ? `
-            <section class="admin-body-section">
-              <div class="admin-list-head">
-                <h2>正文</h2>
-                <button class="btn btn-secondary btn-sm" type="button" data-body-add>添加小节</button>
-              </div>
-              <div data-body-blocks></div>
-            </section>
-          `
-          : ''
-      }
+      <div class="editor-document">
+        <input
+          class="editor-title"
+          name="${titleName}"
+          value="${escapeHtml(title)}"
+          placeholder="${kind === 'team' ? '成员姓名' : '输入标题'}"
+          aria-label="${kind === 'team' ? '成员姓名' : '标题'}"
+        />
+        <textarea
+          class="editor-summary"
+          name="${summaryName}"
+          placeholder="${kind === 'team' ? '成员简介' : '摘要，会显示在列表与卡片上'}"
+          aria-label="摘要"
+        >${escapeHtml(summary)}</textarea>
+        ${
+          kind === 'team'
+            ? editorFields(kind, item)
+            : hasBody
+              ? `
+                <div
+                  class="editor-doc"
+                  data-editor-doc
+                  contenteditable="true"
+                  role="textbox"
+                  aria-multiline="true"
+                  aria-label="正文"
+                ></div>
+              `
+              : ''
+        }
+      </div>
     `;
 
   const backHref = `#/content/${kind}`;
@@ -1037,6 +1423,16 @@ async function renderEditor(kind, rawId) {
               isPage
                 ? pageSettingsHtml(item.key, item, state.publicBaseUrl)
                 : `
+                  ${
+                    kind === 'team'
+                      ? ''
+                      : `
+                        <section class="admin-side-card">
+                          <h2>${infoTitle}</h2>
+                          ${editorFields(kind, item)}
+                        </section>
+                      `
+                  }
                   <section class="admin-side-card">
                     <h2>发布</h2>
                     ${publishFields(kind, item)}
@@ -1070,9 +1466,8 @@ async function renderEditor(kind, rawId) {
       </div>
     </form>
   `;
-  renderBodyBlocks();
-  renderOutline();
-  updateEditorStats();
+  renderBodyDoc();
+  observeEditorToolbar();
 }
 
 function readForm(form) {
@@ -1167,6 +1562,12 @@ async function saveEditor(statusOverride = '', { stay = false, pageAction = 'dra
   }
   const kind = state.editor.kind;
   try {
+    const doc = $('[data-editor-doc]');
+    if (doc) {
+      normalizeDocStructure(doc);
+      normalizeImageWidths(doc);
+      state.editor.body = parseDocBlocks(doc);
+    }
     const payload = readForm(form);
     if (statusOverride) {
       payload.status = statusOverride;
@@ -1186,6 +1587,7 @@ async function saveEditor(statusOverride = '', { stay = false, pageAction = 'dra
     }
     const saved = await mutate(path, isEdit ? 'PUT' : 'POST', payload);
     if (stay) {
+      const wasNew = state.editor.isNew;
       const effectiveData = kind === 'pages' ? saved.draft_data ?? saved.data : saved;
       state.editor.item = { ...state.editor.item, ...saved, data: effectiveData };
       state.editor.isNew = false;
@@ -1194,6 +1596,16 @@ async function saveEditor(statusOverride = '', { stay = false, pageAction = 'dra
       $$('[data-editor-state]').forEach((node) => {
         node.textContent = '已保存';
       });
+      if (wasNew && kind !== 'pages') {
+        const nextHash = `#/content/${kind}/${saved.id}`;
+        window.history.replaceState({}, '', nextHash);
+        state.lastHash = nextHash;
+        setHeader(`编辑${CONTENT_LABELS[kind].one}`, 'EDITOR');
+        const titleNode = $('.editor-toolbar-title strong');
+        if (titleNode) {
+          titleNode.textContent = `编辑${CONTENT_LABELS[kind].one}`;
+        }
+      }
       $$('[data-page-version]').forEach((node) => {
         node.textContent = String(saved.version ?? '—');
       });
@@ -1509,14 +1921,51 @@ async function handleViewClick(event) {
   const formatButton = event.target.closest('[data-format-command]');
   if (formatButton) {
     runFormatCommand(formatButton.dataset.formatCommand);
+    updateToolbarState();
     return;
   }
 
-  const outline = event.target.closest('[data-outline-index]');
+  const toolAction = event.target.closest('[data-tool-action]');
+  if (toolAction) {
+    runToolAction(toolAction.dataset.toolAction);
+    updateToolbarState();
+    return;
+  }
+
+  const textColor = event.target.closest('[data-format-color]');
+  if (textColor) {
+    applyInlineStyle('color', textColor.dataset.formatColor);
+    closeEditorPopovers();
+    updateToolbarState();
+    return;
+  }
+
+  const highlightColor = event.target.closest('[data-format-highlight]');
+  if (highlightColor) {
+    applyInlineStyle('backgroundColor', highlightColor.dataset.formatHighlight);
+    closeEditorPopovers();
+    updateToolbarState();
+    return;
+  }
+
+  const toolbarSummary = event.target.closest('.editor-toolbar summary');
+  if (toolbarSummary) {
+    closeEditorPopovers(toolbarSummary.parentElement);
+    return;
+  }
+
+  const image = event.target.closest('[data-editor-doc] img');
+  if (image) {
+    selectEditorImage(image);
+    return;
+  }
+
+  const outline = event.target.closest('[data-outline-target]');
   if (outline) {
-    document
-      .getElementById(`editor-block-${outline.dataset.outlineIndex}`)
-      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const target = $(
+      `[data-editor-doc] [data-outline-target="${outline.dataset.outlineTarget}"]`,
+    );
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;
   }
 
@@ -1569,56 +2018,13 @@ async function handleViewClick(event) {
 
   const saveButton = event.target.closest('[data-save-status]');
   if (saveButton) {
-    await saveEditor(saveButton.dataset.saveStatus);
+    const status = saveButton.dataset.saveStatus;
+    await saveEditor(status, { stay: status === 'draft' });
     return;
   }
 
   if (event.target.closest('[data-web-preview]')) {
     await previewPage();
-    return;
-  }
-
-  const addBody = event.target.closest('[data-body-add]');
-  if (addBody && state.editor) {
-    state.editor.body.push({ heading: '', paragraphs: [], bullets: [] });
-    markEditorDirty();
-    renderBodyBlocks();
-    return;
-  }
-
-  const removeBody = event.target.closest('[data-body-remove]');
-  if (removeBody && state.editor) {
-    state.editor.body.splice(Number(removeBody.dataset.bodyRemove), 1);
-    markEditorDirty();
-    renderBodyBlocks();
-    return;
-  }
-
-  const upBody = event.target.closest('[data-body-up]');
-  if (upBody && state.editor) {
-    const index = Number(upBody.dataset.bodyUp);
-    if (index > 0) {
-      [state.editor.body[index - 1], state.editor.body[index]] = [
-        state.editor.body[index],
-        state.editor.body[index - 1],
-      ];
-      markEditorDirty();
-      renderBodyBlocks();
-    }
-    return;
-  }
-
-  const downBody = event.target.closest('[data-body-down]');
-  if (downBody && state.editor) {
-    const index = Number(downBody.dataset.bodyDown);
-    if (index < state.editor.body.length - 1) {
-      [state.editor.body[index + 1], state.editor.body[index]] = [
-        state.editor.body[index],
-        state.editor.body[index + 1],
-      ];
-      markEditorDirty();
-      renderBodyBlocks();
-    }
     return;
   }
 
@@ -1742,53 +2148,480 @@ async function handleViewClick(event) {
   }
 }
 
-function activeRichBlock() {
-  const selection = window.getSelection();
-  if (selection?.anchorNode) {
-    const node = selection.anchorNode.nodeType === 1 ? selection.anchorNode : selection.anchorNode.parentElement;
-    const block = node?.closest?.('.editor-rich');
-    if (block) {
-      return block;
-    }
-  }
-  return state.activeRichBlock?.isConnected ? state.activeRichBlock : null;
+function activeDoc() {
+  const doc = $('[data-editor-doc]');
+  return doc && state.editor ? doc : null;
 }
 
-function syncRichBlock(block) {
-  if (!state.editor || !block) {
+function docSelectionInside(doc) {
+  const selection = window.getSelection();
+  return Boolean(
+    selection?.rangeCount &&
+      selection.anchorNode &&
+      doc.contains(selection.anchorNode) &&
+      (!selection.focusNode || doc.contains(selection.focusNode)),
+  );
+}
+
+function rememberDocRange() {
+  const doc = activeDoc();
+  if (!doc || !docSelectionInside(doc)) {
     return;
   }
-  const index = Number(block.dataset.bodyIndex);
-  const item = state.editor.body[index];
-  if (!item) {
+  state.docRange = window.getSelection().getRangeAt(0).cloneRange();
+}
+
+function restoreDocSelection() {
+  const doc = activeDoc();
+  if (!doc) {
+    return false;
+  }
+  const wasInside = docSelectionInside(doc);
+  doc.focus();
+  const selection = window.getSelection();
+  if (wasInside && docSelectionInside(doc)) {
+    return true;
+  }
+  if (state.docRange && doc.contains(state.docRange.commonAncestorContainer)) {
+    selection.removeAllRanges();
+    selection.addRange(state.docRange);
+    return true;
+  }
+  return false;
+}
+
+function closestDocElement(selector) {
+  const doc = activeDoc();
+  if (!doc) {
+    return null;
+  }
+  const selection = window.getSelection();
+  const anchor = selection?.anchorNode || state.docRange?.startContainer || null;
+  if (!anchor) {
+    return null;
+  }
+  const node = anchor.nodeType === Node.ELEMENT_NODE ? anchor : anchor.parentElement;
+  const element = node?.closest?.(selector);
+  if (!element || !doc.contains(element)) {
+    return null;
+  }
+  return element;
+}
+
+function closestDocBlock() {
+  const doc = activeDoc();
+  const block = closestDocElement(
+    'p, h2, h3, h4, h5, h6, blockquote, pre, li, div, th, td',
+  );
+  if (!block || block === doc) {
+    return null;
+  }
+  return block;
+}
+
+function syncDocFromDom() {
+  if (!state.editor) {
     return;
   }
-  item.html = block.innerHTML;
-  const holder = document.createElement('div');
-  holder.innerHTML = block.innerHTML;
-  item.paragraphs = [...holder.querySelectorAll('p')]
-    .map((paragraph) => paragraph.textContent.trim())
-    .filter(Boolean);
-  item.bullets = [...holder.querySelectorAll('li')]
-    .map((listItem) => listItem.textContent.trim())
-    .filter(Boolean);
+  const doc = activeDoc();
+  if (!doc) {
+    return;
+  }
+  const selection = window.getSelection();
+  const savedRange =
+    selection?.rangeCount && doc.contains(selection.anchorNode)
+      ? selection.getRangeAt(0).cloneRange()
+      : null;
+  normalizeDocStructure(doc);
+  if (savedRange && doc.contains(savedRange.commonAncestorContainer)) {
+    selection.removeAllRanges();
+    selection.addRange(savedRange);
+    state.docRange = savedRange;
+  }
+  state.editor.body = parseDocBlocks(doc);
   markEditorDirty();
   updateEditorStats();
+  scheduleOutline();
+  if (state.selectedImage) {
+    if (state.selectedImage.isConnected && doc.contains(state.selectedImage)) {
+      updateImageOverlay();
+    } else {
+      hideEditorImage();
+    }
+  }
+}
+
+function ensureImageOverlay() {
+  let overlay = document.querySelector('[data-image-overlay]');
+  if (overlay) {
+    return overlay;
+  }
+  overlay = document.createElement('div');
+  overlay.className = 'editor-image-overlay';
+  overlay.dataset.imageOverlay = '';
+  overlay.hidden = true;
+  overlay.innerHTML = `
+    <span class="editor-image-size" data-image-size></span>
+    <span class="editor-image-move-hint">拖动移动</span>
+    ${['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+      .map(
+        (handle) =>
+          `<span class="editor-image-handle editor-image-handle-${handle}" data-image-handle="${handle}" title="拖动调整大小"></span>`,
+      )
+      .join('')}
+  `;
+  overlay.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) {
+      return;
+    }
+    if (event.target.closest('[data-image-handle]')) {
+      startImageResize(event, event.target.closest('[data-image-handle]').dataset.imageHandle);
+    } else {
+      startImageMove(event);
+    }
+  });
+  document.body.append(overlay);
+  return overlay;
+}
+
+function ensureImageDropIndicator() {
+  let indicator = document.querySelector('[data-image-drop]');
+  if (!indicator) {
+    indicator = document.createElement('div');
+    indicator.className = 'editor-image-drop';
+    indicator.dataset.imageDrop = '';
+    indicator.hidden = true;
+    document.body.append(indicator);
+  }
+  return indicator;
+}
+
+function selectEditorImage(image) {
+  if (!image || !image.isConnected) {
+    return;
+  }
+  const doc = activeDoc();
+  if (!doc || !doc.contains(image)) {
+    return;
+  }
+  state.selectedImage = image;
+  image.draggable = false;
+  if (!image.complete) {
+    image.addEventListener('load', updateImageOverlay, { once: true });
+    image.addEventListener('error', updateImageOverlay, { once: true });
+  }
+  ensureImageOverlay();
+  updateImageOverlay();
+}
+
+function hideEditorImage() {
+  state.selectedImage = null;
+  const overlay = document.querySelector('[data-image-overlay]');
+  if (overlay) {
+    overlay.hidden = true;
+  }
+  const indicator = document.querySelector('[data-image-drop]');
+  if (indicator) {
+    indicator.hidden = true;
+  }
+}
+
+function updateImageOverlay() {
+  const image = state.selectedImage;
+  const overlay = document.querySelector('[data-image-overlay]');
+  if (!overlay) {
+    return;
+  }
+  if (!image || !image.isConnected) {
+    overlay.hidden = true;
+    return;
+  }
+  const rect = image.getBoundingClientRect();
+  if (!rect.width || !rect.height) {
+    overlay.hidden = true;
+    return;
+  }
+  overlay.hidden = false;
+  overlay.style.left = `${rect.left}px`;
+  overlay.style.top = `${rect.top}px`;
+  overlay.style.width = `${rect.width}px`;
+  overlay.style.height = `${rect.height}px`;
+  const size = overlay.querySelector('[data-image-size]');
+  if (size) {
+    size.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
+  }
+}
+
+function startImageResize(event, handle) {
+  const image = state.selectedImage;
+  if (!image) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const rect = image.getBoundingClientRect();
+  if (!rect.width || !rect.height) {
+    return;
+  }
+  const doc = activeDoc();
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const startWidth = rect.width;
+  const ratio = rect.width / rect.height;
+  const maxWidth = Math.max(40, doc?.clientWidth || rect.width);
+  image.classList.add('is-resizing');
+
+  const onMove = (moveEvent) => {
+    const dx = moveEvent.clientX - startX;
+    const dy = moveEvent.clientY - startY;
+    let delta = 0;
+    if (handle.includes('e')) {
+      delta += dx;
+    }
+    if (handle.includes('w')) {
+      delta -= dx;
+    }
+    if (handle.includes('s')) {
+      delta += dy * ratio;
+    }
+    if (handle.includes('n')) {
+      delta -= dy * ratio;
+    }
+    if (handle.length === 2) {
+      delta /= 2;
+    }
+    const width = Math.min(maxWidth, Math.max(40, startWidth + delta));
+    image.setAttribute('width', String(Math.round(width)));
+    image.removeAttribute('height');
+    updateImageOverlay();
+  };
+
+  const onUp = () => {
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    document.removeEventListener('pointercancel', onUp);
+    image.classList.remove('is-resizing');
+    markEditorDirty();
+    syncDocFromDom();
+    selectEditorImage(image);
+  };
+
+  document.addEventListener('pointermove', onMove);
+  document.addEventListener('pointerup', onUp);
+  document.addEventListener('pointercancel', onUp);
+}
+
+function findImageDropTarget(doc, image, clientY) {
+  if (!doc) {
+    return null;
+  }
+  const candidates = Array.from(doc.children).filter((node) => {
+    if (node === image || node.contains(image)) {
+      return false;
+    }
+    return node.getBoundingClientRect().height > 0;
+  });
+  if (!candidates.length) {
+    return null;
+  }
+  for (const node of candidates) {
+    const rect = node.getBoundingClientRect();
+    if (clientY < rect.top + rect.height / 2) {
+      return { node, before: true, y: rect.top };
+    }
+  }
+  const last = candidates[candidates.length - 1];
+  return { node: last, before: false, y: last.getBoundingClientRect().bottom };
+}
+
+function startImageMove(event) {
+  const image = state.selectedImage;
+  const doc = activeDoc();
+  if (!image || !doc) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const indicator = ensureImageDropIndicator();
+  let started = false;
+  let dropTarget = null;
+
+  const showIndicator = (target) => {
+    if (!target) {
+      indicator.hidden = true;
+      return;
+    }
+    const rect = doc.getBoundingClientRect();
+    indicator.hidden = false;
+    indicator.style.left = `${rect.left}px`;
+    indicator.style.top = `${target.y}px`;
+    indicator.style.width = `${rect.width}px`;
+  };
+
+  const onMove = (moveEvent) => {
+    if (!started) {
+      if (Math.abs(moveEvent.clientX - startX) < 5 && Math.abs(moveEvent.clientY - startY) < 5) {
+        return;
+      }
+      started = true;
+      image.classList.add('is-dragging');
+      document.body.classList.add('editor-image-dragging');
+    }
+    dropTarget = findImageDropTarget(doc, image, moveEvent.clientY);
+    showIndicator(dropTarget);
+  };
+
+  const onUp = () => {
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    document.removeEventListener('pointercancel', onUp);
+    indicator.hidden = true;
+    document.body.classList.remove('editor-image-dragging');
+    image.classList.remove('is-dragging');
+    if (!started || !dropTarget) {
+      return;
+    }
+    if (dropTarget.before) {
+      dropTarget.node.before(image);
+    } else {
+      dropTarget.node.after(image);
+    }
+    normalizeDocStructure(doc);
+    syncDocFromDom();
+    selectEditorImage(image);
+    image.scrollIntoView({ block: 'nearest' });
+  };
+
+  document.addEventListener('pointermove', onMove);
+  document.addEventListener('pointerup', onUp);
+  document.addEventListener('pointercancel', onUp);
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImageElement(source) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('图片解码失败'));
+    image.src = source;
+  });
+}
+
+async function compressPastedImage(file) {
+  if (!/^image\/(png|jpe?g|gif|webp)$/i.test(file.type)) {
+    return '';
+  }
+  const source = await readFileAsDataUrl(file);
+  const image = await loadImageElement(source);
+  const maxSide = 1280;
+  const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
+  const width = Math.max(1, Math.round(image.width * scale));
+  const height = Math.max(1, Math.round(image.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) {
+    return '';
+  }
+  context.fillStyle = '#fff9ee';
+  context.fillRect(0, 0, width, height);
+  context.drawImage(image, 0, 0, width, height);
+  return canvas.toDataURL('image/jpeg', 0.82);
+}
+
+async function handleEditorPaste(event) {
+  if (!state.editor || !event.target.closest?.('[data-editor-doc]')) {
+    return;
+  }
+  const files = Array.from(event.clipboardData?.items || [])
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+  if (!files.length) {
+    return;
+  }
+  event.preventDefault();
+  if (!restoreDocSelection()) {
+    return;
+  }
+  const selection = window.getSelection();
+  const pasteRange =
+    selection?.rangeCount && activeDoc()?.contains(selection.anchorNode)
+      ? selection.getRangeAt(0).cloneRange()
+      : null;
+
+  let processed = [];
+  try {
+    processed = (await Promise.all(files.map((file) => compressPastedImage(file)))).filter(Boolean);
+  } catch {
+    processed = [];
+  }
+  if (!processed.length) {
+    setStatus('[data-view-status]', '粘贴的图片处理失败。', 'error');
+    return;
+  }
+
+  const doc = activeDoc();
+  if (!doc) {
+    return;
+  }
+  let inserted = false;
+  processed.forEach((source) => {
+    if (!inserted && pasteRange && doc.contains(pasteRange.commonAncestorContainer)) {
+      state.docRange = pasteRange.cloneRange();
+    }
+    const root = insertBlockHtml(
+      `<img src="${source}" alt="粘贴的图片"><p><br></p>`,
+    );
+    if (!root) {
+      return;
+    }
+    inserted = true;
+    placeCaretInElement(root.nextElementSibling || root, true);
+  });
+  if (!inserted) {
+    return;
+  }
+  syncDocFromDom();
+  const images = doc.querySelectorAll('img');
+  if (images.length) {
+    selectEditorImage(images[images.length - 1]);
+  }
 }
 
 function applyInlineStyle(property, value) {
-  const block = activeRichBlock();
-  if (!block || !value) {
-    setStatus('[data-view-status]', '先点一下正文，再设置字体或行距。', 'error');
+  const doc = activeDoc();
+  if (!doc || !value) {
+    return;
+  }
+  if (!restoreDocSelection()) {
+    setStatus('[data-view-status]', '先点一下正文，再设置文字样式。', 'error');
     return;
   }
   const selection = window.getSelection();
-  let range;
-  if (selection?.rangeCount && !selection.isCollapsed && block.contains(selection.anchorNode)) {
-    range = selection.getRangeAt(0);
-  } else {
+  let range = selection.rangeCount ? selection.getRangeAt(0) : null;
+  let collapsed = true;
+  if (!range || range.collapsed) {
+    const block = closestDocBlock();
+    if (!block) {
+      setStatus('[data-view-status]', '先把光标放进正文，再设置文字样式。', 'error');
+      return;
+    }
     range = document.createRange();
     range.selectNodeContents(block);
+  } else {
+    collapsed = false;
   }
   const span = document.createElement('span');
   span.style[property] = value;
@@ -1799,28 +2632,562 @@ function applyInlineStyle(property, value) {
     setStatus('[data-view-status]', '无法应用格式，请重新选择正文。', 'error');
     return;
   }
-  if (selection) {
-    selection.removeAllRanges();
-    const next = document.createRange();
-    next.selectNodeContents(span);
-    selection.addRange(next);
+  const next = document.createRange();
+  next.selectNodeContents(span);
+  if (collapsed) {
+    next.collapse(false);
   }
-  syncRichBlock(block);
+  selection.removeAllRanges();
+  selection.addRange(next);
+  state.docRange = next.cloneRange();
+  setStatus('[data-view-status]', '');
+  syncDocFromDom();
+}
+
+function applyBlockFormat(value) {
+  if (!value) {
+    return;
+  }
+  if (!restoreDocSelection()) {
+    setStatus('[data-view-status]', '先把光标放进正文，再切换段落格式。', 'error');
+    return;
+  }
+  document.execCommand('formatBlock', false, value);
+  rememberDocRange();
+  setStatus('[data-view-status]', '');
+  syncDocFromDom();
+  updateToolbarState();
 }
 
 function runFormatCommand(command) {
-  const block = activeRichBlock();
-  if (!block) {
+  const doc = activeDoc();
+  if (!doc) {
+    return;
+  }
+  if (!restoreDocSelection()) {
     setStatus('[data-view-status]', '先点一下正文，再使用格式工具。', 'error');
     return;
   }
-  block.focus();
   document.execCommand('styleWithCSS', false, true);
   document.execCommand(command, false, null);
-  syncRichBlock(block);
+  rememberDocRange();
+  setStatus('[data-view-status]', '');
+  syncDocFromDom();
+  updateToolbarState();
+}
+
+function closeEditorPopovers(except = null) {
+  $$('.editor-toolbar details[open]').forEach((details) => {
+    if (details !== except) {
+      details.open = false;
+    }
+  });
+}
+
+function placeCaretInElement(element, atStart = true) {
+  if (!element) {
+    return;
+  }
+  const doc = activeDoc();
+  doc?.focus();
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  range.collapse(atStart);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  state.docRange = range.cloneRange();
+}
+
+function insertBlockHtml(html) {
+  if (!restoreDocSelection()) {
+    setStatus('[data-view-status]', '先把光标放进正文，再插入内容。', 'error');
+    return null;
+  }
+  const doc = activeDoc();
+  const markerId = `m${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+  document.execCommand('insertHTML', false, `<span data-block-marker="${markerId}"></span>`);
+  const marker = doc.querySelector(`[data-block-marker="${markerId}"]`);
+  if (!marker) {
+    setStatus('[data-view-status]', '插入失败，请重新放置光标后再试。', 'error');
+    return null;
+  }
+  let anchor = marker.closest(
+    'p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, th, td',
+  );
+  if (anchor?.closest('li')) {
+    anchor = anchor.closest('ul, ol');
+  }
+  if (anchor?.closest('table')) {
+    anchor = anchor.closest('table');
+  }
+  const fragment = document.createRange().createContextualFragment(html);
+  const root = fragment.firstElementChild;
+  if (anchor && anchor !== doc && doc.contains(anchor)) {
+    anchor.after(fragment);
+  } else {
+    doc.append(fragment);
+  }
+  marker.remove();
+  return root;
+}
+
+function toggleInlineCode() {
+  const doc = activeDoc();
+  if (!doc) {
+    return;
+  }
+  if (!restoreDocSelection()) {
+    setStatus('[data-view-status]', '先把光标放进正文，再设置行内代码。', 'error');
+    return;
+  }
+  const selection = window.getSelection();
+  const existing = closestDocElement('code');
+  if (existing && !existing.closest('pre')) {
+    const parent = existing.parentNode;
+    let lastNode = null;
+    while (existing.firstChild) {
+      lastNode = existing.firstChild;
+      parent.insertBefore(lastNode, existing);
+    }
+    existing.remove();
+    const range = document.createRange();
+    if (lastNode) {
+      range.setStartAfter(lastNode);
+    } else {
+      range.setStart(parent, 0);
+    }
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    state.docRange = range.cloneRange();
+    closeEditorPopovers();
+    syncDocFromDom();
+    return;
+  }
+  if (!selection.rangeCount || selection.isCollapsed) {
+    setStatus('[data-view-status]', '先选中要设为行内代码的文字。', 'error');
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  const code = document.createElement('code');
+  try {
+    code.appendChild(range.extractContents());
+    range.insertNode(code);
+  } catch {
+    setStatus('[data-view-status]', '无法设置行内代码，请重新选择文字。', 'error');
+    return;
+  }
+  const next = document.createRange();
+  next.selectNodeContents(code);
+  selection.removeAllRanges();
+  selection.addRange(next);
+  state.docRange = next.cloneRange();
+  closeEditorPopovers();
+  syncDocFromDom();
+}
+
+function toggleBlockquote() {
+  if (!restoreDocSelection()) {
+    setStatus('[data-view-status]', '先把光标放进正文，再设置引用。', 'error');
+    return;
+  }
+  const blockquote = closestDocElement('blockquote');
+  if (blockquote) {
+    const parent = blockquote.parentNode;
+    let lastNode = null;
+    while (blockquote.firstChild) {
+      lastNode = blockquote.firstChild;
+      parent.insertBefore(lastNode, blockquote);
+    }
+    blockquote.remove();
+    const selection = window.getSelection();
+    const range = document.createRange();
+    if (lastNode) {
+      range.setStartAfter(lastNode);
+    } else {
+      range.setStart(parent, 0);
+    }
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    state.docRange = range.cloneRange();
+    closeEditorPopovers();
+    syncDocFromDom();
+    return;
+  }
+  applyBlockFormat('blockquote');
+}
+
+function codePlaceholder(language) {
+  switch (language) {
+    case 'mermaid':
+      return 'flowchart TD\n    A[开始] --> B[结束]';
+    case 'python':
+    case 'bash':
+    case 'powershell':
+      return '# 在这里输入代码';
+    case 'html':
+      return '<!-- 在这里输入代码 -->';
+    case 'css':
+      return '/* 在这里输入代码 */';
+    default:
+      return '// 在这里输入代码';
+  }
+}
+
+function insertCodeBlock() {
+  if (!restoreDocSelection()) {
+    setStatus('[data-view-status]', '先把光标放进正文，再插入代码块。', 'error');
+    return;
+  }
+  const language =
+    String($('[data-code-language]')?.value || 'text')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '') || 'text';
+  const selection = window.getSelection();
+  const selected = selection && !selection.isCollapsed ? selection.toString() : '';
+  const code = selected || codePlaceholder(language);
+  const root = insertBlockHtml(
+    `<pre><code class="language-${escapeHtml(language)}">${escapeHtml(code)}</code></pre><p><br></p>`,
+  );
+  if (!root) {
+    return;
+  }
+  const codeElement = root.querySelector('code') || root;
+  closeEditorPopovers();
+  placeCaretInElement(codeElement, false);
+  syncDocFromDom();
+}
+
+function insertHorizontalRule() {
+  const root = insertBlockHtml('<hr><p><br></p>');
+  if (!root) {
+    return;
+  }
+  closeEditorPopovers();
+  placeCaretInElement(root.nextElementSibling || root, true);
+  syncDocFromDom();
+}
+
+function insertTable() {
+  if (!restoreDocSelection()) {
+    setStatus('[data-view-status]', '先把光标放进正文，再插入表格。', 'error');
+    return;
+  }
+  const rowsInput = $('[data-table-rows]');
+  const colsInput = $('[data-table-cols]');
+  const rows = Math.min(20, Math.max(2, Number(rowsInput?.value) || 3));
+  const cols = Math.min(10, Math.max(1, Number(colsInput?.value) || 3));
+  const head = Array.from({ length: cols }, (_, index) => `<th>列 ${index + 1}</th>`).join('');
+  const body = Array.from({ length: rows - 1 }, () =>
+    `<tr>${Array.from({ length: cols }, () => '<td><br></td>').join('')}</tr>`,
+  ).join('');
+  const root = insertBlockHtml(
+    `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table><p><br></p>`,
+  );
+  if (!root) {
+    return;
+  }
+  closeEditorPopovers();
+  placeCaretInElement(root.querySelector('th, td'), true);
+  syncDocFromDom();
+}
+
+function replaceTableWithParagraph(table) {
+  const paragraph = document.createElement('p');
+  paragraph.innerHTML = '<br>';
+  table.after(paragraph);
+  table.remove();
+  return paragraph;
+}
+
+function tableAction(action) {
+  if (!restoreDocSelection()) {
+    setStatus('[data-view-status]', '先把光标放进表格，再操作行列。', 'error');
+    return;
+  }
+  const cell = closestDocElement('th, td');
+  if (!cell) {
+    setStatus('[data-view-status]', '请先把光标放进表格里。', 'error');
+    return;
+  }
+  const table = cell.closest('table');
+  const row = cell.closest('tr');
+  const columnIndex = Array.from(row.children).indexOf(cell);
+  let focusCell = null;
+
+  const clearCell = (node) => {
+    node.innerHTML = '<br>';
+    return node;
+  };
+  const cloneRow = () => {
+    const newRow = row.cloneNode(true);
+    Array.from(newRow.children).forEach(clearCell);
+    return newRow;
+  };
+
+  if (action === 'row-before') {
+    const newRow = cloneRow();
+    row.before(newRow);
+    focusCell = newRow.children[columnIndex];
+  } else if (action === 'row-after') {
+    let newRow;
+    if (row.parentElement.tagName === 'THEAD') {
+      newRow = document.createElement('tr');
+      Array.from(row.children).forEach(() => {
+        const cell = document.createElement('td');
+        cell.innerHTML = '<br>';
+        newRow.append(cell);
+      });
+      let tbody = table.tBodies[0];
+      if (!tbody) {
+        tbody = document.createElement('tbody');
+        table.append(tbody);
+      }
+      if (tbody.rows.length) {
+        tbody.rows[0].before(newRow);
+      } else {
+        tbody.append(newRow);
+      }
+    } else {
+      newRow = cloneRow();
+      row.after(newRow);
+    }
+    focusCell = newRow.children[columnIndex];
+  } else if (action === 'col-before' || action === 'col-after') {
+    const after = action === 'col-after';
+    Array.from(table.rows).forEach((tableRow) => {
+      const reference = tableRow.children[columnIndex];
+      if (!reference) {
+        return;
+      }
+      const newCell = clearCell(document.createElement(reference.tagName));
+      if (after) {
+        reference.after(newCell);
+      } else {
+        reference.before(newCell);
+      }
+      if (tableRow === row) {
+        focusCell = newCell;
+      }
+    });
+  } else if (action === 'row-delete') {
+    if (table.rows.length <= 1) {
+      focusCell = replaceTableWithParagraph(table);
+    } else {
+      const nextRow = row.nextElementSibling || row.previousElementSibling;
+      row.remove();
+      focusCell = nextRow?.children[columnIndex] || nextRow?.children[0] || null;
+    }
+  } else if (action === 'col-delete') {
+    const maxColumns = Math.max(...Array.from(table.rows).map((tableRow) => tableRow.children.length));
+    if (maxColumns <= 1) {
+      focusCell = replaceTableWithParagraph(table);
+    } else {
+      focusCell = row.children[columnIndex + 1] || row.children[columnIndex - 1] || null;
+      Array.from(table.rows).forEach((tableRow) => {
+        tableRow.children[columnIndex]?.remove();
+      });
+    }
+  } else if (action === 'table-delete') {
+    focusCell = replaceTableWithParagraph(table);
+  }
+
+  closeEditorPopovers();
+  if (focusCell) {
+    placeCaretInElement(focusCell, true);
+  }
+  syncDocFromDom();
+}
+
+function insertImage() {
+  const srcInput = $('[data-image-src]');
+  const altInput = $('[data-image-alt]');
+  const widthInput = $('[data-image-width]');
+  const src = srcInput?.value.trim() || '';
+  if (!/^(https?:\/\/|\/(?!\/))/i.test(src)) {
+    setStatus('[data-view-status]', '图片地址必须是 http(s):// 或 / 开头的站内路径。', 'error');
+    return;
+  }
+  const alt = altInput?.value.trim() || '';
+  const widthValue = Number(widthInput?.value);
+  const width =
+    Number.isFinite(widthValue) && widthValue >= 80
+      ? Math.min(2000, Math.round(widthValue))
+      : 0;
+  const root = insertBlockHtml(
+    `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"${width ? ` width="${width}"` : ''}><p><br></p>`,
+  );
+  if (!root) {
+    return;
+  }
+  closeEditorPopovers();
+  placeCaretInElement(root.nextElementSibling || root, true);
+  syncDocFromDom();
+}
+
+function insertLinkFromPanel() {
+  const href = $('[data-link-href]')?.value.trim() || '';
+  const text = $('[data-link-text]')?.value.trim() || '';
+  if (!/^(https?:\/\/|mailto:|\/(?!\/))/i.test(href)) {
+    setStatus('[data-view-status]', '链接地址必须是 http(s)://、mailto: 或 / 开头的站内路径。', 'error');
+    return;
+  }
+  if (!restoreDocSelection()) {
+    setStatus('[data-view-status]', '先把光标放进正文，再插入链接。', 'error');
+    return;
+  }
+  const selection = window.getSelection();
+  if (text || !selection || selection.isCollapsed) {
+    const label = text || href;
+    document.execCommand(
+      'insertHTML',
+      false,
+      `<a href="${escapeHtml(href)}">${escapeHtml(label)}</a>`,
+    );
+  } else {
+    document.execCommand('createLink', false, href);
+  }
+  rememberDocRange();
+  closeEditorPopovers();
+  setStatus('[data-view-status]', '');
+  syncDocFromDom();
+}
+
+function runToolAction(action) {
+  switch (action) {
+    case 'inline-code':
+      toggleInlineCode();
+      break;
+    case 'quote':
+      toggleBlockquote();
+      break;
+    case 'code-block':
+      insertCodeBlock();
+      break;
+    case 'code-block-insert':
+      insertCodeBlock();
+      break;
+    case 'hr':
+      insertHorizontalRule();
+      break;
+    case 'table-insert':
+      insertTable();
+      break;
+    case 'table-row-before':
+      tableAction('row-before');
+      break;
+    case 'table-row-after':
+      tableAction('row-after');
+      break;
+    case 'table-col-before':
+      tableAction('col-before');
+      break;
+    case 'table-col-after':
+      tableAction('col-after');
+      break;
+    case 'table-row-delete':
+      tableAction('row-delete');
+      break;
+    case 'table-col-delete':
+      tableAction('col-delete');
+      break;
+    case 'table-delete':
+      tableAction('table-delete');
+      break;
+    case 'image-insert':
+      insertImage();
+      break;
+    case 'link-insert':
+      insertLinkFromPanel();
+      break;
+    default:
+      break;
+  }
+}
+
+function updateToolbarState() {
+  const doc = activeDoc();
+  if (!doc || !docSelectionInside(doc)) {
+    return;
+  }
+  const block = closestDocBlock();
+  const tag = block?.tagName.toLowerCase() || 'p';
+  const blockSelect = $('[data-format-block]');
+  if (blockSelect) {
+    blockSelect.value = ['h2', 'h3', 'h4', 'h5', 'h6'].includes(tag) ? tag : 'p';
+  }
+  const commands = [
+    'bold',
+    'italic',
+    'underline',
+    'strikeThrough',
+    'insertUnorderedList',
+    'insertOrderedList',
+    'justifyLeft',
+    'justifyCenter',
+    'justifyRight',
+    'justifyFull',
+  ];
+  const states = {};
+  commands.forEach((command) => {
+    try {
+      states[command] = document.queryCommandState(command);
+    } catch {
+      states[command] = false;
+    }
+  });
+  $$('[data-format-command]').forEach((button) => {
+    const command = button.dataset.formatCommand;
+    if (command in states) {
+      button.setAttribute('aria-pressed', String(Boolean(states[command])));
+    }
+  });
+  const inQuote = Boolean(block?.closest('blockquote'));
+  const inCodeBlock = Boolean(block?.closest('pre'));
+  $$('[data-tool-action="quote"]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(inQuote));
+  });
+  const codeSummary = $('[data-editor-popover="code"] summary');
+  if (codeSummary) {
+    codeSummary.setAttribute('aria-pressed', String(inCodeBlock));
+  }
+  $$('[data-tool-action="code-block"]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(inCodeBlock));
+  });
+}
+
+function handleDocKeydown(event) {
+  if (!state.editor) {
+    return;
+  }
+  const pre = event.target.closest?.('pre');
+  if (!pre) {
+    return;
+  }
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    document.execCommand('insertHTML', false, '<br>');
+    rememberDocRange();
+    syncDocFromDom();
+    return;
+  }
+  if (event.key === 'Tab') {
+    event.preventDefault();
+    document.execCommand('insertText', false, '  ');
+    rememberDocRange();
+    syncDocFromDom();
+  }
 }
 
 function handleViewChange(event) {
+  const blockSelect = event.target.closest('[data-format-block]');
+  if (blockSelect) {
+    applyBlockFormat(blockSelect.value);
+    updateToolbarState();
+    return;
+  }
   const styleSelect = event.target.closest('[data-format-style]');
   if (!styleSelect) {
     return;
@@ -1831,36 +3198,17 @@ function handleViewChange(event) {
 
 function handleViewInput(event) {
   const target = event.target;
+  if (target.closest('[data-editor-doc]')) {
+    syncDocFromDom();
+    return;
+  }
+  if (target.closest('[data-format-toolbar]')) {
+    return;
+  }
   const editorForm = target.closest('[data-editor-form]');
   if (editorForm && state.editor) {
     markEditorDirty();
     updateEditorStats();
-  }
-  if (target.matches('[data-body-field="html"]') && state.editor) {
-    syncRichBlock(target);
-    return;
-  }
-  if (target.matches('[data-body-field]') && state.editor) {
-    const index = Number(target.dataset.bodyIndex);
-    const fieldName = target.dataset.bodyField;
-    const block = state.editor.body[index];
-    if (!block) {
-      return;
-    }
-    if (fieldName === 'heading') {
-      block.heading = target.value;
-      renderOutline();
-    } else if (fieldName === 'paragraphs') {
-      block.paragraphs = target.value
-        .split(/\n\s*\n/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-    } else if (fieldName === 'bullets') {
-      block.bullets = target.value
-        .split('\n')
-        .map((item) => item.trim())
-        .filter(Boolean);
-    }
   }
 }
 
@@ -1891,15 +3239,55 @@ function wireEvents() {
   $('[data-view-root]')?.addEventListener('click', handleViewClick);
   $('[data-view-root]')?.addEventListener('input', handleViewInput);
   $('[data-view-root]')?.addEventListener('change', handleViewChange);
-  $('[data-view-root]')?.addEventListener('focusin', (event) => {
-    const block = event.target.closest?.('.editor-rich');
-    if (block) {
-      state.activeRichBlock = block;
+  $('[data-view-root]')?.addEventListener('keydown', handleDocKeydown);
+  $('[data-view-root]')?.addEventListener('paste', handleEditorPaste);
+  document.addEventListener('selectionchange', () => {
+    rememberDocRange();
+    updateToolbarState();
+  });
+  window.addEventListener('scroll', scheduleOutlineActive, { passive: true });
+  window.addEventListener('scroll', updateImageOverlay, { passive: true });
+  window.addEventListener('resize', updateImageOverlay);
+  $('[data-view-root]')?.addEventListener('dragstart', (event) => {
+    if (event.target.closest('img')) {
+      event.preventDefault();
     }
   });
+  document.addEventListener('mousedown', (event) => {
+    if (event.target.closest('[data-image-overlay]')) {
+      return;
+    }
+    if (event.target.closest('[data-editor-doc] img')) {
+      return;
+    }
+    hideEditorImage();
+  });
+  $('[data-view-root]')?.addEventListener('mouseup', () => {
+    rememberDocRange();
+    updateToolbarState();
+  });
+  $('[data-view-root]')?.addEventListener('keyup', () => {
+    rememberDocRange();
+    updateToolbarState();
+  });
   $('[data-view-root]')?.addEventListener('mousedown', (event) => {
-    if (event.target.closest('[data-format-command]')) {
+    if (
+      event.target.closest(
+        '[data-format-command], [data-tool-action], [data-format-color], [data-format-highlight]',
+      )
+    ) {
       event.preventDefault();
+    }
+  });
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('.editor-toolbar details')) {
+      closeEditorPopovers();
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      closeEditorPopovers();
+      hideEditorImage();
     }
   });
   $('[data-view-root]')?.addEventListener('submit', (event) => {

@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { enhanceCodeBlocks } from '../code-blocks.js';
 import {
   escapeHtml,
   formatDate,
@@ -76,6 +77,7 @@ function render(item) {
         : ''
     }
   `;
+  enhanceCodeBlocks(contentEl.querySelector('.prose'));
 }
 
 async function load() {

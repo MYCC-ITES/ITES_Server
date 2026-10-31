@@ -209,7 +209,7 @@ li {
 }
 
 .prose {
-  max-width: 68ch;
+  max-width: 100%;
 }
 
 .prose h2 {
@@ -222,24 +222,245 @@ li {
   margin-top: 0;
 }
 
-.prose p {
-  margin-bottom: 16px;
-  max-width: 34em;
+.prose h3,
+.prose h4,
+.prose h5,
+.prose h6 {
+  margin: 28px 0 10px;
+  font-family: var(--font-display);
+  line-height: 1.25;
 }
 
-.prose ul {
+.prose h3 {
+  font-size: 1.25rem;
+}
+
+.prose h4 {
+  font-size: 1.1rem;
+}
+
+.prose h5 {
+  font-size: 1rem;
+}
+
+.prose h6 {
+  font-size: 0.92rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.prose p {
+  margin-bottom: 16px;
+  max-width: 100%;
+}
+
+.prose ul,
+.prose ol {
   margin: 0 0 24px;
-  padding-left: 24px;
+  padding-left: 26px;
 }
 
 .prose li {
   margin-bottom: 8px;
-  max-width: 34em;
+  max-width: 100%;
+}
+
+.prose li > ul,
+.prose li > ol {
+  margin: 8px 0;
+  padding-left: 22px;
 }
 
 .prose li::marker {
   color: var(--memphis-pink);
   font-size: 1.2em;
+}
+
+.prose a {
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.prose a:hover {
+  background: var(--memphis-yellow);
+}
+
+.prose blockquote {
+  margin: 24px 0;
+  padding: 16px 20px;
+  background: var(--paper-2);
+  border: 3px solid var(--line);
+  border-left-width: 8px;
+  border-left-color: var(--memphis-pink);
+  border-radius: var(--radius);
+}
+
+.prose blockquote p {
+  max-width: none;
+  margin-bottom: 8px;
+}
+
+.prose blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.prose code {
+  padding: 2px 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: 4px;
+}
+
+.prose pre {
+  margin: 24px 0;
+  padding: 16px 18px;
+  max-width: none;
+  overflow-x: auto;
+  background: var(--paper-2);
+  border: 3px solid var(--line);
+  border-radius: var(--radius);
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+.prose pre code {
+  display: block;
+  padding: 0;
+  font-size: 14px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  white-space: pre;
+}
+
+.code-block {
+  margin: 24px 0;
+  overflow: hidden;
+  background: var(--paper-2);
+  border: 3px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.code-block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--paper-3);
+  border-bottom: 2px solid var(--line);
+}
+
+.code-block-lang {
+  font-family: var(--font-display);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.code-block-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.code-block-actions button {
+  padding: 4px 10px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.code-block-actions button:hover {
+  background: var(--memphis-yellow);
+}
+
+.code-block pre {
+  margin: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.code-block[data-view='diagram'] pre {
+  display: none;
+}
+
+.code-block[data-view='source'] .code-block-diagram {
+  display: none;
+}
+
+.code-block-diagram {
+  padding: 16px;
+  overflow-x: auto;
+  background: var(--paper);
+}
+
+.code-block-diagram:empty::before {
+  content: '正在渲染图表…';
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.code-block-diagram svg {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.prose table {
+  display: table;
+  width: 100%;
+  max-width: 100%;
+  margin: 24px 0;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.prose th,
+.prose td {
+  padding: 8px 12px;
+  border: 2px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  word-break: break-word;
+}
+
+.prose th {
+  background: var(--paper-2);
+  font-family: var(--font-display);
+  font-size: 13px;
+}
+
+.prose hr {
+  margin: 28px 0;
+  border: 0;
+  border-top: 3px solid var(--line);
+}
+
+.prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 24px 0;
+  border: 3px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
 }
 
 .back-link {
