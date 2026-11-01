@@ -1,4 +1,5 @@
 import { getTheme, initTheme, toggleTheme, updateThemeControls } from './theme.js';
+import './scrollbar.js';
 
 initTheme();
 
