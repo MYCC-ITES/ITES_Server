@@ -426,6 +426,12 @@
   background: var(--memphis-purple);
 }
 
+.avatar-photo {
+  display: block;
+  object-fit: cover;
+  background: var(--paper-2);
+}
+
 /* Loading / error states */
 .state-card {
   padding: 32px;

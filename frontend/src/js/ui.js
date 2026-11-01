@@ -137,9 +137,12 @@ export function newsCard(item) {
 }
 
 export function teamCard(member) {
+  const avatar = member.avatar_url
+    ? `<img class="avatar avatar-photo" src="${escapeHtml(member.avatar_url)}" alt="" aria-hidden="true" loading="lazy" />`
+    : `<div class="avatar avatar-${escapeHtml(member.accent)}" aria-hidden="true">${escapeHtml(member.initials)}</div>`;
   return `
     <a class="card team-card" href="/team/${encodeURIComponent(member.slug)}" aria-label="查看成员：${escapeHtml(member.name)}">
-      <div class="avatar avatar-${escapeHtml(member.accent)}" aria-hidden="true">${escapeHtml(member.initials)}</div>
+      ${avatar}
       <h3>${escapeHtml(member.name)}</h3>
       <p class="team-role">${escapeHtml(member.role)}</p>
       <p class="team-grade">${escapeHtml(member.grade)}</p>

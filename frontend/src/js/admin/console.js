@@ -1198,6 +1198,26 @@ function markEditorDirty() {
   });
 }
 
+function avatarField(item) {
+  const url = item.avatar_url || '';
+  return `
+    <div class="admin-avatar-field full">
+      <span class="admin-avatar-label">头像图片</span>
+      <div class="admin-avatar-row">
+        <div class="admin-avatar-preview" data-team-avatar-preview>
+          ${url ? `<img src="${escapeHtml(url)}" alt="当前头像预览" />` : '<span>暂无图片</span>'}
+        </div>
+        <div class="admin-avatar-actions">
+          <input type="hidden" name="avatar_url" value="${escapeHtml(url)}" />
+          <input type="file" accept="image/png,image/jpeg,image/webp" data-team-avatar-input />
+          <p class="admin-muted">PNG / JPEG / WebP，不超过 2MB；未设置时使用缩写色块。</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-team-avatar-clear ${url ? '' : 'hidden'}>移除图片</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function editorFields(kind, item) {
   if (kind === 'works') {
     return `
@@ -1226,6 +1246,7 @@ function editorFields(kind, item) {
         ${field('角色', 'role', item.role)}
         ${field('年级 / 单位', 'grade', item.grade)}
         ${field('缩写', 'initials', item.initials)}
+        ${avatarField(item)}
       </div>
     `;
   }
@@ -1524,6 +1545,7 @@ function readForm(form) {
       role: value('role'),
       grade: value('grade'),
       initials: value('initials'),
+      avatar_url: value('avatar_url'),
       accent: value('accent') || 'pink',
       status: value('status') || 'draft',
       sort_order: number('sort_order'),
@@ -1941,6 +1963,11 @@ async function handleViewClick(event) {
   const image = event.target.closest('[data-editor-doc] img');
   if (image) {
     selectEditorImage(image);
+    return;
+  }
+
+  if (event.target.closest('[data-team-avatar-clear]')) {
+    setTeamAvatar('');
     return;
   }
 
@@ -3176,7 +3203,64 @@ function handleDocKeydown(event) {
   }
 }
 
+async function uploadTeamAvatar(file) {
+  const form = new FormData();
+  form.append('file', file);
+  const response = await fetch('/api/admin/uploads', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json', 'X-CSRF-Token': state.csrf },
+    body: form,
+  });
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    // Fall through to the HTTP error.
+  }
+  if (!response.ok || !payload?.ok) {
+    const message = payload?.error?.message || `上传失败（${response.status}）`;
+    throw new Error(message);
+  }
+  return payload.data.url;
+}
+
+function setTeamAvatar(url) {
+  const input = document.querySelector('input[name="avatar_url"]');
+  if (input) {
+    input.value = url;
+  }
+  const preview = document.querySelector('[data-team-avatar-preview]');
+  if (preview) {
+    preview.innerHTML = url
+      ? `<img src="${escapeHtml(url)}" alt="头像预览" />`
+      : '<span>暂无图片</span>';
+  }
+  const clear = document.querySelector('[data-team-avatar-clear]');
+  if (clear) {
+    clear.hidden = !url;
+  }
+  markEditorDirty();
+}
+
 function handleViewChange(event) {
+  const avatarInput = event.target.closest('[data-team-avatar-input]');
+  if (avatarInput) {
+    const file = avatarInput.files?.[0];
+    avatarInput.value = '';
+    if (file) {
+      uploadTeamAvatar(file)
+        .then((url) => {
+          setTeamAvatar(url);
+          setStatus('[data-view-status]', '头像已上传。', 'ok');
+        })
+        .catch((error) => {
+          setStatus('[data-view-status]', error.message, 'error');
+        });
+    }
+    return;
+  }
+
   const blockSelect = event.target.closest('[data-format-block]');
   if (blockSelect) {
     applyBlockFormat(blockSelect.value);
