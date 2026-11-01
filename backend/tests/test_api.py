@@ -44,10 +44,12 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(data["qq_group"], "959471303")
         self.assertEqual(data["domain"], "www.mycc-ites.top")
 
-    def test_site_does_not_expose_admin_endpoint(self) -> None:
+    def test_site_exposes_admin_endpoint_for_hidden_entry(self) -> None:
         response = self.client.get("/api/site")
-        self.assertNotIn("admin_url", response.get_json()["data"])
-        self.assertNotIn("admin-panel", response.get_data(as_text=True))
+        self.assertEqual(
+            response.get_json()["data"]["admin_url"],
+            "https://admin-panel.example.test",
+        )
 
     def test_options_allow_matches_registered_methods(self) -> None:
         response = self.client.options("/api/contact")

@@ -75,7 +75,11 @@ def health():
 
 @api_bp.get("/site")
 def site():
-    return ok(repo.site_payload())
+    data = repo.site_payload()
+    admin_url = str(current_app.config.get("ADMIN_BASE_URL", "")).rstrip("/")
+    if admin_url:
+        data["admin_url"] = admin_url
+    return ok(data)
 
 
 @api_bp.get("/preview/<token>")
