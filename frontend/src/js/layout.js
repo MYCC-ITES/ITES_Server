@@ -47,6 +47,23 @@ document.querySelectorAll('[data-year]').forEach((node) => {
   node.textContent = String(new Date().getFullYear());
 });
 
+// 头像图片加载失败时回退到首字母色块（img error 不冒泡，用捕获阶段处理）。
+document.addEventListener(
+  'error',
+  (event) => {
+    const img = event.target;
+    if (!(img instanceof HTMLImageElement) || !img.matches('img.avatar-photo[data-avatar-fallback]')) {
+      return;
+    }
+    const fallback = document.createElement('div');
+    fallback.className = `avatar avatar-${img.dataset.accent || 'pink'}`;
+    fallback.setAttribute('aria-hidden', 'true');
+    fallback.textContent = img.dataset.initials || '';
+    img.replaceWith(fallback);
+  },
+  true,
+);
+
 const adminEntry = document.querySelector('[data-admin-entry]');
 
 function setSiteText(selector, value) {

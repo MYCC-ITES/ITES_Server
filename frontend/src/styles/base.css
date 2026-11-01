@@ -67,13 +67,15 @@ html {
   }
 }
 
-/* 页面级原生滚动条交给自绘层，内层滚动容器仍使用上面的伪元素样式。 */
-html {
-  scrollbar-width: none;
-}
+/* 页面级原生滚动条交给自绘层；触屏设备保留原生滚动条。 */
+@media (pointer: fine) {
+  html {
+    scrollbar-width: none;
+  }
 
-html::-webkit-scrollbar {
-  display: none;
+  html::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 /* ---------- 自绘页面滚动条 ---------- */

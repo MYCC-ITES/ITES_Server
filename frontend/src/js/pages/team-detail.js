@@ -21,7 +21,7 @@ function render(member) {
 
   const projects = member.projects || [];
   const avatar = member.avatar_url
-    ? `<img class="avatar avatar-photo" src="${escapeHtml(member.avatar_url)}" alt="" aria-hidden="true" loading="lazy" />`
+    ? `<img class="avatar avatar-photo" src="${escapeHtml(member.avatar_url)}" alt="" aria-hidden="true" loading="lazy" data-avatar-fallback data-initials="${escapeHtml(member.initials)}" data-accent="${escapeHtml(member.accent)}" />`
     : `<div class="avatar avatar-${escapeHtml(member.accent)}" aria-hidden="true">${escapeHtml(member.initials)}</div>`;
 
   if (!contentEl) {

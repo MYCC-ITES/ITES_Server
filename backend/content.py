@@ -865,6 +865,7 @@ def team_summary(member: dict[str, Any]) -> dict[str, Any]:
         "role": member["role"],
         "grade": member["grade"],
         "initials": member["initials"],
+        "avatar_url": member.get("avatar_url", ""),
         "accent": member["accent"],
         "skills": member["skills"][:3],
     }

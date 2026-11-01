@@ -51,6 +51,11 @@ class ApiTestCase(unittest.TestCase):
             "https://admin-panel.example.test",
         )
 
+    def test_team_payload_includes_avatar_url(self) -> None:
+        data = self.client.get("/api/team").get_json()["data"]
+        self.assertTrue(data)
+        self.assertTrue(all("avatar_url" in member for member in data))
+
     def test_options_allow_matches_registered_methods(self) -> None:
         response = self.client.options("/api/contact")
         self.assertEqual(response.status_code, 200)

@@ -1379,7 +1379,13 @@ def _image_extension(head: bytes) -> str:
 
 @admin_bp.post("/uploads")
 @auth.session_required
+@auth.role_required("owner", "editor")
 def admin_upload_image():
+    retry_after = ratelimit.consume(f"upload:{g.admin['id']}", 20, 60)
+    if retry_after:
+        response, status = fail("rate_limited", "上传过于频繁，请稍后再试", 429)
+        response.headers["Retry-After"] = str(retry_after)
+        return response, status
     upload = request.files.get("file")
     if upload is None or not upload.filename:
         return fail("invalid_file", "请选择要上传的图片", 400)
@@ -1392,6 +1398,7 @@ def admin_upload_image():
     directory = Path(current_app.instance_path) / "uploads"
     directory.mkdir(parents=True, exist_ok=True)
     upload.save(directory / filename)
+    _content_audit("content.upload", "upload", filename)
     return ok({"url": f"/uploads/{filename}"})
 
 

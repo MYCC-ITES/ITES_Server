@@ -1210,7 +1210,7 @@ function avatarField(item) {
         <div class="admin-avatar-actions">
           <input type="hidden" name="avatar_url" value="${escapeHtml(url)}" />
           <input type="file" accept="image/png,image/jpeg,image/webp" data-team-avatar-input />
-          <p class="admin-muted">PNG / JPEG / WebP，不超过 2MB；未设置时使用缩写色块。</p>
+          <p class="admin-muted">PNG / JPEG / WebP，请上传小于 2MB 的图片；未设置时使用缩写色块。</p>
           <button class="btn btn-secondary btn-sm" type="button" data-team-avatar-clear ${url ? '' : 'hidden'}>移除图片</button>
         </div>
       </div>
@@ -3203,6 +3203,14 @@ function handleDocKeydown(event) {
   }
 }
 
+function setAvatarBusy(busy) {
+  document
+    .querySelectorAll('[data-team-avatar-input], [data-save-status], [data-web-preview]')
+    .forEach((element) => {
+      element.disabled = busy;
+    });
+}
+
 async function uploadTeamAvatar(file) {
   const form = new FormData();
   form.append('file', file);
@@ -3249,6 +3257,7 @@ function handleViewChange(event) {
     const file = avatarInput.files?.[0];
     avatarInput.value = '';
     if (file) {
+      setAvatarBusy(true);
       uploadTeamAvatar(file)
         .then((url) => {
           setTeamAvatar(url);
@@ -3256,6 +3265,9 @@ function handleViewChange(event) {
         })
         .catch((error) => {
           setStatus('[data-view-status]', error.message, 'error');
+        })
+        .finally(() => {
+          setAvatarBusy(false);
         });
     }
     return;
