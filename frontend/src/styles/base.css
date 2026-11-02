@@ -10,6 +10,123 @@ html {
   -webkit-text-size-adjust: 100%;
 }
 
+/* ---------- Memphis scrollbar ---------- */
+::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+  background: var(--scrollbar-track);
+}
+
+::-webkit-scrollbar-track {
+  background-color: var(--scrollbar-track);
+  background-image: radial-gradient(circle at 1px 1px, var(--dot) 1px, transparent 0);
+  background-size: var(--scrollbar-pattern-size) var(--scrollbar-pattern-size);
+}
+
+::-webkit-scrollbar-track:vertical {
+  border-left: var(--scrollbar-border);
+}
+
+::-webkit-scrollbar-track:horizontal {
+  border-top: var(--scrollbar-border);
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  background-clip: padding-box;
+  border: var(--scrollbar-border);
+  border-radius: var(--radius);
+  box-shadow: var(--scrollbar-inset);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-active);
+}
+
+::-webkit-scrollbar-corner {
+  background-color: var(--scrollbar-corner);
+  border: var(--scrollbar-border);
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Firefox 只支持双色短条，隔离在仅 Firefox 生效的 @supports 内，
+   避免 Chromium 121+ 的 scrollbar-color 覆盖上面的伪元素样式。 */
+@supports (-moz-appearance: none) {
+  * {
+    scrollbar-width: auto;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+}
+
+/* 页面级原生滚动条交给自绘层；触屏设备保留原生滚动条。 */
+@media (pointer: fine) {
+  html {
+    scrollbar-width: none;
+  }
+
+  html::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* ---------- 自绘页面滚动条 ---------- */
+/* 固定层低于页头（z-index: 100），滚动条从页头下沿开始，不遮挡导航。 */
+.memphis-scrollbar {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 90;
+  width: var(--scrollbar-size);
+  background-color: var(--scrollbar-track);
+  background-image: radial-gradient(circle at 1px 1px, var(--dot) 1px, transparent 0);
+  background-size: var(--scrollbar-pattern-size) var(--scrollbar-pattern-size);
+  border-left: var(--scrollbar-border);
+  touch-action: none;
+  user-select: none;
+}
+
+.memphis-scrollbar[hidden] {
+  display: none;
+}
+
+.memphis-scrollbar-thumb {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  background-color: var(--scrollbar-thumb);
+  background-clip: padding-box;
+  border: var(--scrollbar-border);
+  border-radius: var(--radius);
+  box-shadow: var(--scrollbar-inset);
+  cursor: grab;
+  will-change: transform;
+}
+
+.memphis-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+.memphis-scrollbar.is-dragging .memphis-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb-active);
+  cursor: grabbing;
+}
+
+@media (pointer: coarse) {
+  .memphis-scrollbar {
+    display: none;
+  }
+}
+
 body {
   margin: 0;
   min-height: 100vh;

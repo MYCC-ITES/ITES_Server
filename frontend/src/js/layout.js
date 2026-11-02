@@ -1,4 +1,5 @@
 import { getTheme, initTheme, toggleTheme, updateThemeControls } from './theme.js';
+import './scrollbar.js';
 
 initTheme();
 
@@ -46,6 +47,25 @@ document.querySelectorAll('[data-year]').forEach((node) => {
   node.textContent = String(new Date().getFullYear());
 });
 
+// 头像图片加载失败时回退到首字母色块（img error 不冒泡，用捕获阶段处理）。
+document.addEventListener(
+  'error',
+  (event) => {
+    const img = event.target;
+    if (!(img instanceof HTMLImageElement) || !img.matches('img.avatar-photo[data-avatar-fallback]')) {
+      return;
+    }
+    const fallback = document.createElement('div');
+    fallback.className = `avatar avatar-${img.dataset.accent || 'pink'}`;
+    fallback.setAttribute('aria-hidden', 'true');
+    fallback.textContent = img.dataset.initials || '';
+    img.replaceWith(fallback);
+  },
+  true,
+);
+
+const adminEntry = document.querySelector('[data-admin-entry]');
+
 function setSiteText(selector, value) {
   if (value === undefined || value === null) {
     return;
@@ -91,7 +111,11 @@ function applySiteInfo(data) {
 fetch('/api/site')
   .then((response) => response.json())
   .then((payload) => {
-    applySiteInfo(payload?.data);
+    const data = payload?.data;
+    applySiteInfo(data);
+    if (adminEntry && data?.admin_url) {
+      adminEntry.dataset.adminHref = `${data.admin_url.replace(/\/$/, '')}/console-9f3c2a7e`;
+    }
   })
   .catch(() => {});
 
@@ -106,6 +130,31 @@ if (previewToken) {
       }
     })
     .catch(() => {});
+}
+
+if (adminEntry) {
+  const requiredClicks = 5;
+  const resetDelay = 900;
+  let clickCount = 0;
+  let resetTimer = 0;
+
+  adminEntry.addEventListener('click', () => {
+    clickCount += 1;
+    window.clearTimeout(resetTimer);
+
+    if (clickCount >= requiredClicks) {
+      clickCount = 0;
+      const adminHref = adminEntry.dataset.adminHref;
+      if (adminHref) {
+        window.location.assign(adminHref);
+      }
+      return;
+    }
+
+    resetTimer = window.setTimeout(() => {
+      clickCount = 0;
+    }, resetDelay);
+  });
 }
 
 const path =

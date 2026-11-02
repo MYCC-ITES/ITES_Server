@@ -27,7 +27,7 @@ SITE: dict[str, Any] = {
     ),
     "email": "hello@mycc-ites.top",
     "qq_group": "959471303",
-    "location": "人工智能学院 · 305 / 308 / 309 实验室",
+    "location": "创新创业中心（博训楼） · 305 / 308（主） / 309 实验室",
     "office_hours": "培训与晚自习安排以社团群通知为准",
     "founded": "2023-09",
     "founded_label": "2023 年 9 月",
@@ -865,6 +865,7 @@ def team_summary(member: dict[str, Any]) -> dict[str, Any]:
         "role": member["role"],
         "grade": member["grade"],
         "initials": member["initials"],
+        "avatar_url": member.get("avatar_url", ""),
         "accent": member["accent"],
         "skills": member["skills"][:3],
     }

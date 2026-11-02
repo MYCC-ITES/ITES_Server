@@ -20,6 +20,9 @@ function render(member) {
   });
 
   const projects = member.projects || [];
+  const avatar = member.avatar_url
+    ? `<img class="avatar avatar-photo" src="${escapeHtml(member.avatar_url)}" alt="" aria-hidden="true" loading="lazy" data-avatar-fallback data-initials="${escapeHtml(member.initials)}" data-accent="${escapeHtml(member.accent)}" />`
+    : `<div class="avatar avatar-${escapeHtml(member.accent)}" aria-hidden="true">${escapeHtml(member.initials)}</div>`;
 
   if (!contentEl) {
     return;
@@ -30,7 +33,7 @@ function render(member) {
       <div class="container">
         <a class="back-link" href="/team">← 返回团队成员</a>
         <div class="profile-header">
-          <div class="avatar avatar-${escapeHtml(member.accent)}" aria-hidden="true">${escapeHtml(member.initials)}</div>
+          ${avatar}
           <div>
             <p class="eyebrow">MEMBER</p>
             <h1 id="member-title">${escapeHtml(member.name)}</h1>

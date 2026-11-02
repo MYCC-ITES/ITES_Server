@@ -156,6 +156,12 @@ def create_app(test_config: dict | None = None) -> Flask:
     def assets(filename: str):
         return send_from_directory(str(DIST_DIR / "assets"), filename)
 
+    @app.get("/uploads/<path:filename>")
+    def uploads(filename: str):
+        return send_from_directory(
+            str(Path(app.instance_path) / "uploads"), filename, max_age=604800
+        )
+
     @app.get("/robots.txt")
     def robots():
         return send_from_directory(str(DIST_DIR), "robots.txt")

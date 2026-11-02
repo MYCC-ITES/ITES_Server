@@ -53,6 +53,16 @@
 
   --pattern-size: 20px;
   --shape-rotation: 15deg;
+
+  --scrollbar-size: 18px;
+  --scrollbar-pattern-size: 9px;
+  --scrollbar-track: var(--paper-2);
+  --scrollbar-thumb: var(--memphis-pink);
+  --scrollbar-thumb-hover: var(--memphis-yellow);
+  --scrollbar-thumb-active: var(--memphis-teal);
+  --scrollbar-corner: var(--memphis-yellow);
+  --scrollbar-border: var(--border-width) solid var(--line);
+  --scrollbar-inset: inset -3px -3px 0 var(--line);
 }
 
 [data-theme='dark'] {

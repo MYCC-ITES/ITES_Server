@@ -3,10 +3,12 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import io
 import json
 import os
 import unittest
 import uuid
+from pathlib import Path
 
 import cbor2
 from cryptography.hazmat.primitives import hashes
@@ -718,3 +720,60 @@ class AdminAuthTestCase(unittest.TestCase):
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM messages WHERE id = %s", (message_id,))
+
+    def test_upload_image_role_and_validation(self) -> None:
+        _authenticator, csrf = self._register()
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+        upload = self.client.post(
+            "/api/admin/uploads",
+            data={"file": (io.BytesIO(png), "avatar.png")},
+            headers=self._headers(csrf),
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(upload.status_code, 200, upload.get_json())
+        url = upload.get_json()["data"]["url"]
+        self.assertTrue(url.startswith("/uploads/"))
+        stored = Path(self.app.instance_path) / "uploads" / url.rsplit("/", 1)[-1]
+        self.assertTrue(stored.is_file())
+        stored.unlink(missing_ok=True)
+
+        invalid = self.client.post(
+            "/api/admin/uploads",
+            data={"file": (io.BytesIO(b"not an image"), "avatar.txt")},
+            headers=self._headers(csrf),
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(invalid.status_code, 400)
+
+        viewer_id = uuid.uuid4()
+        viewer_token = "viewer-session-token"
+        viewer_csrf = "viewer-csrf-token"
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO admins (id, handle, display_name, role)
+                VALUES (%s, 'viewer', 'Viewer', 'viewer')
+                """,
+                (viewer_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO admin_sessions
+                    (admin_id, token_hash, csrf_token, idle_expires_at, absolute_expires_at)
+                VALUES (%s, %s, %s, now() + interval '1 hour', now() + interval '1 hour')
+                """,
+                (viewer_id, auth.hash_token(viewer_token), viewer_csrf),
+            )
+
+        viewer_client = self.app.test_client()
+        viewer_client.set_cookie("admin_session", viewer_token)
+        forbidden = viewer_client.post(
+            "/api/admin/uploads",
+            data={"file": (io.BytesIO(png), "avatar.png")},
+            headers={
+                "Origin": ORIGIN,
+                "X-CSRF-Token": viewer_csrf,
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(forbidden.status_code, 403, forbidden.get_json())

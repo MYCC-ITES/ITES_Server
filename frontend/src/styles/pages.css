@@ -941,6 +941,10 @@
 }
 
 @media (max-width: 960px) {
+  .admin-hotspot--spacer {
+    display: none;
+  }
+
   .menu-toggle {
     display: inline-grid;
     margin-left: auto;

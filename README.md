@@ -299,7 +299,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/health` | 健康检查 |
-| GET | `/api/site` | 站点名、域名、导航、社团信息（不包含管理端主机或入口路径） |
+| GET | `/api/site` | 站点名、域名、导航、社团信息；配置 `ADMIN_BASE_URL` 时附带 `admin_url`，供页头隐藏入口跳转 |
 | GET | `/api/home` | 首页聚合数据 |
 | GET | `/api/about` | 关于页内容 |
 | GET | `/api/achievements` | 历史成绩 |
@@ -360,7 +360,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 
 ## 管理台与安全
 
-- 入口：`https://test-admin-panel.mycc-ites.top/console-9f3c2a7e`（生产为 `admin-panel`）；公开页面不渲染任何管理入口或管理端主机名，请使用书签直达
+- 入口：`https://test-admin-panel.mycc-ites.top/console-9f3c2a7e`（生产为 `admin-panel`）；公开页头 logo 左侧保留隐藏热点，连点 5 次跳转管理台，页面不展示可见入口或链接
 - 匿名端点（WebAuthn 仪式、预览 Token、联系表单）统一使用 PostgreSQL 共享限流，超限返回 `429` + `Retry-After`
 - 同时挂起的 WebAuthn 仪式有全局与 IP 级上限，过期仪式在签发时顺带清理
 - 登录无需输入账号：浏览器直接列出该站点已绑定的通行密钥，服务端按 credential ID 识别管理员

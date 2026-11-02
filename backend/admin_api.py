@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import quote
 
 from flask import Blueprint, current_app, g, jsonify, request
@@ -1123,6 +1124,13 @@ def _news_payload(payload: dict) -> dict:
     }
 
 
+def _avatar_url(payload: dict) -> str:
+    value = _text(payload, "avatar_url", required=False, max_len=500)
+    if value and not value.startswith(("/uploads/", "/media/")):
+        raise auth.AuthError("validation_error", "头像地址必须以 /uploads/ 或 /media/ 开头", 400)
+    return value
+
+
 def _team_payload(payload: dict) -> dict:
     return {
         "slug": _slug(payload),
@@ -1130,6 +1138,7 @@ def _team_payload(payload: dict) -> dict:
         "role": _text(payload, "role", max_len=120),
         "grade": _text(payload, "grade", max_len=120),
         "initials": _text(payload, "initials", max_len=8),
+        "avatar_url": _avatar_url(payload),
         "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
         "bio": _text(payload, "bio", required=False, max_len=3000),
         "skills": [str(item).strip()[:40] for item in _list(payload, "skills") if str(item).strip()],
@@ -1356,6 +1365,41 @@ def admin_news_delete(news_id: int):
 
 
 # --- team ---
+
+
+def _image_extension(head: bytes) -> str:
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    return ""
+
+
+@admin_bp.post("/uploads")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_upload_image():
+    retry_after = ratelimit.consume(f"upload:{g.admin['id']}", 20, 60)
+    if retry_after:
+        response, status = fail("rate_limited", "上传过于频繁，请稍后再试", 429)
+        response.headers["Retry-After"] = str(retry_after)
+        return response, status
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        return fail("invalid_file", "请选择要上传的图片", 400)
+    head = upload.stream.read(12)
+    upload.stream.seek(0)
+    extension = _image_extension(head)
+    if not extension:
+        return fail("invalid_file", "仅支持 PNG / JPEG / WebP 图片", 400)
+    filename = f"{uuid.uuid4().hex}.{extension}"
+    directory = Path(current_app.instance_path) / "uploads"
+    directory.mkdir(parents=True, exist_ok=True)
+    upload.save(directory / filename)
+    _content_audit("content.upload", "upload", filename)
+    return ok({"url": f"/uploads/{filename}"})
 
 
 @admin_bp.get("/team")

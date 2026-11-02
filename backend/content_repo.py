@@ -29,7 +29,7 @@ NEWS_COLUMNS = """
 """
 
 TEAM_COLUMNS = """
-    m.id, m.slug, m.name, m.role, m.grade, m.initials, m.accent, m.bio,
+    m.id, m.slug, m.name, m.role, m.grade, m.initials, m.avatar_url, m.accent, m.bio,
     m.skills, m.status, m.sort_order, m.version, m.deleted_at,
     m.created_at, m.updated_at,
     COALESCE((
@@ -103,6 +103,7 @@ def _team_row(row) -> dict[str, Any]:
         "role": row["role"],
         "grade": row["grade"],
         "initials": row["initials"],
+        "avatar_url": row["avatar_url"] or "",
         "accent": row["accent"],
         "bio": row["bio"],
         "skills": list(row["skills"] or []),
@@ -149,6 +150,7 @@ def team_summary(member: dict[str, Any]) -> dict[str, Any]:
         "role": member["role"],
         "grade": member["grade"],
         "initials": member["initials"],
+        "avatar_url": member.get("avatar_url", ""),
         "accent": member["accent"],
         "skills": member["skills"][:3],
     }
@@ -278,7 +280,16 @@ def _published_team() -> list[dict[str, Any]]:
         SELECT {TEAM_COLUMNS}
         FROM team_members m
         WHERE m.status = 'published' AND m.deleted_at IS NULL
-        ORDER BY m.sort_order, m.id
+        ORDER BY
+            CASE
+                WHEN m.role LIKE '指导教师%' THEN 0
+                WHEN m.role LIKE '社团负责人%' THEN 1
+                WHEN m.role LIKE '历届负责人%' THEN 2
+                WHEN m.role LIKE '核心成员%' THEN 3
+                ELSE 4
+            END,
+            m.sort_order,
+            m.id
         """
     ).fetchall()
     return [_team_row(row) for row in rows]
@@ -298,6 +309,7 @@ def _team_detail_from(item: dict[str, Any], works: dict[str, dict[str, Any]]) ->
         "role": item["role"],
         "grade": item["grade"],
         "initials": item["initials"],
+        "avatar_url": item.get("avatar_url", ""),
         "accent": item["accent"],
         "bio": item["bio"],
         "skills": item["skills"],
@@ -695,13 +707,14 @@ def create_team(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str
         row = conn.execute(
             """
             INSERT INTO team_members
-                (slug, name, role, grade, initials, accent, bio, skills, status, sort_order)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (slug, name, role, grade, initials, avatar_url, accent, bio, skills, status, sort_order)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
                 payload["slug"], payload["name"], payload["role"], payload["grade"],
-                payload["initials"], payload.get("accent", "pink"),
+                payload["initials"], payload.get("avatar_url", ""),
+                payload.get("accent", "pink"),
                 payload.get("bio", ""), Jsonb(payload.get("skills", [])),
                 payload.get("status", "draft"), int(payload.get("sort_order", 0)),
             ),
@@ -723,6 +736,7 @@ def update_team(
             """
             UPDATE team_members SET
                 slug = %s, name = %s, role = %s, grade = %s, initials = %s,
+                avatar_url = %s,
                 accent = %s, bio = %s, skills = %s, status = %s, sort_order = %s,
                 version = version + 1
             WHERE id = %s AND version = %s AND deleted_at IS NULL
@@ -730,7 +744,8 @@ def update_team(
             """,
             (
                 payload["slug"], payload["name"], payload["role"], payload["grade"],
-                payload["initials"], payload.get("accent", "pink"),
+                payload["initials"], payload.get("avatar_url", ""),
+                payload.get("accent", "pink"),
                 payload.get("bio", ""), Jsonb(payload.get("skills", [])),
                 payload.get("status", "draft"), int(payload.get("sort_order", 0)),
                 member_id, expected_version,
