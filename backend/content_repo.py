@@ -11,8 +11,8 @@ from psycopg.types.json import Jsonb
 from . import content, db
 
 WORK_COLUMNS = """
-    w.id, w.slug, w.title, w.summary, w.year, w.featured, w.cover, w.accent,
-    w.body, w.meta, w.results, w.status, w.sort_order, w.version,
+    w.id, w.slug, w.title, w.summary, w.year, w.featured, w.cover, w.cover_image,
+    w.accent, w.body, w.meta, w.results, w.status, w.sort_order, w.version,
     w.published_at, w.deleted_at, w.created_at, w.updated_at,
     COALESCE((
         SELECT array_agg(t.name::text ORDER BY t.name)
@@ -57,6 +57,7 @@ def _work_row(row) -> dict[str, Any]:
         "year": row["year"],
         "featured": bool(row["featured"]),
         "cover": row["cover"],
+        "cover_image": row["cover_image"] or "",
         "accent": row["accent"],
         "body": row["body"],
         "meta": row["meta"],
@@ -125,6 +126,7 @@ def work_summary(work: dict[str, Any]) -> dict[str, Any]:
         "tags": work["tags"],
         "year": work["year"],
         "cover": work["cover"],
+        "cover_image": work.get("cover_image", ""),
         "accent": work["accent"],
         "featured": work.get("featured", False),
     }
@@ -214,6 +216,7 @@ def work_detail(slug: str) -> dict[str, Any] | None:
         "year": current["year"],
         "featured": current["featured"],
         "cover": current["cover"],
+        "cover_image": current.get("cover_image", ""),
         "accent": current["accent"],
         "meta": current["meta"],
         "body": current["body"],
@@ -343,6 +346,7 @@ def _work_detail_from(item: dict[str, Any]) -> dict[str, Any]:
         "year": item["year"],
         "featured": item["featured"],
         "cover": item["cover"],
+        "cover_image": item.get("cover_image", ""),
         "accent": item["accent"],
         "meta": item["meta"],
         "body": item["body"],
@@ -486,15 +490,16 @@ def create_work(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str
         row = conn.execute(
             """
             INSERT INTO works
-                (slug, title, summary, year, featured, cover, accent,
+                (slug, title, summary, year, featured, cover, cover_image, accent,
                  body, meta, results, status, sort_order, published_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                     CASE WHEN %s = 'published' THEN now() END)
             RETURNING id
             """,
             (
                 payload["slug"], payload["title"], payload["summary"], payload["year"],
                 bool(payload.get("featured", False)), payload.get("cover", "grid"),
+                payload.get("cover_image", ""),
                 payload.get("accent", "pink"), Jsonb(payload.get("body", [])),
                 Jsonb(payload.get("meta", [])), Jsonb(payload.get("results", [])),
                 payload.get("status", "draft"), int(payload.get("sort_order", 0)),
@@ -518,7 +523,7 @@ def update_work(
             """
             UPDATE works SET
                 slug = %s, title = %s, summary = %s, year = %s, featured = %s,
-                cover = %s, accent = %s, body = %s, meta = %s, results = %s,
+                cover = %s, cover_image = %s, accent = %s, body = %s, meta = %s, results = %s,
                 status = %s, sort_order = %s,
                 published_at = CASE WHEN %s = 'published' THEN COALESCE(published_at, now()) ELSE published_at END,
                 version = version + 1
@@ -528,6 +533,7 @@ def update_work(
             (
                 payload["slug"], payload["title"], payload["summary"], payload["year"],
                 bool(payload.get("featured", False)), payload.get("cover", "grid"),
+                payload.get("cover_image", ""),
                 payload.get("accent", "pink"), Jsonb(payload.get("body", [])),
                 Jsonb(payload.get("meta", [])), Jsonb(payload.get("results", [])),
                 payload.get("status", "draft"), int(payload.get("sort_order", 0)),

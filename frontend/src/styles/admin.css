@@ -817,6 +817,7 @@ body[data-editor='true'] .editor-bottom-bar {
   display: flex;
   align-items: flex-start;
   gap: 14px;
+  flex-wrap: wrap;
 }
 
 .admin-avatar-preview {
