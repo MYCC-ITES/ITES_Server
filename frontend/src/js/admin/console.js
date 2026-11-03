@@ -1089,6 +1089,7 @@ function renderBodyDoc() {
     state.docRange = null;
   }
   hideEditorImage();
+  outlineSignature = '';
   renderOutline();
   updateEditorStats();
 }
@@ -1104,6 +1105,14 @@ function renderOutline() {
     return;
   }
   const headings = docHeadings();
+  const signature = headings
+    .map((heading) => `${heading.tagName}:${heading.textContent.trim()}`)
+    .join('|');
+  if (signature === outlineSignature) {
+    updateOutlineActive();
+    return;
+  }
+  outlineSignature = signature;
   target.innerHTML =
     headings
       .map((heading, index) => {
@@ -1121,10 +1130,11 @@ function renderOutline() {
 }
 
 let outlineTimer = 0;
+let outlineSignature = '';
 
 function scheduleOutline() {
   window.clearTimeout(outlineTimer);
-  outlineTimer = window.setTimeout(renderOutline, 160);
+  outlineTimer = window.setTimeout(renderOutline, 300);
 }
 
 let outlineFrame = 0;
@@ -1188,6 +1198,13 @@ function updateEditorStats() {
   });
 }
 
+let statsTimer = 0;
+
+function scheduleStats() {
+  window.clearTimeout(statsTimer);
+  statsTimer = window.setTimeout(updateEditorStats, 200);
+}
+
 function markEditorDirty() {
   if (!state.editor) {
     return;
@@ -1198,20 +1215,20 @@ function markEditorDirty() {
   });
 }
 
-function avatarField(item) {
-  const url = item.avatar_url || '';
+function imageUploadField({ label, name, value, help }) {
+  const url = value || '';
   return `
-    <div class="admin-avatar-field full">
-      <span class="admin-avatar-label">头像图片</span>
+    <div class="admin-avatar-field full" data-image-field="${name}">
+      <span class="admin-avatar-label">${escapeHtml(label)}</span>
       <div class="admin-avatar-row">
-        <div class="admin-avatar-preview" data-team-avatar-preview>
-          ${url ? `<img src="${escapeHtml(url)}" alt="当前头像预览" />` : '<span>暂无图片</span>'}
+        <div class="admin-avatar-preview" data-image-preview>
+          ${url ? `<img src="${escapeHtml(url)}" alt="当前图片预览" />` : '<span>暂无图片</span>'}
         </div>
         <div class="admin-avatar-actions">
-          <input type="hidden" name="avatar_url" value="${escapeHtml(url)}" />
-          <input type="file" accept="image/png,image/jpeg,image/webp" data-team-avatar-input />
-          <p class="admin-muted">PNG / JPEG / WebP，请上传小于 2MB 的图片；未设置时使用缩写色块。</p>
-          <button class="btn btn-secondary btn-sm" type="button" data-team-avatar-clear ${url ? '' : 'hidden'}>移除图片</button>
+          <input type="hidden" name="${name}" value="${escapeHtml(url)}" />
+          <input type="file" accept="image/png,image/jpeg,image/webp" data-image-input />
+          <p class="admin-muted">${escapeHtml(help)}</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-image-clear ${url ? '' : 'hidden'}>移除图片</button>
         </div>
       </div>
     </div>
@@ -1224,6 +1241,12 @@ function editorFields(kind, item) {
       <div class="admin-editor-fields">
         ${field('slug', 'slug', item.slug)}
         ${field('年份', 'year', item.year)}
+        ${imageUploadField({
+          label: '封面图片',
+          name: 'cover_image',
+          value: item.cover_image || '',
+          help: 'PNG / JPEG / WebP，请上传小于 2MB 的图片；未设置时使用默认几何封面。',
+        })}
       </div>
     `;
   }
@@ -1233,7 +1256,12 @@ function editorFields(kind, item) {
         ${field('slug', 'slug', item.slug)}
         ${field('日期', 'date', item.date || new Date().toISOString().slice(0, 10), { type: 'date' })}
         ${field('分类', 'category', item.category)}
-        ${field('图片路径', 'image', item.image || '')}
+        ${imageUploadField({
+          label: '封面图片',
+          name: 'image',
+          value: item.image || '',
+          help: 'PNG / JPEG / WebP，请上传小于 2MB 的图片。',
+        })}
         ${field('图片 alt', 'image_alt', item.image_alt || '')}
         ${field('图片说明', 'image_caption', item.image_caption || '')}
       </div>
@@ -1246,7 +1274,12 @@ function editorFields(kind, item) {
         ${field('角色', 'role', item.role)}
         ${field('年级 / 单位', 'grade', item.grade)}
         ${field('缩写', 'initials', item.initials)}
-        ${avatarField(item)}
+        ${imageUploadField({
+          label: '头像图片',
+          name: 'avatar_url',
+          value: item.avatar_url || '',
+          help: 'PNG / JPEG / WebP，请上传小于 2MB 的图片；未设置时使用缩写色块。',
+        })}
       </div>
     `;
   }
@@ -1338,7 +1371,7 @@ async function renderEditor(kind, rawId) {
   const hasBody = kind === 'works' || kind === 'news';
   const canPreview = kind === 'works' || kind === 'news' || kind === 'team';
   const hasPageDraft = isPage && Boolean(item.has_draft ?? item.draft_data);
-  const infoTitle = '文章信息';
+  const infoTitle = kind === 'team' ? '成员信息' : '文章信息';
 
   const main = isPage
     ? pageMainHtml(item.key, item)
@@ -1358,10 +1391,8 @@ async function renderEditor(kind, rawId) {
           aria-label="摘要"
         >${escapeHtml(summary)}</textarea>
         ${
-          kind === 'team'
-            ? editorFields(kind, item)
-            : hasBody
-              ? `
+          hasBody
+            ? `
                 <div
                   class="editor-doc"
                   data-editor-doc
@@ -1371,7 +1402,7 @@ async function renderEditor(kind, rawId) {
                   aria-label="正文"
                 ></div>
               `
-              : ''
+            : ''
         }
       </div>
     `;
@@ -1428,16 +1459,10 @@ async function renderEditor(kind, rawId) {
               isPage
                 ? pageSettingsHtml(item.key, item, state.publicBaseUrl)
                 : `
-                  ${
-                    kind === 'team'
-                      ? ''
-                      : `
-                        <section class="admin-side-card">
-                          <h2>${infoTitle}</h2>
-                          ${editorFields(kind, item)}
-                        </section>
-                      `
-                  }
+                  <section class="admin-side-card">
+                    <h2>${infoTitle}</h2>
+                    ${editorFields(kind, item)}
+                  </section>
                   <section class="admin-side-card">
                     <h2>发布</h2>
                     ${publishFields(kind, item)}
@@ -1512,6 +1537,7 @@ function readForm(form) {
       year: value('year'),
       featured: Boolean(form.elements.featured?.checked),
       cover: value('cover') || 'grid',
+      cover_image: value('cover_image'),
       accent: value('accent') || 'pink',
       status: value('status') || 'draft',
       sort_order: number('sort_order'),
@@ -1966,8 +1992,12 @@ async function handleViewClick(event) {
     return;
   }
 
-  if (event.target.closest('[data-team-avatar-clear]')) {
-    setTeamAvatar('');
+  const imageClear = event.target.closest('[data-image-clear]');
+  if (imageClear) {
+    const field = imageClear.closest('[data-image-field]');
+    if (field) {
+      setImageFieldValue(field, '');
+    }
     return;
   }
 
@@ -2251,7 +2281,7 @@ function syncDocFromDom() {
   }
   state.editor.body = parseDocBlocks(doc);
   markEditorDirty();
-  updateEditorStats();
+  scheduleStats();
   scheduleOutline();
   if (state.selectedImage) {
     if (state.selectedImage.isConnected && doc.contains(state.selectedImage)) {
@@ -2558,17 +2588,107 @@ async function compressPastedImage(file) {
   return canvas.toDataURL('image/jpeg', 0.82);
 }
 
+const PASTE_ALLOWED_TAGS = new Set([
+  'P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'DEL', 'UL', 'OL', 'LI',
+  'BLOCKQUOTE', 'H2', 'H3', 'H4', 'H5', 'H6', 'A', 'CODE', 'PRE', 'HR',
+  'IMG', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'TD', 'CAPTION',
+  'COLGROUP', 'COL',
+]);
+
+function keepPasteAttribute(tag, name) {
+  const attribute = name.toLowerCase();
+  if (tag === 'A') {
+    return attribute === 'href' || attribute === 'title';
+  }
+  if (tag === 'IMG') {
+    return ['src', 'alt', 'width', 'height'].includes(attribute);
+  }
+  if (tag === 'TD' || tag === 'TH') {
+    return attribute === 'colspan' || attribute === 'rowspan';
+  }
+  return false;
+}
+
+function cleanPastedHtml(raw) {
+  const template = document.createElement('template');
+  template.innerHTML = raw;
+  template.content
+    .querySelectorAll('style, meta, link, xml, script, iframe, object, embed')
+    .forEach((node) => node.remove());
+
+  const removeComments = (node) => {
+    [...node.childNodes].forEach((child) => {
+      if (child.nodeType === Node.COMMENT_NODE) {
+        child.remove();
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        removeComments(child);
+      }
+    });
+  };
+  removeComments(template.content);
+
+  const unwrapDisallowed = (node) => {
+    [...node.children].forEach((child) => {
+      unwrapDisallowed(child);
+      if (!PASTE_ALLOWED_TAGS.has(child.tagName)) {
+        child.replaceWith(...child.childNodes);
+      }
+    });
+  };
+  unwrapDisallowed(template.content);
+
+  template.content.querySelectorAll('*').forEach((element) => {
+    [...element.attributes].forEach((attribute) => {
+      if (!keepPasteAttribute(element.tagName, attribute.name)) {
+        element.removeAttribute(attribute.name);
+      }
+    });
+    if (element.tagName === 'IMG') {
+      const src = element.getAttribute('src') || '';
+      if (!/^(https?:\/\/|\/|data:image\/)/i.test(src)) {
+        element.remove();
+      }
+    }
+  });
+
+  template.content.querySelectorAll('p').forEach((paragraph) => {
+    if (!paragraph.textContent.trim() && !paragraph.querySelector('img, br')) {
+      paragraph.remove();
+    }
+  });
+
+  return template.innerHTML.trim();
+}
+
 async function handleEditorPaste(event) {
   if (!state.editor || !event.target.closest?.('[data-editor-doc]')) {
     return;
   }
-  const files = Array.from(event.clipboardData?.items || [])
+  const clipboard = event.clipboardData;
+  const files = Array.from(clipboard?.items || [])
     .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
     .map((item) => item.getAsFile())
     .filter(Boolean);
+
   if (!files.length) {
+    // 非图片粘贴：清洗 Word / 网页带来的 HTML，只保留站内允许的结构。
+    const html = clipboard?.getData('text/html') || '';
+    if (!html) {
+      return;
+    }
+    const cleaned = cleanPastedHtml(html);
+    if (!cleaned) {
+      return;
+    }
+    event.preventDefault();
+    if (!restoreDocSelection()) {
+      return;
+    }
+    document.execCommand('insertHTML', false, cleaned);
+    syncDocFromDom();
     return;
   }
+
   event.preventDefault();
   if (!restoreDocSelection()) {
     return;
@@ -3203,15 +3323,15 @@ function handleDocKeydown(event) {
   }
 }
 
-function setAvatarBusy(busy) {
+function setImageBusy(busy) {
   document
-    .querySelectorAll('[data-team-avatar-input], [data-save-status], [data-web-preview]')
+    .querySelectorAll('[data-image-input], [data-save-status], [data-web-preview]')
     .forEach((element) => {
       element.disabled = busy;
     });
 }
 
-async function uploadTeamAvatar(file) {
+async function uploadImage(file) {
   const form = new FormData();
   form.append('file', file);
   const response = await fetch('/api/admin/uploads', {
@@ -3233,18 +3353,18 @@ async function uploadTeamAvatar(file) {
   return payload.data.url;
 }
 
-function setTeamAvatar(url) {
-  const input = document.querySelector('input[name="avatar_url"]');
+function setImageFieldValue(field, url) {
+  const input = field.querySelector('input[type="hidden"]');
   if (input) {
     input.value = url;
   }
-  const preview = document.querySelector('[data-team-avatar-preview]');
+  const preview = field.querySelector('[data-image-preview]');
   if (preview) {
     preview.innerHTML = url
-      ? `<img src="${escapeHtml(url)}" alt="头像预览" />`
+      ? `<img src="${escapeHtml(url)}" alt="图片预览" />`
       : '<span>暂无图片</span>';
   }
-  const clear = document.querySelector('[data-team-avatar-clear]');
+  const clear = field.querySelector('[data-image-clear]');
   if (clear) {
     clear.hidden = !url;
   }
@@ -3252,22 +3372,23 @@ function setTeamAvatar(url) {
 }
 
 function handleViewChange(event) {
-  const avatarInput = event.target.closest('[data-team-avatar-input]');
-  if (avatarInput) {
-    const file = avatarInput.files?.[0];
-    avatarInput.value = '';
-    if (file) {
-      setAvatarBusy(true);
-      uploadTeamAvatar(file)
+  const imageInput = event.target.closest('[data-image-input]');
+  if (imageInput) {
+    const field = imageInput.closest('[data-image-field]');
+    const file = imageInput.files?.[0];
+    imageInput.value = '';
+    if (file && field) {
+      setImageBusy(true);
+      uploadImage(file)
         .then((url) => {
-          setTeamAvatar(url);
-          setStatus('[data-view-status]', '头像已上传。', 'ok');
+          setImageFieldValue(field, url);
+          setStatus('[data-view-status]', '图片已上传。', 'ok');
         })
         .catch((error) => {
           setStatus('[data-view-status]', error.message, 'error');
         })
         .finally(() => {
-          setAvatarBusy(false);
+          setImageBusy(false);
         });
     }
     return;
@@ -3290,7 +3411,10 @@ function handleViewChange(event) {
 function handleViewInput(event) {
   const target = event.target;
   if (target.closest('[data-editor-doc]')) {
-    syncDocFromDom();
+    // 输入时只做轻量标记，正文解析推迟到保存/预览或主动操作时执行。
+    markEditorDirty();
+    scheduleStats();
+    scheduleOutline();
     return;
   }
   if (target.closest('[data-format-toolbar]')) {
@@ -3299,7 +3423,7 @@ function handleViewInput(event) {
   const editorForm = target.closest('[data-editor-form]');
   if (editorForm && state.editor) {
     markEditorDirty();
-    updateEditorStats();
+    scheduleStats();
   }
 }
 
@@ -3332,11 +3456,21 @@ function wireEvents() {
   $('[data-view-root]')?.addEventListener('change', handleViewChange);
   $('[data-view-root]')?.addEventListener('keydown', handleDocKeydown);
   $('[data-view-root]')?.addEventListener('paste', handleEditorPaste);
+  let toolbarStateTimer = 0;
+  let outlineScrollTimer = 0;
   document.addEventListener('selectionchange', () => {
     rememberDocRange();
-    updateToolbarState();
+    window.clearTimeout(toolbarStateTimer);
+    toolbarStateTimer = window.setTimeout(updateToolbarState, 80);
   });
-  window.addEventListener('scroll', scheduleOutlineActive, { passive: true });
+  window.addEventListener(
+    'scroll',
+    () => {
+      window.clearTimeout(outlineScrollTimer);
+      outlineScrollTimer = window.setTimeout(scheduleOutlineActive, 100);
+    },
+    { passive: true },
+  );
   window.addEventListener('scroll', updateImageOverlay, { passive: true });
   window.addEventListener('resize', updateImageOverlay);
   $('[data-view-root]')?.addEventListener('dragstart', (event) => {

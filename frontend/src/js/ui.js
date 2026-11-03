@@ -102,9 +102,12 @@ export function featureCard(feature) {
 }
 
 export function workCard(work) {
+  const cover = work.cover_image
+    ? `<div class="work-cover"><img src="${escapeHtml(work.cover_image)}" alt="" loading="lazy" /></div>`
+    : `<div class="work-cover">${coverArt(work.cover)}</div>`;
   return `
     <a class="card work-card" href="/works/${encodeURIComponent(work.slug)}" aria-label="查看作品：${escapeHtml(work.title)}">
-      <div class="work-cover">${coverArt(work.cover)}</div>
+      ${cover}
       <div class="work-body">
         <div class="card-meta">
           <span class="badge badge-${escapeHtml(work.accent)}">${escapeHtml(work.year)}</span>

@@ -91,6 +91,8 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(data["slug"], "ai-laser-engraver")
         self.assertIn("body", data)
         self.assertIn("related", data)
+        self.assertIn("cover_image", data)
+        self.assertIn("cover_image", payload["items"][0])
 
     def test_work_detail_404(self) -> None:
         response = self.client.get("/api/works/does-not-exist")

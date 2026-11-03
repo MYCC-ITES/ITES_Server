@@ -1090,6 +1090,7 @@ def _work_payload(payload: dict) -> dict:
         "year": _text(payload, "year", max_len=20),
         "featured": bool(payload.get("featured", False)),
         "cover": _text(payload, "cover", required=False, max_len=40) or "grid",
+        "cover_image": _image_url(payload, "cover_image"),
         "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
         "body": _body_blocks(payload),
         "meta": _list(payload, "meta"),
@@ -1124,10 +1125,10 @@ def _news_payload(payload: dict) -> dict:
     }
 
 
-def _avatar_url(payload: dict) -> str:
-    value = _text(payload, "avatar_url", required=False, max_len=500)
+def _image_url(payload: dict, field: str) -> str:
+    value = _text(payload, field, required=False, max_len=500)
     if value and not value.startswith(("/uploads/", "/media/")):
-        raise auth.AuthError("validation_error", "头像地址必须以 /uploads/ 或 /media/ 开头", 400)
+        raise auth.AuthError("validation_error", "图片地址必须以 /uploads/ 或 /media/ 开头", 400)
     return value
 
 
@@ -1138,7 +1139,7 @@ def _team_payload(payload: dict) -> dict:
         "role": _text(payload, "role", max_len=120),
         "grade": _text(payload, "grade", max_len=120),
         "initials": _text(payload, "initials", max_len=8),
-        "avatar_url": _avatar_url(payload),
+        "avatar_url": _image_url(payload, "avatar_url"),
         "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
         "bio": _text(payload, "bio", required=False, max_len=3000),
         "skills": [str(item).strip()[:40] for item in _list(payload, "skills") if str(item).strip()],
