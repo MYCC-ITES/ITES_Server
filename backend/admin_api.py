@@ -1372,6 +1372,39 @@ def _image_extension(head: bytes) -> str:
     return ""
 
 
+def _save_upload(upload) -> str:
+    head = upload.stream.read(12)
+    upload.stream.seek(0)
+    extension = _image_extension(head)
+    if not extension:
+        raise auth.AuthError("invalid_file", "仅支持 PNG / JPEG / WebP 图片", 400)
+    filename = f"{uuid.uuid4().hex}.{extension}"
+    directory = Path(current_app.instance_path) / "uploads"
+    target = directory / filename
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        upload.save(target)
+    except OSError as exc:
+        current_app.logger.error("upload failed for %s: %s", target, exc)
+        raise auth.AuthError(
+            "upload_failed",
+            "图片写入失败，请检查上传目录权限",
+            500,
+        ) from exc
+    try:
+        saved = target.is_file() and target.stat().st_size > 0
+    except OSError:
+        saved = False
+    if not saved:
+        current_app.logger.error("upload missing after save: %s", target)
+        raise auth.AuthError(
+            "upload_failed",
+            "图片写入失败，请检查上传目录权限",
+            500,
+        )
+    return filename
+
+
 @admin_bp.post("/uploads")
 @auth.session_required
 @auth.role_required("owner", "editor")
@@ -1384,15 +1417,10 @@ def admin_upload_image():
     upload = request.files.get("file")
     if upload is None or not upload.filename:
         return fail("invalid_file", "请选择要上传的图片", 400)
-    head = upload.stream.read(12)
-    upload.stream.seek(0)
-    extension = _image_extension(head)
-    if not extension:
-        return fail("invalid_file", "仅支持 PNG / JPEG / WebP 图片", 400)
-    filename = f"{uuid.uuid4().hex}.{extension}"
-    directory = Path(current_app.instance_path) / "uploads"
-    directory.mkdir(parents=True, exist_ok=True)
-    upload.save(directory / filename)
+    try:
+        filename = _save_upload(upload)
+    except auth.AuthError as exc:
+        return _fail_from(exc)
     _content_audit("content.upload", "upload", filename)
     return ok({"url": f"/uploads/{filename}"})
 

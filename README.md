@@ -143,12 +143,29 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ites-api
 ```
 
+`deploy/ites-api.service` 已设置 `StateDirectory=ites-server` 与
+`ITES_INSTANCE_PATH=/var/lib/ites-server/instance`：systemd 启动时自动创建
+`/var/lib/ites-server` 并交给 `www-data`，应用把上传文件写到
+`/var/lib/ites-server/instance/uploads/`。
+
+从旧版本升级时，先把已有上传迁移到新目录：
+
+```bash
+sudo mkdir -p /var/lib/ites-server/instance
+sudo rsync -a /var/www/ites-server/instance/ /var/lib/ites-server/instance/
+sudo chown -R www-data:www-data /var/lib/ites-server
+```
+
+应用默认实例目录是项目根 `instance/`。如果使用自定义部署路径，请确保
+`ITES_INSTANCE_PATH` 是服务用户可写的绝对路径；不可写时应用会拒绝启动并给出明确错误。
+
 `/etc/ites-server.env`：
 
 ```dotenv
 SECRET_KEY=替换为随机长字符串
 DATABASE_URL=postgresql://ites_app:替换为密码@127.0.0.1:5432/ites
 AUTO_MIGRATE=1
+ITES_INSTANCE_PATH=/var/lib/ites-server/instance
 # 管理台（标准 Nginx / systemd 手动部署时需要显式填写）
 WEBAUTHN_ORIGINS=https://admin.example.com
 ADMIN_BASE_URL=https://admin.example.com
