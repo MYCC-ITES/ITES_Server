@@ -58,9 +58,7 @@ def _text_field(payload: dict, key: str) -> tuple[str, bool]:
 
 
 def _rate_limited(client_ip: str) -> int:
-    return ratelimit.consume(
-        f"contact:{client_ip}", RATE_LIMIT, RATE_WINDOW_SECONDS
-    )
+    return ratelimit.consume(f"contact:{client_ip}", RATE_LIMIT, RATE_WINDOW_SECONDS)
 
 
 @api_bp.get("/health")

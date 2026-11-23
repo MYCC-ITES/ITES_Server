@@ -1,12 +1,5 @@
 import { api } from '../api.js';
-import {
-  escapeHtml,
-  getQuery,
-  renderEmpty,
-  renderError,
-  setQuery,
-  workCard,
-} from '../ui.js';
+import { escapeHtml, getQuery, renderEmpty, renderError, setQuery, workCard } from '../ui.js';
 
 const listEl = document.querySelector('[data-works-list]');
 const filtersEl = document.querySelector('[data-works-filters]');

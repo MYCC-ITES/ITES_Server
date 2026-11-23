@@ -409,8 +409,7 @@ def admin_invite(handle: str, display_name: str, role: str, rebind: bool) -> Non
     click.echo(f"管理员: {handle} ({actual_role})")
     if existing and (requested_name != actual_name or role != actual_role):
         click.echo(
-            f"提示：--rebind 不会修改已有管理员的角色/显示名；"
-            f"当前为 {actual_role} / {actual_name}"
+            f"提示：--rebind 不会修改已有管理员的角色/显示名；当前为 {actual_role} / {actual_name}"
         )
     click.echo(f"绑定链接（10 分钟内有效，仅显示一次）:\n{invite_url(token)}")
 

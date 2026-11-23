@@ -6,9 +6,16 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "lint": "eslint .",
+    "format": "prettier --write \"src/**/*.{js,css}\" \"public/**/*.js\" \"*.js\"",
+    "format:check": "prettier --check \"src/**/*.{js,css}\" \"public/**/*.js\" \"*.js\""
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.15.0",
+    "globals": "^17.14.0",
+    "prettier": "^3.10.1",
     "vite": "^8.3.5"
   },
   "dependencies": {

@@ -25,7 +25,13 @@ export const PAGE_DEFS = {
           { label: '简称', path: 'short_name', type: 'text' },
           { label: '学院', path: 'college', type: 'text' },
           { label: '学校', path: 'school', type: 'text' },
-          { label: '标语', path: 'slogan', type: 'text', full: true, default: '创新无限 · 育才报国' },
+          {
+            label: '标语',
+            path: 'slogan',
+            type: 'text',
+            full: true,
+            default: '创新无限 · 育才报国',
+          },
           { label: '一句话介绍', path: 'description', type: 'textarea', full: true },
         ],
       },
@@ -318,9 +324,7 @@ function listSectionHtml(kind, section, data) {
   const list = section.list;
   const items = getValue(data, list.path);
   const values = Array.isArray(items) ? items : [];
-  const rows = values
-    .map((item, index) => pageListRowHtml(kind, list.path, item, index))
-    .join('');
+  const rows = values.map((item, index) => pageListRowHtml(kind, list.path, item, index)).join('');
   return `
     <section class="page-editor-section" data-page-section>
       <header class="page-section-head">
@@ -441,8 +445,7 @@ export function readPageData(form, kind, baseData = {}) {
           })
           .filter((item) =>
             (section.list.fields || []).some(
-              (field) =>
-                field.type !== 'select' && String(item[field.key] ?? '').trim() !== '',
+              (field) => field.type !== 'select' && String(item[field.key] ?? '').trim() !== '',
             ),
           );
       }
