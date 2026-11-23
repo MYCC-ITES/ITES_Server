@@ -5,8 +5,17 @@
 #   sudo cp deploy/ites.conf.example /etc/ites/ites.conf
 #   sudo chmod 600 /etc/ites/ites.conf
 #
-# 优先级：环境变量 > /etc/ites/ites.conf > 自动探测。
+# 优先级：环境变量 > /etc/ites/ites.conf > 项目 .env（应用级兜底） > 自动探测。
 # 大多数情况下不需要改：脚本会自动探测项目根、运行用户、宝塔项目和站点。
+# .env 中的 DATABASE_URL / SECRET_KEY / WEBAUTHN_* / ADMIN_BASE_URL / PUBLIC_BASE_URL
+# 会在未显式设置对应 ITES_* 时作为兜底读取。
+#
+# 推荐直接用两套模板生成：
+#   sudo ites init production
+#   sudo ites init development
+# 模板位于 deploy/env/<环境>/。
+
+# ITES_PROFILE=production
 
 # ---------- 项目与运行身份 ----------
 # ITES_ROOT=/home/qq341/ites-server
@@ -22,6 +31,7 @@
 # ---------- 管理台（Cloudflare Tunnel 回源） ----------
 # 启用后 `ites nginx` 会渲染 deploy/nginx-admin.conf 到
 # /www/server/panel/vhost/nginx/<ITES_ADMIN_CONF_NAME>，仅监听 127.0.0.1:<端口>。
+# 未设置 ITES_ADMIN_HOST 时，会从项目 .env 的 ADMIN_BASE_URL / WEBAUTHN_ORIGINS 推导。
 # ITES_ADMIN_HOST=admin-panel.mycc-ites.top
 # ITES_ADMIN_PORT=8080
 # ITES_ADMIN_CONF_NAME=ites-admin.conf
@@ -35,6 +45,8 @@
 
 # ---------- 管理台鉴权 ----------
 # ITES_SECRET_KEY=替换为随机长字符串
+# RP ID 必须能覆盖管理台 Origin：例如管理台为 test-admin-panel.mycc-ites.top 时，
+# 可填 test-admin-panel.mycc-ites.top 或父域 mycc-ites.top；不能填 test.mycc-ites.top。
 # ITES_WEBAUTHN_RP_ID=mycc-ites.top
 # ITES_WEBAUTHN_RP_NAME=ITES 管理台
 # ITES_WEBAUTHN_ORIGINS=https://test-admin-panel.mycc-ites.top,https://admin-panel.mycc-ites.top

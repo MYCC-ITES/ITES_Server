@@ -183,16 +183,32 @@ sudo ./ites install          # 安装到 /usr/local/bin/ites
 sudo ites doctor             # 只读自检
 ```
 
+### 初始化环境
+
+首次部署或切换环境时，用两套模板生成 `/etc/ites/ites.conf` 和项目 `.env`：
+
+```bash
+sudo ites init production    # 生产：HTTPS、管理台 vhost、secure cookie
+sudo ites init development   # 开发：Flask 5000 + Vite 5173、localhost、HTTP
+```
+
+- 模板：`deploy/env/production/`、`deploy/env/development/`
+- 已存在配置默认拒绝覆盖；确认覆盖加 `--force`，会先备份到 `/var/backups/ites/init-*`
+- 只预览不写文件：`sudo ites init production --dry-run`
+- 生产模板会生成独立的 `SECRET_KEY` 与数据库密码占位连接串；可通过 `ITES_SECRET_KEY` / `ITES_DATABASE_URL` 复用已有值
+- 生产初始化后继续执行 `sudo ites nginx`、`sudo ites deploy`、`sudo ites doctor`
+
 ### 命令
 
 | 命令 | 说明 |
 |------|------|
+| `sudo ites init production\|development` | 按模板生成部署配置与 `.env`（`--force` 覆盖、`--dry-run` 预览） |
 | `sudo ites update` | `git pull --ff-only` → 构建前端 → 同步站点 → 重启后端 → 健康检查 |
 | `sudo ites restart` | 构建前端 → 同步站点 → 重启后端 |
 | `sudo ites deploy` | 只同步现有 `frontend/dist` 到站点根，不构建、不重启 |
 | `sudo ites nginx` | 写入 Nginx 自定义块并 reload |
 | `sudo ites nginx --diff` | 只对比不写入（1 = 有差异，2 = 未安装） |
-| `sudo ites doctor` | 只读自检：路径、身份、依赖、宝塔项目、Nginx、数据库、SECRET_KEY |
+| `sudo ites doctor` | 全面自检：配置/权限、`.env` 必需项、RP ID 与 Origin、管理台 vhost/端口/探测、Tunnel 回源、前端产物、数据库迁移 |
 | `sudo ites status` | 部署状态、进程、健康检查、构建时间、留言数 |
 | `sudo ites logs -f` | 跟随后端日志（`-n N` 指定行数） |
 | `sudo ites backup` | 用 `pg_dump` 备份到 `/var/backups/ites`（保留最近 20 份） |
@@ -221,7 +237,7 @@ sudo ites doctor             # 只读自检
 
 ### 配置
 
-默认自动探测项目根、运行用户、宝塔项目和站点；需要覆盖时：
+推荐用 `sudo ites init <环境>` 生成配置。手工维护时，默认自动探测项目根、运行用户、宝塔项目和站点；需要覆盖时：
 
 ```bash
 sudo mkdir -p /etc/ites
@@ -229,14 +245,21 @@ sudo cp deploy/ites.conf.example /etc/ites/ites.conf
 sudo chmod 600 /etc/ites/ites.conf
 ```
 
-优先级：环境变量 > `/etc/ites/ites.conf` > 自动探测。常用变量：
+优先级：环境变量 > `/etc/ites/ites.conf` > 项目 `.env`（应用级兜底） > 自动探测。
+
+`/etc/ites/ites.conf` 不存在时，`ites` 会从项目 `.env` 读取 `DATABASE_URL`、`SECRET_KEY`、`WEBAUTHN_*`、`ADMIN_BASE_URL`、`PUBLIC_BASE_URL` 作为兜底；如果只配置了 `ADMIN_BASE_URL` 或 `WEBAUTHN_ORIGINS`，会自动推导管理台域名并在 `ites nginx` 时安装管理台 vhost。只有在显式使用 `ITES_*` 应用配置时，`ites` 才会重写 `.env` 的 managed 块；未显式配置的键保留 `.env` 原值。
+
+常用变量：
 
 | 变量 | 说明 |
 |------|------|
+| `ITES_PROFILE` | `production` 或 `development`；`init` 会自动写入 |
 | `ITES_ROOT` | 项目根目录 |
 | `ITES_USER` | 构建/运行身份（默认项目目录属主，本机为 `www`） |
 | `ITES_SITE` / `ITES_WEB_ROOT` | 站点域名与站点根 |
 | `ITES_DEPLOY_MODE` | `copy` 或 `inplace` |
+| `ITES_ADMIN_HOST` / `ITES_ADMIN_PORT` | 管理台域名与回源端口；未设置时从 `.env` 的 `ADMIN_BASE_URL` / `WEBAUTHN_ORIGINS` 推导 |
+| `ITES_WEBAUTHN_RP_ID` / `ITES_WEBAUTHN_ORIGINS` / `ITES_ADMIN_BASE_URL` | 管理台鉴权配置；显式设置时同步到 `.env` |
 | `ITES_BT_PROJECT` | 宝塔 Python 项目名（默认自动探测，本机为 `backend`） |
 | `ITES_NVM_DIR` / `ITES_NODE_BIN` | 非登录用户找不到 node 时指定 |
 | `ITES_BACKUP_DIR` / `ITES_BACKUP_KEEP` | 数据库备份目录与保留份数 |
@@ -265,12 +288,12 @@ sudo ites nginx
 |------|--------|------|
 | `SECRET_KEY` | `dev-secret-change-me` | 生产必须修改 |
 | `DATABASE_PATH` | 空 | 已废弃；仅保留给旧 SQLite 导入，不再作为运行时数据库 |
-| `DATABASE_URL` | 空 | PostgreSQL 连接串；由 `ites` 从 `ITES_DATABASE_URL` 同步到 `.env` |
+| `DATABASE_URL` | 空 | PostgreSQL 连接串；`ites` 优先使用 `ITES_DATABASE_URL`，否则读取 `.env` 现有值 |
 | `AUTO_MIGRATE` | `1` | 启动时自动应用迁移；设为 `0` 可关闭 |
-| `WEBAUTHN_RP_ID` | `mycc-ites.top` | 通行密钥 RP ID（父域，兼容 test/www/admin 子域） |
-| `WEBAUTHN_ORIGINS` | 空 | 允许的管理台 Origin，逗号分隔；设置 `ITES_ADMIN_HOST` 时自动推导 |
-| `ADMIN_BASE_URL` | 空 | 管理台根地址，用于生成绑定链接；设置 `ITES_ADMIN_HOST` 时自动推导 |
-| `PUBLIC_BASE_URL` | 空 | 主站根地址，用于生成草稿预览链接；`ites` 默认按 `ITES_PUBLIC_HOST` 推导 |
+| `WEBAUTHN_RP_ID` | `mycc-ites.top` | 通行密钥 RP ID；必须覆盖管理台 Origin（如 `test-admin-panel.mycc-ites.top` 或父域 `mycc-ites.top`） |
+| `WEBAUTHN_ORIGINS` | 空 | 允许的管理台 Origin，逗号分隔；设置 `ITES_ADMIN_HOST` 或 `.env` 中 `ADMIN_BASE_URL` 时自动推导 |
+| `ADMIN_BASE_URL` | 空 | 管理台根地址，用于生成绑定链接；设置 `ITES_ADMIN_HOST` 或从 `.env` 推导 |
+| `PUBLIC_BASE_URL` | 空 | 主站根地址，用于生成草稿预览链接；`ites` 默认按 `ITES_PUBLIC_HOST` 或 `.env` 现有值推导 |
 | `SESSION_IDLE_MINUTES` | `30` | 会话空闲超时 |
 | `SESSION_ABSOLUTE_HOURS` | `12` | 会话绝对超时 |
 | `FLASK_DEBUG` | 未设置 | 生产环境不要开启 |
