@@ -56,7 +56,22 @@ class StaticPathConverter(PathConverter):
 
 
 def create_app(test_config: dict | None = None) -> Flask:
-    app = Flask(__name__, instance_relative_config=True, static_folder=None)
+    instance_path = ""
+    if test_config:
+        instance_path = str(test_config.get("INSTANCE_PATH", "") or "").strip()
+    instance_path = instance_path or os.environ.get("ITES_INSTANCE_PATH", "").strip()
+    if instance_path:
+        if not os.path.isabs(instance_path):
+            raise RuntimeError(
+                f"ITES_INSTANCE_PATH 必须是绝对路径（当前: {instance_path}）"
+            )
+        instance_path = str(Path(instance_path).expanduser())
+    app = Flask(
+        __name__,
+        instance_relative_config=True,
+        instance_path=instance_path or None,
+        static_folder=None,
+    )
     app.json.ensure_ascii = False
 
     auto_migrate = str(os.environ.get("AUTO_MIGRATE", "1")).strip().lower() not in {
@@ -99,8 +114,23 @@ def create_app(test_config: dict | None = None) -> Flask:
     if test_config:
         app.config.update(test_config)
 
-    # 上传目录将来放 instance/uploads；数据库由 PostgreSQL 托管。
-    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+    # 上传文件与运行时数据目录；生产环境通过 ITES_INSTANCE_PATH 指向可写目录。
+    instance_dir = Path(app.instance_path)
+    uploads_dir = instance_dir / "uploads"
+    try:
+        instance_dir.mkdir(parents=True, exist_ok=True)
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"无法创建 ITES 实例目录 {instance_dir}（{exc}）；"
+            "请把 ITES_INSTANCE_PATH 指向服务用户可写的目录"
+        ) from exc
+    if not os.access(uploads_dir, os.W_OK):
+        raise RuntimeError(
+            f"ITES 上传目录不可写: {uploads_dir}；"
+            "请修正目录权限或设置 ITES_INSTANCE_PATH"
+        )
+    app.logger.info("instance path: %s", instance_dir)
 
     db.init_app(app)
     app.cli.add_command(admin_cli)
