@@ -1,0 +1,38 @@
+# ITES 生产环境部署配置
+# 由 `sudo ites init production` 渲染到 /etc/ites/ites.conf（权限 600）
+#
+# 本文件只给 ites 读取；应用侧变量在项目根 .env，由同一次 init 生成。
+# 如需复用已有密钥，可在执行 init 前设置 ITES_SECRET_KEY / ITES_DATABASE_URL。
+
+ITES_PROFILE=production
+
+# ---------- 项目与运行身份 ----------
+ITES_ROOT='@ROOT@'
+ITES_USER='@USER@'
+
+# ---------- 站点与部署 ----------
+ITES_SITE='@SITE@'
+ITES_WEB_ROOT='@WEB_ROOT@'
+ITES_DEPLOY_MODE=copy
+ITES_PORT='@BACKEND_PORT@'
+ITES_WORKERS='@WORKERS@'
+
+# ---------- PostgreSQL ----------
+ITES_DATABASE_URL='@DB_URL@'
+
+# ---------- 管理台鉴权 ----------
+ITES_SECRET_KEY='@SECRET_KEY@'
+ITES_WEBAUTHN_RP_ID='@RP_ID@'
+ITES_WEBAUTHN_RP_NAME='ITES 管理台'
+ITES_WEBAUTHN_ORIGINS='@ORIGINS@'
+ITES_ADMIN_BASE_URL='@ADMIN_BASE_URL@'
+ITES_PUBLIC_BASE_URL='@PUBLIC_BASE_URL@'
+ITES_SESSION_IDLE_MINUTES=30
+ITES_SESSION_ABSOLUTE_HOURS=12
+ITES_SESSION_COOKIE_SECURE=1
+
+# ---------- 管理台 vhost（Cloudflare Tunnel 回源） ----------
+ITES_ADMIN_HOST='@ADMIN_HOST@'
+ITES_ADMIN_PORT='@ADMIN_PORT@'
+ITES_ADMIN_CONF_NAME=ites-admin.conf
+ITES_PUBLIC_HOST='@PUBLIC_HOST@'

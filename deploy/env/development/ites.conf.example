@@ -1,0 +1,36 @@
+# ITES 开发环境配置
+# 由 `sudo ites init development` 渲染到 /etc/ites/ites.conf（权限 600）
+#
+# 开发环境不安装管理台 vhost：管理台通过 Vite 的
+# http://localhost:5173/console-9f3c2a7e 访问，/api 代理到后端。
+
+ITES_PROFILE=development
+
+# ---------- 项目与运行身份 ----------
+ITES_ROOT='@ROOT@'
+ITES_USER='@USER@'
+
+# ---------- 本地运行 ----------
+ITES_DEPLOY_MODE=inplace
+ITES_WEB_ROOT='@WEB_ROOT@'
+ITES_PORT='@BACKEND_PORT@'
+ITES_WORKERS='@WORKERS@'
+
+# ---------- PostgreSQL（开发库） ----------
+ITES_DATABASE_URL='@DB_URL@'
+
+# ---------- 管理台鉴权（本地 HTTP） ----------
+ITES_SECRET_KEY='@SECRET_KEY@'
+ITES_WEBAUTHN_RP_ID='@RP_ID@'
+ITES_WEBAUTHN_RP_NAME='ITES 管理台（开发）'
+ITES_WEBAUTHN_ORIGINS='@ORIGINS@'
+ITES_ADMIN_BASE_URL='@ADMIN_BASE_URL@'
+ITES_PUBLIC_BASE_URL='@PUBLIC_BASE_URL@'
+ITES_SESSION_IDLE_MINUTES=30
+ITES_SESSION_ABSOLUTE_HOURS=12
+ITES_SESSION_COOKIE_SECURE=0
+
+# ---------- 管理台 vhost ----------
+# 开发环境留空：不生成 ites-admin.conf，不走 Cloudflare Tunnel
+# ITES_ADMIN_HOST=
+# ITES_ADMIN_PORT=8080
