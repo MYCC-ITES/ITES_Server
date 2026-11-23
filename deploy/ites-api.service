@@ -15,6 +15,10 @@ Restart=always
 RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
+# systemd 创建 /var/lib/ites-server 并赋予 User/Group 所有权；
+# 应用把上传文件写到 ITES_INSTANCE_PATH/uploads。
+StateDirectory=ites-server
+Environment="ITES_INSTANCE_PATH=/var/lib/ites-server/instance"
 ProtectSystem=full
 ReadWritePaths=/var/lib/ites-server
 UMask=0027

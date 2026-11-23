@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 
 from backend import create_app
 
@@ -11,12 +13,15 @@ class ApiTestCase(unittest.TestCase):
         self.dsn = os.environ.get("TEST_DATABASE_URL", "")
         if not self.dsn:
             self.skipTest("TEST_DATABASE_URL 未设置")
+        self._instance_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._instance_dir.cleanup)
         self.app = create_app(
             {
                 "TESTING": True,
                 "DATABASE_URL": self.dsn,
                 "AUTO_MIGRATE": True,
                 "ADMIN_BASE_URL": "https://admin-panel.example.test",
+                "INSTANCE_PATH": self._instance_dir.name,
             }
         )
         self.client = self.app.test_client()
@@ -79,6 +84,14 @@ class ApiTestCase(unittest.TestCase):
         response = self.client.get("/no-such-page")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_uploads_route_uses_configured_instance_path(self) -> None:
+        self.assertEqual(Path(self.app.instance_path), Path(self._instance_dir.name))
+        target = Path(self.app.instance_path) / "uploads" / "route-test.png"
+        target.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8)
+        response = self.client.get("/uploads/route-test.png")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "image/png")
 
     def test_works_list_and_detail(self) -> None:
         payload = self.client.get("/api/works").get_json()["data"]
