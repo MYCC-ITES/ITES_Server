@@ -424,6 +424,39 @@ cd frontend
 npm run build
 ```
 
+## 持续集成
+
+GitHub Actions 在推送 `main` 和 Pull Request 时运行两条工作流：
+
+- `CI`：先构建前端并上传 `frontend/dist`，再在 PostgreSQL 18 服务上运行后端单元测试
+- `Lint`：Ruff（Python 静态检查 + 格式）、ESLint + Prettier（前端 JS / CSS）、ShellCheck（`ites` 脚本）
+
+后端测试会读取已构建的 `frontend/dist`（部分页面断言依赖它），本地运行前先构建前端：
+
+```bash
+cd frontend && npm ci && npm run build && cd ..
+
+TEST_DATABASE_URL=postgresql://ites_app:密码@127.0.0.1:5432/ites_test \
+  .venv/bin/python -m unittest discover -s backend/tests -t . -v
+```
+
+本地执行与 CI 相同的风格检查：
+
+```bash
+python -m pip install ruff==0.17.6
+ruff check . && ruff format --check .
+
+cd frontend
+npm ci
+npm run lint
+npm run format:check   # 自动修复：npm run format
+cd ..
+
+shellcheck --severity=warning ites
+```
+
+建议在 GitHub 分支保护中把 `Frontend build`、`Backend tests`、`Python (Ruff)`、`Frontend (ESLint + Prettier)`、`Shell (ShellCheck)` 设为必需检查。
+
 ## 设计系统
 
 - 设计 token 位于 `frontend/src/styles/tokens.css`
