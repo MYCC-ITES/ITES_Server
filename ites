@@ -209,6 +209,7 @@ fi
 ADMIN_PORT="${ITES_ADMIN_PORT:-8080}"
 ADMIN_CONF_NAME="${ITES_ADMIN_CONF_NAME:-ites-admin.conf}"
 PROFILE="${ITES_PROFILE:-}"
+ADMIN_HOST_INFERRED=0
 PUBLIC_HOST=""
 
 case "$PORT" in
@@ -529,13 +530,26 @@ resolve_site_and_web_root() {
             *.conf) ;;
             *) die "ITES_ADMIN_CONF_NAME 必须以 .conf 结尾（当前: $ADMIN_CONF_NAME）" ;;
         esac
-        [ -n "$WEB_ROOT" ] || die "设置 ITES_ADMIN_HOST 需要先确定站点根（ITES_WEB_ROOT / ITES_SITE）"
-        [ "$ADMIN_HOST" != "$SITE" ] || die "ITES_ADMIN_HOST 不能与 ITES_SITE 相同"
+        if [ -z "$WEB_ROOT" ]; then
+            if [ "${CMD:-}" = "nginx" ]; then
+                die "设置 ITES_ADMIN_HOST 需要先确定站点根（ITES_WEB_ROOT / ITES_SITE）"
+            fi
+            if [ "${ADMIN_HOST_INFERRED:-0}" -eq 1 ]; then
+                warn "已从应用配置推导管理台域名 $ADMIN_HOST，但未确定站点根；当前命令跳过管理台 vhost 检查"
+            else
+                warn "管理台域名 $ADMIN_HOST 已配置，但站点根未知；当前命令跳过管理台 vhost 检查"
+            fi
+        fi
+        if [ -n "$SITE" ] && [ "$ADMIN_HOST" = "$SITE" ]; then
+            die "ITES_ADMIN_HOST 不能与 ITES_SITE 相同"
+        fi
         PUBLIC_HOST="${ITES_PUBLIC_HOST:-${SITE:-}}"
         PUBLIC_HOST="${PUBLIC_HOST#http://}"
         PUBLIC_HOST="${PUBLIC_HOST#https://}"
         PUBLIC_HOST="${PUBLIC_HOST%%/*}"
-        [ -n "$PUBLIC_HOST" ] || die "无法确定公开站域名，请设置 ITES_PUBLIC_HOST"
+        if [ -n "$WEB_ROOT" ] && [ -z "$PUBLIC_HOST" ]; then
+            die "无法确定公开站域名，请设置 ITES_PUBLIC_HOST"
+        fi
     fi
 }
 
@@ -819,7 +833,7 @@ sync_app_env() {
     fi
 
     local env_db env_secret env_rp_id env_rp_name env_origins env_admin env_public
-    local env_idle env_abs env_cookie
+    local env_idle env_abs env_cookie env_automigrate
     env_db="$(read_env_value "$target" DATABASE_URL || true)"
     env_secret="$(read_env_value "$target" SECRET_KEY || true)"
     env_rp_id="$(read_env_value "$target" WEBAUTHN_RP_ID || true)"
@@ -830,6 +844,7 @@ sync_app_env() {
     env_idle="$(read_env_value "$target" SESSION_IDLE_MINUTES || true)"
     env_abs="$(read_env_value "$target" SESSION_ABSOLUTE_HOURS || true)"
     env_cookie="$(read_env_value "$target" SESSION_COOKIE_SECURE || true)"
+    env_automigrate="$(read_env_value "$target" AUTO_MIGRATE || true)"
 
     local db secret rp_id rp_name origins admin public idle abs cookie
     db="${ITES_DATABASE_URL:-$env_db}"
@@ -864,6 +879,7 @@ sync_app_env() {
     [ -n "$cookie" ] || cookie="$SESSION_COOKIE_SECURE"
     local cookie_name="admin_session"
     [ "$cookie" = "1" ] && cookie_name="__Host-admin_session"
+    local automigrate="${env_automigrate:-1}"
 
     if [ -n "$rp_id" ] && [ -n "$origins" ]; then
         local _origin _host _bad=0 _origins=()
@@ -906,6 +922,7 @@ sync_app_env() {
         printf 'SESSION_ABSOLUTE_HOURS=%s\n' "$abs"
         printf 'SESSION_COOKIE_SECURE=%s\n' "$cookie"
         printf 'ADMIN_COOKIE_NAME=%s\n' "$cookie_name"
+        printf 'AUTO_MIGRATE=%s\n' "$automigrate"
     } >"$meta"
     if ! python3 - "$tmp" "$meta" <<'PY'
 import json
@@ -918,7 +935,7 @@ for line in open(meta, encoding="utf-8"):
     key, sep, value = line.rstrip("\n").partition("=")
     if sep and value:
         values[key] = value
-lines = ["# >>> ites managed (do not edit) >>>", "AUTO_MIGRATE=1"]
+lines = ["# >>> ites managed (do not edit) >>>", "AUTO_MIGRATE=%s" % values.pop("AUTO_MIGRATE", "1")]
 for key, value in values.items():
     lines.append("%s=%s" % (key, json.dumps(value, ensure_ascii=False)))
 lines.append("# <<< ites managed <<<")
@@ -1841,7 +1858,7 @@ gen_token_hex() {
         value="$(openssl rand -hex "$bytes" 2>/dev/null || true)"
     fi
     if [ -z "$value" ]; then
-        value="$(head -c "$((bytes * 2))" /dev/urandom | od -An -tx1 | tr -d ' \n')"
+        value="$(head -c "$bytes" /dev/urandom | od -An -tx1 | tr -d ' \n')"
     fi
     printf '%s\n' "$value"
 }
@@ -1899,7 +1916,10 @@ http_status() {
     if [ -n "$host" ]; then
         args+=(-H "Host: $host")
     fi
-    curl "${args[@]}" "$url" 2>/dev/null || printf '000'
+    local code
+    code="$(curl "${args[@]}" "$url" 2>/dev/null || true)"
+    [ -n "$code" ] || code="000"
+    printf '%s' "$code"
 }
 
 cloudflared_ingress() {
@@ -1935,50 +1955,85 @@ latest_migration_version() {
         | tail -n 1
 }
 
-# 没有 /etc/ites/ites.conf 时，把项目 .env 当作部署配置的兜底来源。
+# 项目 .env 与 /etc/ites-server.env 都可以作为应用配置兜底来源。
 # 显式的 ITES_* 变量/配置文件优先级始终更高。
+env_fallback_value() {
+    local key="$1" f v
+    for f in "$ROOT/.env" /etc/ites-server.env; do
+        [ -r "$f" ] || continue
+        v="$(read_env_value "$f" "$key" || true)"
+        if [ -n "$v" ]; then
+            printf '%s\n' "$v"
+            return 0
+        fi
+    done
+    return 1
+}
+
+doctor_app_value() {
+    local key="$1" v
+    v="$(env_fallback_value "$key" || true)"
+    if [ -n "$v" ]; then
+        printf '%s\n' "$v"
+        return 0
+    fi
+    case "$key" in
+        DATABASE_URL) printf '%s\n' "${ITES_DATABASE_URL:-}" ;;
+        SECRET_KEY) printf '%s\n' "${ITES_SECRET_KEY:-${APP_SECRET_KEY:-}}" ;;
+        WEBAUTHN_RP_ID) printf '%s\n' "${ITES_WEBAUTHN_RP_ID:-${WEBAUTHN_RP_ID:-}}" ;;
+        WEBAUTHN_RP_NAME) printf '%s\n' "${ITES_WEBAUTHN_RP_NAME:-${WEBAUTHN_RP_NAME:-}}" ;;
+        WEBAUTHN_ORIGINS) printf '%s\n' "${ITES_WEBAUTHN_ORIGINS:-${WEBAUTHN_ORIGINS:-}}" ;;
+        ADMIN_BASE_URL) printf '%s\n' "${ITES_ADMIN_BASE_URL:-${ADMIN_BASE_URL:-}}" ;;
+        PUBLIC_BASE_URL) printf '%s\n' "${ITES_PUBLIC_BASE_URL:-${PUBLIC_BASE_URL:-}}" ;;
+        SESSION_COOKIE_SECURE) printf '%s\n' "${ITES_SESSION_COOKIE_SECURE:-${SESSION_COOKIE_SECURE:-}}" ;;
+        SESSION_IDLE_MINUTES) printf '%s\n' "${ITES_SESSION_IDLE_MINUTES:-${SESSION_IDLE_MINUTES:-}}" ;;
+        SESSION_ABSOLUTE_HOURS) printf '%s\n' "${ITES_SESSION_ABSOLUTE_HOURS:-${SESSION_ABSOLUTE_HOURS:-}}" ;;
+        AUTO_MIGRATE) printf '%s\n' "${AUTO_MIGRATE:-1}" ;;
+        ADMIN_COOKIE_NAME) printf '%s\n' "${ADMIN_COOKIE_NAME:-}" ;;
+    esac
+}
+
 load_env_fallback() {
     [ -n "${ROOT:-}" ] || return 0
-    local f="$ROOT/.env" v
-    [ -r "$f" ] || return 0
+    local v
 
     if [ -z "${ITES_SECRET_KEY:-}" ]; then
-        v="$(read_env_value "$f" SECRET_KEY || true)"
+        v="$(env_fallback_value SECRET_KEY || true)"
         [ -n "$v" ] && APP_SECRET_KEY="$v"
     fi
     if [ -z "${ITES_WEBAUTHN_RP_ID:-}" ]; then
-        v="$(read_env_value "$f" WEBAUTHN_RP_ID || true)"
+        v="$(env_fallback_value WEBAUTHN_RP_ID || true)"
         [ -n "$v" ] && WEBAUTHN_RP_ID="$v"
     fi
     if [ -z "${ITES_WEBAUTHN_RP_NAME:-}" ]; then
-        v="$(read_env_value "$f" WEBAUTHN_RP_NAME || true)"
+        v="$(env_fallback_value WEBAUTHN_RP_NAME || true)"
         [ -n "$v" ] && WEBAUTHN_RP_NAME="$v"
     fi
-    # 显式 ITES_ADMIN_HOST 已经推导出 base/origins，不再让 .env 覆盖。
+    # 显式 ITES_ADMIN_HOST 已经推导出 base/origins，不再让应用 .env 覆盖。
     if [ -z "${ITES_ADMIN_HOST:-}" ]; then
         if [ -z "${ITES_WEBAUTHN_ORIGINS:-}" ]; then
-            v="$(read_env_value "$f" WEBAUTHN_ORIGINS || true)"
+            v="$(env_fallback_value WEBAUTHN_ORIGINS || true)"
             [ -n "$v" ] && WEBAUTHN_ORIGINS="$v"
         fi
         if [ -z "${ITES_ADMIN_BASE_URL:-}" ]; then
-            v="$(read_env_value "$f" ADMIN_BASE_URL || true)"
+            v="$(env_fallback_value ADMIN_BASE_URL || true)"
             [ -n "$v" ] && ADMIN_BASE_URL="$v"
         fi
     fi
     if [ -z "${ITES_PUBLIC_BASE_URL:-}" ]; then
-        v="$(read_env_value "$f" PUBLIC_BASE_URL || true)"
+        v="$(env_fallback_value PUBLIC_BASE_URL || true)"
         [ -n "$v" ] && PUBLIC_BASE_URL="$v"
     fi
     if [ -z "${ITES_SESSION_IDLE_MINUTES:-}" ]; then
-        v="$(read_env_value "$f" SESSION_IDLE_MINUTES || true)"
+        v="$(env_fallback_value SESSION_IDLE_MINUTES || true)"
         [ -n "$v" ] && SESSION_IDLE_MINUTES="$v"
     fi
     if [ -z "${ITES_SESSION_ABSOLUTE_HOURS:-}" ]; then
-        v="$(read_env_value "$f" SESSION_ABSOLUTE_HOURS || true)"
+        v="$(env_fallback_value SESSION_ABSOLUTE_HOURS || true)"
         [ -n "$v" ] && SESSION_ABSOLUTE_HOURS="$v"
     fi
     if [ -z "${ITES_SESSION_COOKIE_SECURE:-}" ]; then
-        v="$(read_env_value "$f" SESSION_COOKIE_SECURE || true)"
+        v="$(env_fallback_value SESSION_COOKIE_SECURE || true)"
         [ -n "$v" ] && SESSION_COOKIE_SECURE="$v"
     fi
 
@@ -2008,6 +2063,9 @@ load_env_fallback() {
             ADMIN_HOST="$(url_host "$ADMIN_BASE_URL")"
         elif [ -n "${WEBAUTHN_ORIGINS:-}" ]; then
             ADMIN_HOST="$(url_host "${WEBAUTHN_ORIGINS%%,*}")"
+        fi
+        if [ -n "${ADMIN_HOST:-}" ]; then
+            ADMIN_HOST_INFERRED=1
         fi
     fi
     if [ -n "${ADMIN_HOST:-}" ]; then
@@ -2056,26 +2114,6 @@ try:
             print(conn.execute("select count(*) as n from messages").fetchone()["n"])
         except psycopg.errors.UndefinedTable:
             print("uninitialized")
-except Exception:
-    print("?")
-PY
-}
-
-db_admin_count() {
-    local url="$1"
-    [ -n "$url" ] || {
-        printf '?\n'
-        return 0
-    }
-    local py="${PY:-python3}"
-    "$py" - "$url" <<'PY' 2>/dev/null || printf '?\n'
-import sys
-
-import psycopg
-
-try:
-    with psycopg.connect(sys.argv[1]) as conn:
-        print(conn.execute("select count(*) from admins").fetchone()[0])
 except Exception:
     print("?")
 PY
@@ -2195,6 +2233,17 @@ cmd_init() {
     esac
     [ "$dry_run" -eq 1 ] || require_root
 
+    local source_profile="${ITES_PROFILE:-}"
+    if [ -z "$source_profile" ] && [ -f "$ITES_CONFIG" ]; then
+        source_profile="${PROFILE:-}"
+    fi
+    local same_profile=1
+    if [ -n "$source_profile" ] && [ "$source_profile" != "$profile" ]; then
+        same_profile=0
+        warn "当前配置属于 ${source_profile}，与目标环境 $profile 不一致；本次 init 将忽略旧 ITES_* 值并使用目标环境默认值"
+    fi
+    debug_log "init profile=$profile source_profile=${source_profile:-未识别} same=$same_profile"
+
     local template_dir="$ROOT/deploy/env/$profile"
     local ites_template="$template_dir/ites.conf.example"
     local env_template="$template_dir/app.env.example"
@@ -2206,24 +2255,41 @@ cmd_init() {
     local origins="" admin_base="" public_base="" cookie_secure="" cookie_name=""
     local default_db="" default_secret=""
     default_secret="$(gen_token_hex 32)"
+
+    local reuse_site="" reuse_web_root="" reuse_admin_host="" reuse_admin_port=""
+    local reuse_backend_port="" reuse_workers="" reuse_db="" reuse_secret=""
+    local reuse_rp_id="" reuse_origins=""
+    if [ "$same_profile" -eq 1 ]; then
+        reuse_site="${ITES_SITE:-${SITE:-}}"
+        reuse_web_root="${ITES_WEB_ROOT:-${WEB_ROOT:-}}"
+        reuse_admin_host="${ITES_ADMIN_HOST:-}"
+        reuse_admin_port="${ITES_ADMIN_PORT:-}"
+        reuse_backend_port="${ITES_PORT:-}"
+        reuse_workers="${ITES_WORKERS:-}"
+        reuse_db="${ITES_DATABASE_URL:-}"
+        reuse_secret="${ITES_SECRET_KEY:-}"
+        reuse_rp_id="${ITES_WEBAUTHN_RP_ID:-}"
+        reuse_origins="${ITES_WEBAUTHN_ORIGINS:-}"
+    fi
+
     if [ "$profile" = "production" ]; then
-        site="$(prompt_value '公开站域名' "${ITES_SITE:-${SITE:-www.mycc-ites.top}}")"
+        site="$(prompt_value '公开站域名' "${reuse_site:-www.mycc-ites.top}")"
         site="$(url_host "$site")"
         [ -n "$site" ] || die "公开站域名不能为空"
         public_host="$site"
-        web_root="$(prompt_value '站点根目录' "${ITES_WEB_ROOT:-${WEB_ROOT:-/www/wwwroot/$site}}")"
-        admin_host="$(prompt_value '管理台域名' "${ITES_ADMIN_HOST:-$(default_admin_host "$site")}")"
+        web_root="$(prompt_value '站点根目录' "${reuse_web_root:-/www/wwwroot/$site}")"
+        admin_host="$(prompt_value '管理台域名' "${reuse_admin_host:-$(default_admin_host "$site")}")"
         admin_host="$(url_host "$admin_host")"
         [ -n "$admin_host" ] || die "管理台域名不能为空"
-        admin_port="$(prompt_value '管理台回源端口' "${ITES_ADMIN_PORT:-8080}")"
-        backend_port="$(prompt_value '后端端口' "${ITES_PORT:-8000}")"
-        workers="$(prompt_value 'gunicorn workers' "${ITES_WORKERS:-3}")"
+        admin_port="$(prompt_value '管理台回源端口' "${reuse_admin_port:-8080}")"
+        backend_port="$(prompt_value '后端端口' "${reuse_backend_port:-8000}")"
+        workers="$(prompt_value 'gunicorn workers' "${reuse_workers:-3}")"
         default_db="postgresql://ites_app:$(gen_token_hex 16)@127.0.0.1:5432/ites"
-        db_url="$(prompt_value 'PostgreSQL 连接串' "${ITES_DATABASE_URL:-$default_db}")"
-        secret="$(prompt_value 'SECRET_KEY（回车自动生成）' "${ITES_SECRET_KEY:-}")"
+        db_url="$(prompt_value 'PostgreSQL 连接串' "${reuse_db:-$default_db}")"
+        secret="$(prompt_value 'SECRET_KEY（回车自动生成）' "${reuse_secret:-}")"
         [ -n "$secret" ] || secret="$default_secret"
-        rp_id="$(prompt_value 'WebAuthn RP ID' "${ITES_WEBAUTHN_RP_ID:-$(default_rp_id "$admin_host")}")"
-        origins="$(prompt_value '允许的 Origin（逗号分隔）' "${ITES_WEBAUTHN_ORIGINS:-https://$admin_host}")"
+        rp_id="$(prompt_value 'WebAuthn RP ID' "${reuse_rp_id:-$(default_rp_id "$admin_host")}")"
+        origins="$(prompt_value '允许的 Origin（逗号分隔）' "${reuse_origins:-https://$admin_host}")"
         admin_base="https://$admin_host"
         public_base="https://$public_host"
         cookie_secure=1
@@ -2234,11 +2300,11 @@ cmd_init() {
         web_root="$ROOT/frontend/dist"
         admin_host=""
         admin_port=""
-        backend_port="$(prompt_value 'Flask 后端端口' "${ITES_PORT:-5000}")"
+        backend_port="$(prompt_value 'Flask 后端端口' "${reuse_backend_port:-5000}")"
         workers=1
         default_db="postgresql://ites_app:$(gen_token_hex 16)@127.0.0.1:5432/ites_dev"
-        db_url="$(prompt_value 'PostgreSQL 连接串' "${ITES_DATABASE_URL:-$default_db}")"
-        secret="$(prompt_value 'SECRET_KEY（回车自动生成）' "${ITES_SECRET_KEY:-}")"
+        db_url="$(prompt_value 'PostgreSQL 连接串' "${reuse_db:-$default_db}")"
+        secret="$(prompt_value 'SECRET_KEY（回车自动生成）' "${reuse_secret:-}")"
         [ -n "$secret" ] || secret="$default_secret"
         rp_id="localhost"
         origins="http://localhost:5173"
@@ -2325,21 +2391,23 @@ cmd_init() {
         die "$env_out 已存在；确认覆盖请加 --force（会先备份）"
     fi
 
-    local ts backup_dir
-    ts="$(date +%Y%m%d-%H%M%S)-$$"
-    backup_dir="$BACKUP_DIR/init-$ts"
-    mkdir -p "$backup_dir" || {
-        rm -f "$tmp_ites" "$tmp_env"
-        die "无法创建备份目录 $backup_dir"
-    }
-    chmod 700 "$backup_dir" 2>/dev/null || true
-    if [ -f "$ites_out" ] && ! cp -p "$ites_out" "$backup_dir/ites.conf"; then
-        rm -f "$tmp_ites" "$tmp_env"
-        die "备份 $ites_out 失败"
-    fi
-    if [ -f "$env_out" ] && ! cp -p "$env_out" "$backup_dir/app.env"; then
-        rm -f "$tmp_ites" "$tmp_env"
-        die "备份 $env_out 失败"
+    local ts="" backup_dir=""
+    if [ -f "$ites_out" ] || [ -f "$env_out" ]; then
+        ts="$(date +%Y%m%d-%H%M%S)-$$"
+        backup_dir="$BACKUP_DIR/init-$ts"
+        mkdir -p "$backup_dir" || {
+            rm -f "$tmp_ites" "$tmp_env"
+            die "无法创建备份目录 $backup_dir"
+        }
+        chmod 700 "$backup_dir" 2>/dev/null || true
+        if [ -f "$ites_out" ] && ! cp -p "$ites_out" "$backup_dir/ites.conf"; then
+            rm -f "$tmp_ites" "$tmp_env"
+            die "备份 $ites_out 失败"
+        fi
+        if [ -f "$env_out" ] && ! cp -p "$env_out" "$backup_dir/app.env"; then
+            rm -f "$tmp_ites" "$tmp_env"
+            die "备份 $env_out 失败"
+        fi
     fi
 
     mkdir -p "$(dirname "$ites_out")" || {
@@ -2353,7 +2421,7 @@ cmd_init() {
     chmod 600 "$ites_out" 2>/dev/null || true
     chown root:root "$ites_out" 2>/dev/null || true
     cp "$tmp_env" "$env_out" || {
-        if [ -f "$backup_dir/ites.conf" ]; then
+        if [ -n "$backup_dir" ] && [ -f "$backup_dir/ites.conf" ]; then
             cp -p "$backup_dir/ites.conf" "$ites_out" 2>/dev/null || true
         else
             rm -f "$ites_out"
@@ -2367,7 +2435,9 @@ cmd_init() {
 
     echo "[ites] 已写入 $ites_out"
     echo "[ites] 已写入 $env_out"
-    echo "[ites] 配置备份目录：$backup_dir"
+    if [ -n "$backup_dir" ]; then
+        echo "[ites] 配置备份目录：$backup_dir"
+    fi
     echo "[ites] 下一步："
     if [ "$profile" = "production" ]; then
         echo "  sudo ites nginx"
@@ -2834,7 +2904,7 @@ cmd_doctor() {
     fi
 
     # ---------- 配置文件与 .env 完整性 ----------
-    local env_file="$ROOT/.env" env_mode="" env_owner=""
+    local env_file="$ROOT/.env" env_mode="" env_owner="" env_label=".env"
     if [ -f "$env_file" ]; then
         ok ".env 存在: $env_file"
         env_mode="$(stat -c '%a' "$env_file" 2>/dev/null || true)"
@@ -2848,8 +2918,12 @@ cmd_doctor() {
             warn ".env 属主为 $env_owner（建议 $ITES_USER）"
         fi
     else
-        fail ".env 不存在（可运行 sudo ites init production|development）"
-        doctor_fail=$((doctor_fail + 1))
+        env_label="应用配置"
+        if [ -r /etc/ites-server.env ]; then
+            warn ".env 不存在；使用 /etc/ites-server.env 作为应用配置源"
+        else
+            warn ".env 不存在；使用 ites 配置/环境变量作为应用配置源"
+        fi
     fi
     if [ -f "$ITES_CONFIG" ]; then
         local cfg_mode
@@ -2865,77 +2939,81 @@ cmd_doctor() {
 
     local required_key required_value
     for required_key in SECRET_KEY DATABASE_URL WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ADMIN_BASE_URL; do
-        required_value="$(read_env_value "$env_file" "$required_key" || true)"
+        required_value="$(doctor_app_value "$required_key")"
         if [ -z "$required_value" ]; then
-            fail ".env 缺少 $required_key"
+            fail "$env_label 缺少 $required_key"
             doctor_fail=$((doctor_fail + 1))
             continue
         fi
         case "$required_value" in
             *change-me*|*CHANGE_ME*|*'<...>'*|*'替换'*)
-                fail ".env 中 $required_key 仍是示例值"
+                fail "$env_label 中 $required_key 仍是示例值"
                 doctor_fail=$((doctor_fail + 1))
                 ;;
         esac
     done
     for required_key in WEBAUTHN_RP_NAME PUBLIC_BASE_URL; do
-        required_value="$(read_env_value "$env_file" "$required_key" || true)"
+        required_value="$(doctor_app_value "$required_key")"
         if [ -z "$required_value" ]; then
-            warn ".env 缺少 $required_key（应用有默认值/预览链接可能不可用）"
+            warn "$env_label 缺少 $required_key（应用有默认值/预览链接可能不可用）"
             continue
         fi
         case "$required_value" in
             *change-me*|*CHANGE_ME*|*'<...>'*|*'替换'*)
-                warn ".env 中 $required_key 仍是示例值"
+                warn "$env_label 中 $required_key 仍是示例值"
                 ;;
         esac
     done
 
     local env_secret env_db
-    env_secret="$(read_env_value "$env_file" SECRET_KEY || true)"
+    env_secret="$(doctor_app_value SECRET_KEY)"
     if [ -n "$env_secret" ] && [ "${#env_secret}" -lt 32 ]; then
         fail "SECRET_KEY 长度不足 32（当前 ${#env_secret}）"
         doctor_fail=$((doctor_fail + 1))
     fi
-    env_db="$(read_env_value "$env_file" DATABASE_URL || true)"
+    env_db="$(doctor_app_value DATABASE_URL)"
     case "$env_db" in
         postgresql://*|postgres://*) ;;
         '') ;;
         *) fail "DATABASE_URL 不是 PostgreSQL 连接串"; doctor_fail=$((doctor_fail + 1)) ;;
     esac
 
-    # ites.conf 与 .env 的关键值必须一致，避免“工具一套、应用一套”。
-    local pair_key pair_expected pair_actual
-    for pair_key in DATABASE_URL SECRET_KEY WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ADMIN_BASE_URL PUBLIC_BASE_URL SESSION_COOKIE_SECURE; do
-        case "$pair_key" in
-            DATABASE_URL) pair_expected="${ITES_DATABASE_URL:-}" ;;
-            SECRET_KEY) pair_expected="${ITES_SECRET_KEY:-}" ;;
-            WEBAUTHN_RP_ID) pair_expected="${ITES_WEBAUTHN_RP_ID:-}" ;;
-            WEBAUTHN_ORIGINS) pair_expected="${ITES_WEBAUTHN_ORIGINS:-}" ;;
-            ADMIN_BASE_URL) pair_expected="${ITES_ADMIN_BASE_URL:-}" ;;
-            PUBLIC_BASE_URL) pair_expected="${ITES_PUBLIC_BASE_URL:-}" ;;
-            SESSION_COOKIE_SECURE) pair_expected="${ITES_SESSION_COOKIE_SECURE:-}" ;;
-        esac
-        [ -n "$pair_expected" ] || continue
-        pair_actual="$(read_env_value "$env_file" "$pair_key" || true)"
-        if [ "$pair_actual" != "$pair_expected" ]; then
-            fail "ITES 配置与 .env 不一致：$pair_key（ites=$pair_expected, .env=$pair_actual）"
-            doctor_fail=$((doctor_fail + 1))
+    if [ -f "$env_file" ]; then
+        # ites.conf 与 .env 的关键值必须一致，避免“工具一套、应用一套”。
+        local pair_key pair_expected pair_actual
+        for pair_key in DATABASE_URL SECRET_KEY WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ADMIN_BASE_URL PUBLIC_BASE_URL SESSION_COOKIE_SECURE; do
+            case "$pair_key" in
+                DATABASE_URL) pair_expected="${ITES_DATABASE_URL:-}" ;;
+                SECRET_KEY) pair_expected="${ITES_SECRET_KEY:-}" ;;
+                WEBAUTHN_RP_ID) pair_expected="${ITES_WEBAUTHN_RP_ID:-}" ;;
+                WEBAUTHN_ORIGINS) pair_expected="${ITES_WEBAUTHN_ORIGINS:-}" ;;
+                ADMIN_BASE_URL) pair_expected="${ITES_ADMIN_BASE_URL:-}" ;;
+                PUBLIC_BASE_URL) pair_expected="${ITES_PUBLIC_BASE_URL:-}" ;;
+                SESSION_COOKIE_SECURE) pair_expected="${ITES_SESSION_COOKIE_SECURE:-}" ;;
+            esac
+            [ -n "$pair_expected" ] || continue
+            pair_actual="$(read_env_value "$env_file" "$pair_key" || true)"
+            if [ "$pair_actual" != "$pair_expected" ]; then
+                fail "ITES 配置与 .env 不一致：$pair_key（ites=$pair_expected, .env=$pair_actual）"
+                doctor_fail=$((doctor_fail + 1))
+            fi
+        done
+        if [ -n "${ITES_ADMIN_HOST:-}" ]; then
+            pair_actual="$(url_host "$(read_env_value "$env_file" ADMIN_BASE_URL || true)")"
+            if [ -n "$pair_actual" ] && [ "$pair_actual" != "$ITES_ADMIN_HOST" ]; then
+                fail "ITES_ADMIN_HOST=$ITES_ADMIN_HOST 与 .env ADMIN_BASE_URL 主机 $pair_actual 不一致"
+                doctor_fail=$((doctor_fail + 1))
+            fi
         fi
-    done
-    if [ -n "${ITES_ADMIN_HOST:-}" ] && [ -f "$env_file" ]; then
-        pair_actual="$(url_host "$(read_env_value "$env_file" ADMIN_BASE_URL || true)")"
-        if [ -n "$pair_actual" ] && [ "$pair_actual" != "$ITES_ADMIN_HOST" ]; then
-            fail "ITES_ADMIN_HOST=$ITES_ADMIN_HOST 与 .env ADMIN_BASE_URL 主机 $pair_actual 不一致"
-            doctor_fail=$((doctor_fail + 1))
+        if [ -n "${ITES_PUBLIC_HOST:-}" ]; then
+            pair_actual="$(url_host "$(read_env_value "$env_file" PUBLIC_BASE_URL || true)")"
+            if [ -n "$pair_actual" ] && [ "$pair_actual" != "$ITES_PUBLIC_HOST" ]; then
+                fail "ITES_PUBLIC_HOST=$ITES_PUBLIC_HOST 与 .env PUBLIC_BASE_URL 主机 $pair_actual 不一致"
+                doctor_fail=$((doctor_fail + 1))
+            fi
         fi
-    fi
-    if [ -n "${ITES_PUBLIC_HOST:-}" ] && [ -f "$env_file" ]; then
-        pair_actual="$(url_host "$(read_env_value "$env_file" PUBLIC_BASE_URL || true)")"
-        if [ -n "$pair_actual" ] && [ "$pair_actual" != "$ITES_PUBLIC_HOST" ]; then
-            fail "ITES_PUBLIC_HOST=$ITES_PUBLIC_HOST 与 .env PUBLIC_BASE_URL 主机 $pair_actual 不一致"
-            doctor_fail=$((doctor_fail + 1))
-        fi
+    else
+        info "跳过 ites 配置与 .env 的一致性检查（.env 不存在）"
     fi
 
     # ---------- 环境配置差异 ----------
@@ -2973,9 +3051,9 @@ cmd_doctor() {
             esac
         done
         local env_secure env_cookie env_automigrate
-        env_secure="$(read_env_value "$env_file" SESSION_COOKIE_SECURE || true)"
-        env_cookie="$(read_env_value "$env_file" ADMIN_COOKIE_NAME || true)"
-        env_automigrate="$(read_env_value "$env_file" AUTO_MIGRATE || true)"
+        env_secure="$(doctor_app_value SESSION_COOKIE_SECURE)"
+        env_cookie="$(doctor_app_value ADMIN_COOKIE_NAME)"
+        env_automigrate="$(doctor_app_value AUTO_MIGRATE)"
         if [ "$env_secure" != "1" ]; then
             fail "生产环境 SESSION_COOKIE_SECURE 必须为 1"
             doctor_fail=$((doctor_fail + 1))
@@ -2996,7 +3074,7 @@ cmd_doctor() {
         esac
         [ "${WEBAUTHN_RP_ID:-}" = "localhost" ] || warn "开发环境 WEBAUTHN_RP_ID 建议为 localhost（当前: ${WEBAUTHN_RP_ID:-空}）"
         local env_secure_dev
-        env_secure_dev="$(read_env_value "$env_file" SESSION_COOKIE_SECURE || true)"
+        env_secure_dev="$(doctor_app_value SESSION_COOKIE_SECURE)"
         [ "$env_secure_dev" = "0" ] || warn "开发环境 SESSION_COOKIE_SECURE 建议为 0（当前: ${env_secure_dev:-空}）"
     fi
 
@@ -3015,14 +3093,18 @@ cmd_doctor() {
                 grep -Fq "proxy_pass http://127.0.0.1:$PORT;" "$admin_conf" || { fail "管理台 vhost API 未代理到 127.0.0.1:$PORT"; doctor_fail=$((doctor_fail + 1)); }
                 grep -Fq 'X-Frame-Options "DENY"' "$admin_conf" || warn "管理台 vhost 缺少 X-Frame-Options DENY"
                 local rendered_conf
-                rendered_conf="$(mktemp)"
-                if render_admin_vhost "$rendered_conf" 2>/dev/null; then
-                    if ! cmp -s "$rendered_conf" "$admin_conf"; then
-                        fail "管理台 vhost 与当前模板不一致（运行 sudo ites nginx）"
-                        doctor_fail=$((doctor_fail + 1))
+                if [ -n "${WEB_ROOT:-}" ]; then
+                    rendered_conf="$(mktemp)"
+                    if render_admin_vhost "$rendered_conf" 2>/dev/null; then
+                        if ! cmp -s "$rendered_conf" "$admin_conf"; then
+                            fail "管理台 vhost 与当前模板不一致（运行 sudo ites nginx）"
+                            doctor_fail=$((doctor_fail + 1))
+                        fi
                     fi
+                    rm -f "$rendered_conf"
+                else
+                    info "站点根未知，跳过管理台 vhost 模板比对"
                 fi
-                rm -f "$rendered_conf"
             else
                 fail "管理台 Nginx vhost 缺失: $admin_conf（可运行 sudo ites nginx）"
                 doctor_fail=$((doctor_fail + 1))

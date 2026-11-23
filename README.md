@@ -213,7 +213,9 @@ sudo ites init development   # 开发：Flask 5000 + Vite 5173、localhost、HTT
 - 已存在配置默认拒绝覆盖；确认覆盖加 `--force`，会先备份到 `/var/backups/ites/init-*`
 - 只预览不写文件：`sudo ites init production --dry-run`
 - 生产模板会生成独立的 `SECRET_KEY` 与数据库密码占位连接串；可通过 `ITES_SECRET_KEY` / `ITES_DATABASE_URL` 复用已有值
-- 生产初始化后继续执行 `sudo ites nginx`、`sudo ites deploy`、`sudo ites doctor`
+- 跨环境执行 `init --force` 时会忽略旧 profile 的 `ITES_*` 值，避免 dev/prod 数据库、端口、RP ID 串用
+- 生产初始化后继续执行 `sudo ites nginx`、`sudo ites update`（或 `restart`）、`sudo ites doctor`
+- `deploy` 只同步已有 `frontend/dist`；全新 clone 需先构建，`update` / `restart` 会自动构建
 
 ### 命令
 
