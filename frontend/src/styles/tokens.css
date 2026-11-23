@@ -33,8 +33,11 @@
   --shadow-yellow: 8px 8px 0 var(--memphis-yellow);
   --shadow-purple: 8px 8px 0 var(--memphis-purple);
 
-  --font-display: 'Archivo Black', 'Archivo', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --font-body: 'Archivo', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-display:
+    'Archivo Black', 'Archivo', system-ui, -apple-system, 'Segoe UI', 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  --font-body:
+    'Archivo', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 
   --container: 1200px;
   --gutter: 24px;

@@ -176,14 +176,18 @@ def achievements_payload() -> dict[str, Any]:
 
 
 def _published_works() -> list[dict[str, Any]]:
-    rows = db.get_db().execute(
-        f"""
+    rows = (
+        db.get_db()
+        .execute(
+            f"""
         SELECT {WORK_COLUMNS}
         FROM works w
         WHERE w.status = 'published' AND w.deleted_at IS NULL
         ORDER BY w.sort_order, w.id
         """
-    ).fetchall()
+        )
+        .fetchall()
+    )
     return [_work_row(row) for row in rows]
 
 
@@ -226,14 +230,18 @@ def work_detail(slug: str) -> dict[str, Any] | None:
 
 
 def _published_news() -> list[dict[str, Any]]:
-    rows = db.get_db().execute(
-        f"""
+    rows = (
+        db.get_db()
+        .execute(
+            f"""
         SELECT {NEWS_COLUMNS}
         FROM news n
         WHERE n.status = 'published' AND n.deleted_at IS NULL
         ORDER BY n.sort_order, n.date DESC, n.id
         """
-    ).fetchall()
+        )
+        .fetchall()
+    )
     return [_news_row(row) for row in rows]
 
 
@@ -278,8 +286,10 @@ def news_detail(slug: str) -> dict[str, Any] | None:
 
 
 def _published_team() -> list[dict[str, Any]]:
-    rows = db.get_db().execute(
-        f"""
+    rows = (
+        db.get_db()
+        .execute(
+            f"""
         SELECT {TEAM_COLUMNS}
         FROM team_members m
         WHERE m.status = 'published' AND m.deleted_at IS NULL
@@ -294,7 +304,9 @@ def _published_team() -> list[dict[str, Any]]:
             m.sort_order,
             m.id
         """
-    ).fetchall()
+        )
+        .fetchall()
+    )
     return [_team_row(row) for row in rows]
 
 
@@ -303,9 +315,7 @@ def team_payload() -> list[dict[str, Any]]:
 
 
 def _team_detail_from(item: dict[str, Any], works: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    projects = [
-        work_summary(works[name]) for name in item["project_slugs"] if name in works
-    ]
+    projects = [work_summary(works[name]) for name in item["project_slugs"] if name in works]
     return {
         "slug": item["slug"],
         "name": item["name"],
@@ -427,29 +437,35 @@ def home_payload() -> dict[str, Any]:
 
 
 def _work_by_id(conn, work_id: int) -> dict[str, Any] | None:
-    row = conn.execute(
-        f"SELECT {WORK_COLUMNS} FROM works w WHERE w.id = %s", (work_id,)
-    ).fetchone()
+    row = conn.execute(f"SELECT {WORK_COLUMNS} FROM works w WHERE w.id = %s", (work_id,)).fetchone()
     return _work_row(row) if row else None
 
 
 def admin_works() -> list[dict[str, Any]]:
-    rows = db.get_db().execute(
-        f"""
+    rows = (
+        db.get_db()
+        .execute(
+            f"""
         SELECT {WORK_COLUMNS}
         FROM works w
         WHERE w.deleted_at IS NULL
         ORDER BY w.sort_order, w.id
         """
-    ).fetchall()
+        )
+        .fetchall()
+    )
     return [_work_row(row) for row in rows]
 
 
 def admin_work(work_id: int) -> dict[str, Any] | None:
-    row = db.get_db().execute(
-        f"SELECT {WORK_COLUMNS} FROM works w WHERE w.id = %s AND w.deleted_at IS NULL",
-        (work_id,),
-    ).fetchone()
+    row = (
+        db.get_db()
+        .execute(
+            f"SELECT {WORK_COLUMNS} FROM works w WHERE w.id = %s AND w.deleted_at IS NULL",
+            (work_id,),
+        )
+        .fetchone()
+    )
     return _work_row(row) if row else None
 
 
@@ -462,7 +478,9 @@ def _set_work_tags(conn, work_id: int, tags: list[str]) -> None:
             "INSERT INTO tags (name) VALUES (%s) ON CONFLICT (name) DO NOTHING",
             (str(name).strip()[:40],),
         )
-        tag = conn.execute("SELECT id FROM tags WHERE name = %s", (str(name).strip()[:40],)).fetchone()
+        tag = conn.execute(
+            "SELECT id FROM tags WHERE name = %s", (str(name).strip()[:40],)
+        ).fetchone()
         if tag:
             conn.execute(
                 "INSERT INTO work_tags (work_id, tag_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
@@ -481,7 +499,9 @@ def _revision(conn, entity: str, entity_id: str, data: dict, action: str, actor_
 
 
 def _bump_content_version(conn) -> None:
-    conn.execute("UPDATE content_version SET version = version + 1, updated_at = now() WHERE id = 1")
+    conn.execute(
+        "UPDATE content_version SET version = version + 1, updated_at = now() WHERE id = 1"
+    )
 
 
 def create_work(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str, Any]:
@@ -497,12 +517,19 @@ def create_work(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str
             RETURNING id
             """,
             (
-                payload["slug"], payload["title"], payload["summary"], payload["year"],
-                bool(payload.get("featured", False)), payload.get("cover", "grid"),
+                payload["slug"],
+                payload["title"],
+                payload["summary"],
+                payload["year"],
+                bool(payload.get("featured", False)),
+                payload.get("cover", "grid"),
                 payload.get("cover_image", ""),
-                payload.get("accent", "pink"), Jsonb(payload.get("body", [])),
-                Jsonb(payload.get("meta", [])), Jsonb(payload.get("results", [])),
-                payload.get("status", "draft"), int(payload.get("sort_order", 0)),
+                payload.get("accent", "pink"),
+                Jsonb(payload.get("body", [])),
+                Jsonb(payload.get("meta", [])),
+                Jsonb(payload.get("results", [])),
+                payload.get("status", "draft"),
+                int(payload.get("sort_order", 0)),
                 payload.get("status", "draft"),
             ),
         ).fetchone()
@@ -531,13 +558,22 @@ def update_work(
             RETURNING id
             """,
             (
-                payload["slug"], payload["title"], payload["summary"], payload["year"],
-                bool(payload.get("featured", False)), payload.get("cover", "grid"),
+                payload["slug"],
+                payload["title"],
+                payload["summary"],
+                payload["year"],
+                bool(payload.get("featured", False)),
+                payload.get("cover", "grid"),
                 payload.get("cover_image", ""),
-                payload.get("accent", "pink"), Jsonb(payload.get("body", [])),
-                Jsonb(payload.get("meta", [])), Jsonb(payload.get("results", [])),
-                payload.get("status", "draft"), int(payload.get("sort_order", 0)),
-                payload.get("status", "draft"), work_id, expected_version,
+                payload.get("accent", "pink"),
+                Jsonb(payload.get("body", [])),
+                Jsonb(payload.get("meta", [])),
+                Jsonb(payload.get("results", [])),
+                payload.get("status", "draft"),
+                int(payload.get("sort_order", 0)),
+                payload.get("status", "draft"),
+                work_id,
+                expected_version,
             ),
         ).fetchone()
         if row is None:
@@ -569,24 +605,30 @@ def delete_work(work_id: int, expected_version: int, actor_id: uuid.UUID | None)
 
 
 def _news_by_id(conn, news_id: int) -> dict[str, Any] | None:
-    row = conn.execute(
-        f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.id = %s", (news_id,)
-    ).fetchone()
+    row = conn.execute(f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.id = %s", (news_id,)).fetchone()
     return _news_row(row) if row else None
 
 
 def admin_news() -> list[dict[str, Any]]:
-    rows = db.get_db().execute(
-        f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.deleted_at IS NULL ORDER BY n.sort_order, n.date DESC"
-    ).fetchall()
+    rows = (
+        db.get_db()
+        .execute(
+            f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.deleted_at IS NULL ORDER BY n.sort_order, n.date DESC"
+        )
+        .fetchall()
+    )
     return [_news_row(row) for row in rows]
 
 
 def admin_news_item(news_id: int) -> dict[str, Any] | None:
-    row = db.get_db().execute(
-        f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.id = %s AND n.deleted_at IS NULL",
-        (news_id,),
-    ).fetchone()
+    row = (
+        db.get_db()
+        .execute(
+            f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.id = %s AND n.deleted_at IS NULL",
+            (news_id,),
+        )
+        .fetchone()
+    )
     return _news_row(row) if row else None
 
 
@@ -603,12 +645,20 @@ def create_news(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str
             RETURNING id
             """,
             (
-                payload["slug"], payload["title"], payload["date"], payload["category"],
-                payload["summary"], bool(payload.get("featured", False)),
-                payload.get("accent", "pink"), payload.get("image") or None,
-                payload.get("image_alt") or None, payload.get("image_caption") or None,
-                Jsonb(payload.get("body", [])), payload.get("status", "draft"),
-                int(payload.get("sort_order", 0)), payload.get("status", "draft"),
+                payload["slug"],
+                payload["title"],
+                payload["date"],
+                payload["category"],
+                payload["summary"],
+                bool(payload.get("featured", False)),
+                payload.get("accent", "pink"),
+                payload.get("image") or None,
+                payload.get("image_alt") or None,
+                payload.get("image_caption") or None,
+                Jsonb(payload.get("body", [])),
+                payload.get("status", "draft"),
+                int(payload.get("sort_order", 0)),
+                payload.get("status", "draft"),
             ),
         ).fetchone()
         news_id = int(row["id"])
@@ -635,13 +685,22 @@ def update_news(
             RETURNING id
             """,
             (
-                payload["slug"], payload["title"], payload["date"], payload["category"],
-                payload["summary"], bool(payload.get("featured", False)),
-                payload.get("accent", "pink"), payload.get("image") or None,
-                payload.get("image_alt") or None, payload.get("image_caption") or None,
-                Jsonb(payload.get("body", [])), payload.get("status", "draft"),
-                int(payload.get("sort_order", 0)), payload.get("status", "draft"),
-                news_id, expected_version,
+                payload["slug"],
+                payload["title"],
+                payload["date"],
+                payload["category"],
+                payload["summary"],
+                bool(payload.get("featured", False)),
+                payload.get("accent", "pink"),
+                payload.get("image") or None,
+                payload.get("image_alt") or None,
+                payload.get("image_caption") or None,
+                Jsonb(payload.get("body", [])),
+                payload.get("status", "draft"),
+                int(payload.get("sort_order", 0)),
+                payload.get("status", "draft"),
+                news_id,
+                expected_version,
             ),
         ).fetchone()
         if row is None:
@@ -679,17 +738,25 @@ def _team_by_id(conn, member_id: int) -> dict[str, Any] | None:
 
 
 def admin_team() -> list[dict[str, Any]]:
-    rows = db.get_db().execute(
-        f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.deleted_at IS NULL ORDER BY m.sort_order, m.id"
-    ).fetchall()
+    rows = (
+        db.get_db()
+        .execute(
+            f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.deleted_at IS NULL ORDER BY m.sort_order, m.id"
+        )
+        .fetchall()
+    )
     return [_team_row(row) for row in rows]
 
 
 def admin_team_member(member_id: int) -> dict[str, Any] | None:
-    row = db.get_db().execute(
-        f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.id = %s AND m.deleted_at IS NULL",
-        (member_id,),
-    ).fetchone()
+    row = (
+        db.get_db()
+        .execute(
+            f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.id = %s AND m.deleted_at IS NULL",
+            (member_id,),
+        )
+        .fetchone()
+    )
     return _team_row(row) if row else None
 
 
@@ -718,11 +785,17 @@ def create_team(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str
             RETURNING id
             """,
             (
-                payload["slug"], payload["name"], payload["role"], payload["grade"],
-                payload["initials"], payload.get("avatar_url", ""),
+                payload["slug"],
+                payload["name"],
+                payload["role"],
+                payload["grade"],
+                payload["initials"],
+                payload.get("avatar_url", ""),
                 payload.get("accent", "pink"),
-                payload.get("bio", ""), Jsonb(payload.get("skills", [])),
-                payload.get("status", "draft"), int(payload.get("sort_order", 0)),
+                payload.get("bio", ""),
+                Jsonb(payload.get("skills", [])),
+                payload.get("status", "draft"),
+                int(payload.get("sort_order", 0)),
             ),
         ).fetchone()
         member_id = int(row["id"])
@@ -749,12 +822,19 @@ def update_team(
             RETURNING id
             """,
             (
-                payload["slug"], payload["name"], payload["role"], payload["grade"],
-                payload["initials"], payload.get("avatar_url", ""),
+                payload["slug"],
+                payload["name"],
+                payload["role"],
+                payload["grade"],
+                payload["initials"],
+                payload.get("avatar_url", ""),
                 payload.get("accent", "pink"),
-                payload.get("bio", ""), Jsonb(payload.get("skills", [])),
-                payload.get("status", "draft"), int(payload.get("sort_order", 0)),
-                member_id, expected_version,
+                payload.get("bio", ""),
+                Jsonb(payload.get("skills", [])),
+                payload.get("status", "draft"),
+                int(payload.get("sort_order", 0)),
+                member_id,
+                expected_version,
             ),
         ).fetchone()
         if row is None:
@@ -798,32 +878,40 @@ def _page_row(row) -> dict[str, Any]:
 
 
 def admin_pages() -> list[dict[str, Any]]:
-    rows = db.get_db().execute(
-        """
+    rows = (
+        db.get_db()
+        .execute(
+            """
         SELECT key, data, draft_data, version, updated_at, draft_updated_at
         FROM pages
         ORDER BY key
         """
-    ).fetchall()
+        )
+        .fetchall()
+    )
     return [_page_row(row) for row in rows]
 
 
 def admin_page(key: str) -> dict[str, Any] | None:
-    row = db.get_db().execute(
-        """
+    row = (
+        db.get_db()
+        .execute(
+            """
         SELECT key, data, draft_data, version, updated_at, draft_updated_at
         FROM pages
         WHERE key = %s
         """,
-        (key,),
-    ).fetchone()
+            (key,),
+        )
+        .fetchone()
+    )
     return _page_row(row) if row else None
 
 
 def preview_page(key: str) -> dict[str, Any] | None:
-    row = db.get_db().execute(
-        "SELECT data, draft_data FROM pages WHERE key = %s", (key,)
-    ).fetchone()
+    row = (
+        db.get_db().execute("SELECT data, draft_data FROM pages WHERE key = %s", (key,)).fetchone()
+    )
     if row is None:
         return None
     data = row["draft_data"] if row["draft_data"] is not None else row["data"]

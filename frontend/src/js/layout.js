@@ -52,7 +52,10 @@ document.addEventListener(
   'error',
   (event) => {
     const img = event.target;
-    if (!(img instanceof HTMLImageElement) || !img.matches('img.avatar-photo[data-avatar-fallback]')) {
+    if (
+      !(img instanceof HTMLImageElement) ||
+      !img.matches('img.avatar-photo[data-avatar-fallback]')
+    ) {
       return;
     }
     const fallback = document.createElement('div');
@@ -80,18 +83,12 @@ function applySiteInfo(data) {
     return;
   }
   setSiteText('[data-site-name]', data.name);
-  setSiteText(
-    '[data-site-sub]',
-    [data.short_name, data.college].filter(Boolean).join(' · '),
-  );
+  setSiteText('[data-site-sub]', [data.short_name, data.college].filter(Boolean).join(' · '));
   setSiteText(
     '[data-site-tagline]',
     data.slogan ? `${data.slogan.replace(/[。.!！]$/, '')}。` : '',
   );
-  setSiteText(
-    '[data-site-school]',
-    [data.school, data.college].filter(Boolean).join(' · '),
-  );
+  setSiteText('[data-site-school]', [data.school, data.college].filter(Boolean).join(' · '));
   setSiteText('[data-site-qq]', data.qq_group);
   setSiteText('[data-site-location]', data.location);
   setSiteText('[data-site-office-hours]', data.office_hours);
@@ -157,8 +154,7 @@ if (adminEntry) {
   });
 }
 
-const path =
-  window.location.pathname === '/' ? '/' : window.location.pathname.replace(/\/+$/, '');
+const path = window.location.pathname === '/' ? '/' : window.location.pathname.replace(/\/+$/, '');
 
 document.querySelectorAll('[data-nav-link]').forEach((link) => {
   const href = link.getAttribute('href');

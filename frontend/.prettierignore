@@ -1,0 +1,7 @@
+dist/
+node_modules/
+package-lock.json
+public/media/
+
+# HTML 暂不纳入格式化，避免文本重排影响页面排版
+*.html

@@ -70,7 +70,7 @@ class ContentRepositoryTestCase(unittest.TestCase):
     def test_news_and_team_crud(self) -> None:
         news_slug = "test-content-repo-news"
         member_slug = "test-content-repo-member"
-        news = repo.create_news(
+        repo.create_news(
             {
                 "slug": news_slug,
                 "title": "测试消息",
@@ -88,7 +88,7 @@ class ContentRepositoryTestCase(unittest.TestCase):
             },
             None,
         )
-        member = repo.create_team(
+        repo.create_team(
             {
                 "slug": member_slug,
                 "name": "测试成员",

@@ -448,11 +448,7 @@
 }
 
 .state-loading {
-  background: repeating-linear-gradient(
-    -45deg,
-    var(--paper-2) 0 10px,
-    var(--paper) 10px 20px
-  );
+  background: repeating-linear-gradient(-45deg, var(--paper-2) 0 10px, var(--paper) 10px 20px);
   font-weight: 700;
 }
 
@@ -466,11 +462,7 @@
 
 .skeleton-card {
   min-height: 220px;
-  background: repeating-linear-gradient(
-    -45deg,
-    var(--paper-2) 0 10px,
-    var(--paper) 10px 20px
-  );
+  background: repeating-linear-gradient(-45deg, var(--paper-2) 0 10px, var(--paper) 10px 20px);
   border-style: dashed;
 }
 
@@ -629,7 +621,9 @@
   background: var(--paper);
   border: 2px solid var(--line);
   border-radius: 4px;
-  transition: transform 120ms ease, background-color 120ms ease;
+  transition:
+    transform 120ms ease,
+    background-color 120ms ease;
 }
 
 .toggle[aria-checked='true'] .toggle-track {

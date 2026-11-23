@@ -57,9 +57,7 @@ function render(data) {
 
 async function load() {
   try {
-    const result = previewToken
-      ? await api.preview(previewToken)
-      : await api.achievements();
+    const result = previewToken ? await api.preview(previewToken) : await api.achievements();
     render(result.kind === 'pages' ? result.data : result);
   } catch (error) {
     renderError(contentEl, error.message, load);
