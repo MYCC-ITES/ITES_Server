@@ -6,9 +6,11 @@ import hashlib
 import io
 import json
 import os
+import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 import cbor2
 from cryptography.hazmat.primitives import hashes
@@ -108,11 +110,14 @@ class AdminAuthTestCase(unittest.TestCase):
         self.dsn = os.environ.get("TEST_DATABASE_URL", "")
         if not self.dsn:
             self.skipTest("TEST_DATABASE_URL 未设置")
+        self._instance_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._instance_dir.cleanup)
         self.app = create_app(
             {
                 "TESTING": True,
                 "DATABASE_URL": self.dsn,
                 "AUTO_MIGRATE": True,
+                "INSTANCE_PATH": self._instance_dir.name,
                 "WEBAUTHN_RP_ID": RP_ID,
                 "WEBAUTHN_RP_NAME": "ITES Test",
                 "WEBAUTHN_ORIGINS": [ORIGIN],
@@ -777,3 +782,16 @@ class AdminAuthTestCase(unittest.TestCase):
             content_type="multipart/form-data",
         )
         self.assertEqual(forbidden.status_code, 403, forbidden.get_json())
+
+    def test_upload_write_failure_is_reported(self) -> None:
+        _authenticator, csrf = self._register()
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+        with mock.patch("pathlib.Path.mkdir", side_effect=PermissionError("read-only")):
+            response = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(png), "avatar.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(response.status_code, 500, response.get_json())
+        self.assertEqual(response.get_json()["error"]["code"], "upload_failed")
