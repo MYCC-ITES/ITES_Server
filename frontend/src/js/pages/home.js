@@ -82,8 +82,7 @@ function render(data) {
   if (statsEl && data.hero?.stats) {
     statsEl.innerHTML = data.hero.stats
       .map(
-        (stat) =>
-          `<div><dt>${escapeHtml(stat.label)}</dt><dd>${escapeHtml(stat.value)}</dd></div>`,
+        (stat) => `<div><dt>${escapeHtml(stat.label)}</dt><dd>${escapeHtml(stat.value)}</dd></div>`,
       )
       .join('');
   }

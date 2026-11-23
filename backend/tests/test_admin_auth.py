@@ -14,7 +14,7 @@ import cbor2
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from backend import auth, create_app, db
+from backend import auth, create_app
 
 RP_ID = "localhost"
 ORIGIN = "http://localhost"
@@ -88,7 +88,9 @@ class SoftwareAuthenticator:
                 "crossOrigin": False,
             }
         ).encode("utf-8")
-        signature = self.key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
+        signature = self.key.sign(
+            auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())
+        )
         return {
             "id": b64url(self.credential_id),
             "rawId": b64url(self.credential_id),
@@ -190,9 +192,7 @@ class AdminAuthTestCase(unittest.TestCase):
         no_csrf = self.client.post("/api/admin/logout", json={}, headers=self._headers())
         self.assertEqual(no_csrf.status_code, 403)
 
-        logout = self.client.post(
-            "/api/admin/logout", json={}, headers=self._headers(csrf)
-        )
+        logout = self.client.post("/api/admin/logout", json={}, headers=self._headers(csrf))
         self.assertEqual(logout.status_code, 200)
 
         options = self.client.post(
@@ -208,7 +208,9 @@ class AdminAuthTestCase(unittest.TestCase):
             "/api/admin/webauthn/login/verify",
             json={
                 "ceremony_id": data["ceremony_id"],
-                "credential": authenticator.assertion(data["publicKey"]["challenge"], self.admin_id),
+                "credential": authenticator.assertion(
+                    data["publicKey"]["challenge"], self.admin_id
+                ),
             },
             headers=self._headers(),
         )
@@ -251,7 +253,10 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(created.status_code, 201, created.get_json())
             item = created.get_json()["data"]
             self.assertEqual(item["version"], 1)
-            self.assertIn(slug, [row["slug"] for row in self.client.get("/api/works").get_json()["data"]["items"]])
+            self.assertIn(
+                slug,
+                [row["slug"] for row in self.client.get("/api/works").get_json()["data"]["items"]],
+            )
 
             update_payload = {**payload, "title": "HTTP 测试作品（更新）", "version": 1}
             updated = self.client.put(
@@ -510,9 +515,7 @@ class AdminAuthTestCase(unittest.TestCase):
 
         string_paragraphs = self.client.post(
             "/api/admin/works",
-            json=self._work_payload(
-                "test-http-string-paragraphs", body=[{"paragraphs": "abc"}]
-            ),
+            json=self._work_payload("test-http-string-paragraphs", body=[{"paragraphs": "abc"}]),
             headers=self._headers(csrf),
         )
         self.assertEqual(string_paragraphs.status_code, 400)
@@ -555,10 +558,10 @@ class AdminAuthTestCase(unittest.TestCase):
     def test_rich_text_extended_blocks_survive_sanitizing(self) -> None:
         _authenticator, csrf = self._register()
         html = (
-            '<h5>五级标题</h5><h6>六级标题</h6>'
+            "<h5>五级标题</h5><h6>六级标题</h6>"
             '<pre class="language-python"><code>print("x")</code></pre>'
-            '<hr>'
-            '<table><thead><tr><th>功能</th></tr></thead>'
+            "<hr>"
+            "<table><thead><tr><th>功能</th></tr></thead>"
             '<tbody><tr><td colspan="2">表格</td></tr></tbody></table>'
             '<img src="/media/example.png" alt="示例" width="320" onerror="alert(1)">'
             '<img src="data:image/png;base64,AAAA" alt="粘贴图片">'
@@ -570,7 +573,7 @@ class AdminAuthTestCase(unittest.TestCase):
             '<p style="background-color:#fff3cd;text-align:justify;position:fixed">高亮</p>'
             '<p><span style="text-decoration-line: underline">下划线</span></p>'
             '<p><a href="https://example.com" style="color:#e74c3c">红色链接</a></p>'
-            '<blockquote><p>引用</p></blockquote>'
+            "<blockquote><p>引用</p></blockquote>"
         )
         slug = "test-http-rich-extended"
         try:
@@ -704,9 +707,7 @@ class AdminAuthTestCase(unittest.TestCase):
             ids = [item["id"] for item in listed.get_json()["data"]["items"]]
             self.assertIn(message_id, ids)
 
-            detail = self.client.get(
-                f"/api/admin/messages/{message_id}", headers=self._headers()
-            )
+            detail = self.client.get(f"/api/admin/messages/{message_id}", headers=self._headers())
             self.assertEqual(detail.status_code, 200, detail.get_json())
             self.assertEqual(detail.get_json()["data"]["message"], "这是一条测试留言正文。")
 

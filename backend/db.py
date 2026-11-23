@@ -7,7 +7,8 @@ import hashlib
 import logging
 import sqlite3
 import time
-from datetime import date, datetime, time as dt_time, timezone
+from datetime import date, datetime, timezone
+from datetime import time as dt_time
 from pathlib import Path
 from typing import Any
 
@@ -87,9 +88,7 @@ def migrate(conn: psycopg.Connection) -> list[str]:
             )
             """
         )
-        rows = conn.execute(
-            f"SELECT version, checksum FROM {SCHEMA_MIGRATIONS}"
-        ).fetchall()
+        rows = conn.execute(f"SELECT version, checksum FROM {SCHEMA_MIGRATIONS}").fetchall()
         applied = {row["version"]: row["checksum"] for row in rows}
 
         for version, path, checksum in _discover_migrations():

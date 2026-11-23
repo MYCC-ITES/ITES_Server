@@ -658,9 +658,7 @@ def admins_list():
                 "role": row["role"],
                 "status": row["status"],
                 "created_at": row["created_at"].isoformat(),
-                "last_login_at": row["last_login_at"].isoformat()
-                if row["last_login_at"]
-                else None,
+                "last_login_at": row["last_login_at"].isoformat() if row["last_login_at"] else None,
                 "keys": row["keys"],
                 "active_sessions": row["active_sessions"],
             }
@@ -720,9 +718,7 @@ def _credential_row(row) -> dict:
         "label": row["label"],
         "transports": list(row["transports"] or []),
         "created_at": row["created_at"].isoformat(),
-        "last_used_at": row["last_used_at"].isoformat()
-        if row["last_used_at"]
-        else None,
+        "last_used_at": row["last_used_at"].isoformat() if row["last_used_at"] else None,
         "backup_eligible": bool(row["backup_eligible"]),
         "backup_state": bool(row["backup_state"]),
         "aaguid": str(row["aaguid"]) if row["aaguid"] else None,
@@ -843,9 +839,7 @@ def admin_messages():
         where.append("archived_at IS NULL")
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     conn = db.get_db()
-    total = conn.execute(
-        f"SELECT count(*) AS n FROM messages {clause}", params
-    ).fetchone()["n"]
+    total = conn.execute(f"SELECT count(*) AS n FROM messages {clause}", params).fetchone()["n"]
     rows = conn.execute(
         f"""
         SELECT id, name, email, subject, message, read_at, archived_at, created_at
@@ -873,13 +867,17 @@ def admin_messages():
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_message_detail(message_id: int):
-    row = db.get_db().execute(
-        """
+    row = (
+        db.get_db()
+        .execute(
+            """
         SELECT id, name, email, subject, message, read_at, archived_at, created_at
         FROM messages WHERE id = %s
         """,
-        (message_id,),
-    ).fetchone()
+            (message_id,),
+        )
+        .fetchone()
+    )
     if row is None:
         return fail("not_found", "留言不存在", 404)
     return ok(_message_row(row, include_body=True))
@@ -896,9 +894,7 @@ def admin_message_update(message_id: int):
         updates.append("read_at = CASE WHEN %s THEN COALESCE(read_at, now()) ELSE NULL END")
         values.append(bool(payload.get("read")))
     if "archived" in payload:
-        updates.append(
-            "archived_at = CASE WHEN %s THEN COALESCE(archived_at, now()) ELSE NULL END"
-        )
+        updates.append("archived_at = CASE WHEN %s THEN COALESCE(archived_at, now()) ELSE NULL END")
         values.append(bool(payload.get("archived")))
     if not updates:
         return fail("validation_error", "没有可更新的字段", 400)
@@ -1142,7 +1138,9 @@ def _team_payload(payload: dict) -> dict:
         "avatar_url": _image_url(payload, "avatar_url"),
         "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
         "bio": _text(payload, "bio", required=False, max_len=3000),
-        "skills": [str(item).strip()[:40] for item in _list(payload, "skills") if str(item).strip()],
+        "skills": [
+            str(item).strip()[:40] for item in _list(payload, "skills") if str(item).strip()
+        ],
         "project_slugs": [
             str(item).strip()[:80] for item in _list(payload, "project_slugs") if str(item).strip()
         ],
@@ -1186,9 +1184,7 @@ def _validate_page_data(key: str, data: dict) -> list[str]:
 
     def need_list(field: str, item_type: type) -> None:
         value = data.get(field)
-        if not isinstance(value, list) or any(
-            not isinstance(item, item_type) for item in value
-        ):
+        if not isinstance(value, list) or any(not isinstance(item, item_type) for item in value):
             problems.append(field)
 
     if key == "site":
@@ -1216,9 +1212,7 @@ def _validate_page_data(key: str, data: dict) -> list[str]:
             ):
                 problems.append("hero.title_lines")
             stats = hero.get("stats")
-            if not isinstance(stats, list) or any(
-                not isinstance(item, dict) for item in stats
-            ):
+            if not isinstance(stats, list) or any(not isinstance(item, dict) for item in stats):
                 problems.append("hero.stats")
         need_list("chips", dict)
         need_list("features", dict)

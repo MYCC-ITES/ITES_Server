@@ -185,7 +185,9 @@ function formatTime(value) {
 }
 
 function b64urlToBytes(value) {
-  const normalized = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
+  const normalized = String(value || '')
+    .replace(/-/g, '+')
+    .replace(/_/g, '/');
   const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
   return Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
 }
@@ -323,7 +325,7 @@ async function bindPasskey(token) {
       publicKey: decodeCreationOptions(optionsData.publicKey),
     });
   } catch (error) {
-    throw new Error(`绑定被取消或失败：${error.message || error.name}`);
+    throw new Error(`绑定被取消或失败：${error.message || error.name}`, { cause: error });
   }
   if (!credential) {
     throw new Error('没有拿到通行密钥，请重试。');
@@ -355,7 +357,7 @@ async function loginPasskey() {
       publicKey: decodeRequestOptions(optionsData.publicKey),
     });
   } catch (error) {
-    throw new Error(`登录被取消或失败：${error.message || error.name}`);
+    throw new Error(`登录被取消或失败：${error.message || error.name}`, { cause: error });
   }
   if (!credential) {
     throw new Error('没有拿到登录凭据，请重试。');
@@ -560,16 +562,18 @@ async function renderOverview() {
       <section class="admin-card">
         <h2>最近登录</h2>
         <ul class="admin-recent">
-          ${recentSessions
-            .map(
-              (session) => `
+          ${
+            recentSessions
+              .map(
+                (session) => `
                 <li>
                   <span>${escapeHtml(formatTime(session.created_at))}</span>
                   <span>${escapeHtml(session.ip || '—')}</span>
                 </li>
               `,
-            )
-            .join('') || '<li>暂无记录</li>'}
+              )
+              .join('') || '<li>暂无记录</li>'
+          }
         </ul>
       </section>
 
@@ -579,17 +583,19 @@ async function renderOverview() {
             <section class="admin-card">
               <h2>最近操作</h2>
               <ul class="admin-recent">
-                ${recentAudit
-                  .slice(0, 6)
-                  .map(
-                    (item) => `
+                ${
+                  recentAudit
+                    .slice(0, 6)
+                    .map(
+                      (item) => `
                       <li>
                         <span>${escapeHtml(item.action)}</span>
                         <span>${escapeHtml(formatTime(item.created_at))}</span>
                       </li>
                     `,
-                  )
-                  .join('') || '<li>暂无记录</li>'}
+                    )
+                    .join('') || '<li>暂无记录</li>'
+                }
               </ul>
             </section>
           `
@@ -607,11 +613,7 @@ async function renderContentList(kind) {
     .map((item) => {
       const id = kind === 'pages' ? item.key : item.id;
       const title =
-        kind === 'pages'
-          ? pageLabel(item.key)
-          : kind === 'team'
-            ? item.name
-            : item.title;
+        kind === 'pages' ? pageLabel(item.key) : kind === 'team' ? item.name : item.title;
       const meta =
         kind === 'pages'
           ? `<span class="admin-badge" data-tone="${item.has_draft ? 'warn' : 'ok'}">${item.has_draft ? '有未发布草稿' : '已发布'}</span><span class="admin-muted">${escapeHtml(item.key)}</span>`
@@ -675,22 +677,6 @@ function textareaField(label, name, value, full = true) {
   `;
 }
 
-function selectField(label, name, value, options) {
-  return `
-    <label>
-      ${escapeHtml(label)}
-      <select name="${name}">
-        ${options
-          .map(
-            (option) =>
-              `<option value="${escapeHtml(option)}" ${option === value ? 'selected' : ''}>${escapeHtml(option)}</option>`,
-          )
-          .join('')}
-      </select>
-    </label>
-  `;
-}
-
 function checkboxField(label, name, checked) {
   return `
     <label>
@@ -719,7 +705,8 @@ const EDITOR_ICONS = {
   'align-right': '<path d="M4 6h16M10 12h10M4 18h16"/>',
   justify: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   link: '<path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/>',
-  quote: '<path d="M8 12H5a3 3 0 0 1 3-3V7a5 5 0 0 0-5 5v5h5v-5ZM19 12h-3a3 3 0 0 1 3-3V7a5 5 0 0 0-5 5v5h5v-5Z"/>',
+  quote:
+    '<path d="M8 12H5a3 3 0 0 1 3-3V7a5 5 0 0 0-5 5v5h5v-5ZM19 12h-3a3 3 0 0 1 3-3V7a5 5 0 0 0-5 5v5h5v-5Z"/>',
   'code-block': '<path d="M8 6 3 12l5 6M16 6l5 6-5 6"/>',
   hr: '<path d="M4 12h16"/>',
   table: '<path d="M4 5h16v14H4zM4 10h16M4 15h16M9 5v14M15 5v14"/>',
@@ -750,9 +737,10 @@ function editorToolButton(label, icon, { command = '', action = '', title = labe
   const attribute = command
     ? `data-format-command="${escapeHtml(command)}"`
     : `data-tool-action="${escapeHtml(action)}"`;
-  const pressed = TOGGLE_COMMANDS.has(command) || ['quote', 'code-block'].includes(action)
-    ? ' aria-pressed="false"'
-    : '';
+  const pressed =
+    TOGGLE_COMMANDS.has(command) || ['quote', 'code-block'].includes(action)
+      ? ' aria-pressed="false"'
+      : '';
   return `<button type="button" class="editor-tool-btn" ${attribute} title="${escapeHtml(title)}" aria-label="${escapeHtml(label)}"${pressed}>${editorIcon(icon)}<span class="editor-tool-label">${escapeHtml(label)}</span></button>`;
 }
 
@@ -988,9 +976,7 @@ function normalizeDocStructure(doc) {
     'HR',
   ]);
   Array.from(doc.querySelectorAll('p')).forEach((paragraph) => {
-    const blocks = Array.from(paragraph.children).filter((child) =>
-      blockTags.has(child.tagName),
-    );
+    const blocks = Array.from(paragraph.children).filter((child) => blockTags.has(child.tagName));
     if (!blocks.length) {
       return;
     }
@@ -1003,14 +989,12 @@ function normalizeDocStructure(doc) {
       paragraph.remove();
     }
   });
-  Array.from(doc.querySelectorAll('ul > ul, ul > ol, ol > ul, ol > ol')).forEach(
-    (list) => {
-      const previous = list.previousElementSibling;
-      if (previous?.tagName === 'LI') {
-        previous.append(list);
-      }
-    },
-  );
+  Array.from(doc.querySelectorAll('ul > ul, ul > ol, ol > ul, ol > ol')).forEach((list) => {
+    const previous = list.previousElementSibling;
+    if (previous?.tagName === 'LI') {
+      previous.append(list);
+    }
+  });
 }
 
 function normalizeImageWidths(doc) {
@@ -1064,9 +1048,7 @@ function parseDocBlocks(doc) {
         holder.querySelector('img, table, hr, pre, blockquote, ul, ol'),
       );
       const hasContent =
-        Boolean(holder.textContent.trim()) ||
-        hasStructuralContent ||
-        paragraphs.length > 0;
+        Boolean(holder.textContent.trim()) || hasStructuralContent || paragraphs.length > 0;
       const block = { heading, paragraphs: [], bullets: [] };
       if (hasContent) {
         block.html = holder.innerHTML;
@@ -1154,8 +1136,7 @@ function updateOutlineActive() {
       active = index;
     }
   });
-  const atBottom =
-    window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 8;
+  const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 8;
   if (atBottom && headings.length) {
     active = headings.length - 1;
   }
@@ -1189,7 +1170,9 @@ function updateEditorStats() {
   }
   if (state.editor.kind === 'pages') {
     if (form) {
-      values.push(...Array.from(form.querySelectorAll('input, textarea')).map((input) => input.value));
+      values.push(
+        ...Array.from(form.querySelectorAll('input, textarea')).map((input) => input.value),
+      );
     }
   }
   const total = values.join('').replace(/\s/g, '').length;
@@ -1513,13 +1496,6 @@ function readForm(form) {
       .split('\n')
       .map((item) => item.trim())
       .filter(Boolean);
-  const json = (name) => {
-    try {
-      return JSON.parse(value(name));
-    } catch (error) {
-      throw new Error(`${name} JSON 格式错误`);
-    }
-  };
   const kind = state.editor.kind;
   const body = state.editor.body || [];
 
@@ -1620,7 +1596,7 @@ async function saveEditor(statusOverride = '', { stay = false, pageAction = 'dra
     const saved = await mutate(path, isEdit ? 'PUT' : 'POST', payload);
     if (stay) {
       const wasNew = state.editor.isNew;
-      const effectiveData = kind === 'pages' ? saved.draft_data ?? saved.data : saved;
+      const effectiveData = kind === 'pages' ? (saved.draft_data ?? saved.data) : saved;
       state.editor.item = { ...state.editor.item, ...saved, data: effectiveData };
       state.editor.isNew = false;
       state.editor.dirty = false;
@@ -1646,9 +1622,7 @@ async function saveEditor(statusOverride = '', { stay = false, pageAction = 'dra
           node.textContent = saved.has_draft ? '有未发布草稿' : '已发布';
         });
         $$('[data-page-draft-time]').forEach((node) => {
-          node.textContent = saved.draft_updated_at
-            ? formatTime(saved.draft_updated_at)
-            : '—';
+          node.textContent = saved.draft_updated_at ? formatTime(saved.draft_updated_at) : '—';
         });
         $$('[data-page-discard-draft]').forEach((node) => {
           node.hidden = !saved.has_draft;
@@ -2003,9 +1977,7 @@ async function handleViewClick(event) {
 
   const outline = event.target.closest('[data-outline-target]');
   if (outline) {
-    const target = $(
-      `[data-editor-doc] [data-outline-target="${outline.dataset.outlineTarget}"]`,
-    );
+    const target = $(`[data-editor-doc] [data-outline-target="${outline.dataset.outlineTarget}"]`);
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;
   }
@@ -2115,9 +2087,13 @@ async function handleViewClick(event) {
   const markRead = event.target.closest('[data-message-read]');
   if (markRead) {
     try {
-      await mutate(`/messages/${encodeURIComponent(window.location.hash.split('/').pop())}`, 'PATCH', {
-        read: true,
-      });
+      await mutate(
+        `/messages/${encodeURIComponent(window.location.hash.split('/').pop())}`,
+        'PATCH',
+        {
+          read: true,
+        },
+      );
       await renderRoute();
     } catch (error) {
       setStatus('[data-view-status]', error.message, 'error');
@@ -2128,9 +2104,13 @@ async function handleViewClick(event) {
   const archive = event.target.closest('[data-message-archive]');
   if (archive) {
     try {
-      await mutate(`/messages/${encodeURIComponent(window.location.hash.split('/').pop())}`, 'PATCH', {
-        archived: archive.dataset.messageArchive === 'true',
-      });
+      await mutate(
+        `/messages/${encodeURIComponent(window.location.hash.split('/').pop())}`,
+        'PATCH',
+        {
+          archived: archive.dataset.messageArchive === 'true',
+        },
+      );
       await renderRoute();
     } catch (error) {
       setStatus('[data-view-status]', error.message, 'error');
@@ -2150,7 +2130,10 @@ async function handleViewClick(event) {
       return;
     }
     try {
-      await mutate(`/credentials/${encodeURIComponent(revokeCredential.dataset.revokeCredential)}`, 'DELETE');
+      await mutate(
+        `/credentials/${encodeURIComponent(revokeCredential.dataset.revokeCredential)}`,
+        'DELETE',
+      );
       await renderRoute();
     } catch (error) {
       setStatus('[data-view-status]', error.message, 'error');
@@ -2198,9 +2181,9 @@ function docSelectionInside(doc) {
   const selection = window.getSelection();
   return Boolean(
     selection?.rangeCount &&
-      selection.anchorNode &&
-      doc.contains(selection.anchorNode) &&
-      (!selection.focusNode || doc.contains(selection.focusNode)),
+    selection.anchorNode &&
+    doc.contains(selection.anchorNode) &&
+    (!selection.focusNode || doc.contains(selection.focusNode)),
   );
 }
 
@@ -2251,9 +2234,7 @@ function closestDocElement(selector) {
 
 function closestDocBlock() {
   const doc = activeDoc();
-  const block = closestDocElement(
-    'p, h2, h3, h4, h5, h6, blockquote, pre, li, div, th, td',
-  );
+  const block = closestDocElement('p, h2, h3, h4, h5, h6, blockquote, pre, li, div, th, td');
   if (!block || block === doc) {
     return null;
   }
@@ -2589,10 +2570,39 @@ async function compressPastedImage(file) {
 }
 
 const PASTE_ALLOWED_TAGS = new Set([
-  'P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'DEL', 'UL', 'OL', 'LI',
-  'BLOCKQUOTE', 'H2', 'H3', 'H4', 'H5', 'H6', 'A', 'CODE', 'PRE', 'HR',
-  'IMG', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'TD', 'CAPTION',
-  'COLGROUP', 'COL',
+  'P',
+  'BR',
+  'STRONG',
+  'B',
+  'EM',
+  'I',
+  'U',
+  'S',
+  'DEL',
+  'UL',
+  'OL',
+  'LI',
+  'BLOCKQUOTE',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'A',
+  'CODE',
+  'PRE',
+  'HR',
+  'IMG',
+  'TABLE',
+  'THEAD',
+  'TBODY',
+  'TFOOT',
+  'TR',
+  'TH',
+  'TD',
+  'CAPTION',
+  'COLGROUP',
+  'COL',
 ]);
 
 function keepPasteAttribute(tag, name) {
@@ -2699,7 +2709,7 @@ async function handleEditorPaste(event) {
       ? selection.getRangeAt(0).cloneRange()
       : null;
 
-  let processed = [];
+  let processed;
   try {
     processed = (await Promise.all(files.map((file) => compressPastedImage(file)))).filter(Boolean);
   } catch {
@@ -2719,9 +2729,7 @@ async function handleEditorPaste(event) {
     if (!inserted && pasteRange && doc.contains(pasteRange.commonAncestorContainer)) {
       state.docRange = pasteRange.cloneRange();
     }
-    const root = insertBlockHtml(
-      `<img src="${source}" alt="粘贴的图片"><p><br></p>`,
-    );
+    const root = insertBlockHtml(`<img src="${source}" alt="粘贴的图片"><p><br></p>`);
     if (!root) {
       return;
     }
@@ -2850,9 +2858,7 @@ function insertBlockHtml(html) {
     setStatus('[data-view-status]', '插入失败，请重新放置光标后再试。', 'error');
     return null;
   }
-  let anchor = marker.closest(
-    'p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, th, td',
-  );
+  let anchor = marker.closest('p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, th, td');
   if (anchor?.closest('li')) {
     anchor = anchor.closest('ul, ol');
   }
@@ -3018,8 +3024,9 @@ function insertTable() {
   const rows = Math.min(20, Math.max(2, Number(rowsInput?.value) || 3));
   const cols = Math.min(10, Math.max(1, Number(colsInput?.value) || 3));
   const head = Array.from({ length: cols }, (_, index) => `<th>列 ${index + 1}</th>`).join('');
-  const body = Array.from({ length: rows - 1 }, () =>
-    `<tr>${Array.from({ length: cols }, () => '<td><br></td>').join('')}</tr>`,
+  const body = Array.from(
+    { length: rows - 1 },
+    () => `<tr>${Array.from({ length: cols }, () => '<td><br></td>').join('')}</tr>`,
   ).join('');
   const root = insertBlockHtml(
     `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table><p><br></p>`,
@@ -3119,7 +3126,9 @@ function tableAction(action) {
       focusCell = nextRow?.children[columnIndex] || nextRow?.children[0] || null;
     }
   } else if (action === 'col-delete') {
-    const maxColumns = Math.max(...Array.from(table.rows).map((tableRow) => tableRow.children.length));
+    const maxColumns = Math.max(
+      ...Array.from(table.rows).map((tableRow) => tableRow.children.length),
+    );
     if (maxColumns <= 1) {
       focusCell = replaceTableWithParagraph(table);
     } else {
@@ -3155,9 +3164,7 @@ function insertImage() {
   const alt = altInput?.value.trim() || '';
   const widthValue = Number(widthInput?.value);
   const width =
-    Number.isFinite(widthValue) && widthValue >= 80
-      ? Math.min(2000, Math.round(widthValue))
-      : 0;
+    Number.isFinite(widthValue) && widthValue >= 80 ? Math.min(2000, Math.round(widthValue)) : 0;
   const root = insertBlockHtml(
     `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"${width ? ` width="${width}"` : ''}><p><br></p>`,
   );
@@ -3173,7 +3180,11 @@ function insertLinkFromPanel() {
   const href = $('[data-link-href]')?.value.trim() || '';
   const text = $('[data-link-text]')?.value.trim() || '';
   if (!/^(https?:\/\/|mailto:|\/(?!\/))/i.test(href)) {
-    setStatus('[data-view-status]', '链接地址必须是 http(s)://、mailto: 或 / 开头的站内路径。', 'error');
+    setStatus(
+      '[data-view-status]',
+      '链接地址必须是 http(s)://、mailto: 或 / 开头的站内路径。',
+      'error',
+    );
     return;
   }
   if (!restoreDocSelection()) {

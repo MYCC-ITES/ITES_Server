@@ -146,10 +146,7 @@ if (form) {
         focusFirstError(error.fields);
         setStatus('请检查表单中的标红字段。', 'error');
       } else {
-        setStatus(
-          error instanceof Error ? error.message : '提交失败，请稍后重试。',
-          'error',
-        );
+        setStatus(error instanceof Error ? error.message : '提交失败，请稍后重试。', 'error');
         statusEl?.focus();
       }
     } finally {

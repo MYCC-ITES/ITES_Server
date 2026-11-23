@@ -56,6 +56,5 @@ export const api = {
   team: () => request('/team'),
   teamMember: (slug) => request(`/team/${encodeURIComponent(slug)}`),
   preview: (token) => request(`/preview/${encodeURIComponent(token)}`),
-  contact: (payload) =>
-    request('/contact', { method: 'POST', body: JSON.stringify(payload) }),
+  contact: (payload) => request('/contact', { method: 'POST', body: JSON.stringify(payload) }),
 };

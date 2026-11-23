@@ -223,6 +223,7 @@ NGINX_CONF=""
 LOG_DIR=""
 LAST_NGINX_BACKUP=""
 
+# shellcheck disable=SC2120  # 预留显式动作名参数，默认回退到 CMD
 require_root() {
     local action="${1:-${CMD:-ites}}"
     if [ "$(id -u)" -ne 0 ]; then
@@ -1042,7 +1043,7 @@ PY
 }
 
 direct_restart_backend() {
-    local pid_file pid old_pids cmd_script log_file envs
+    local pid_file pid old_pids cmd_script log_file
     pid_file="$(direct_pid_file)"
     old_pids=""
     if [ -f "$pid_file" ]; then

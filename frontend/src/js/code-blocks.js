@@ -88,7 +88,9 @@ function getMermaid() {
 }
 
 function normalizeLanguage(value) {
-  const language = String(value || '').toLowerCase().trim();
+  const language = String(value || '')
+    .toLowerCase()
+    .trim();
   return LANGUAGE_ALIASES[language] || language;
 }
 
@@ -97,7 +99,11 @@ function detectLanguage(source) {
   if (!text) {
     return 'text';
   }
-  if (/^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt|pie|journey|gitGraph)\b/.test(text)) {
+  if (
+    /^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt|pie|journey|gitGraph)\b/.test(
+      text,
+    )
+  ) {
     return 'mermaid';
   }
   if (/public\s+(class|static)|System\.out|#include\b/.test(text)) {
@@ -140,7 +146,7 @@ async function copyText(text) {
     textarea.style.opacity = '0';
     document.body.append(textarea);
     textarea.select();
-    let copied = false;
+    let copied;
     try {
       copied = document.execCommand('copy');
     } catch {
@@ -220,7 +226,7 @@ function enhanceCodeBlock(pre) {
   });
 
   let toggle = null;
-  let diagram = null;
+  let diagram;
   if (isMermaid) {
     toggle = actionButton('源码', '切换图表与源码');
     toggle.addEventListener('click', () => {

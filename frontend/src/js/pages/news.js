@@ -1,12 +1,5 @@
 import { api } from '../api.js';
-import {
-  escapeHtml,
-  getQuery,
-  newsCard,
-  renderEmpty,
-  renderError,
-  setQuery,
-} from '../ui.js';
+import { escapeHtml, getQuery, newsCard, renderEmpty, renderError, setQuery } from '../ui.js';
 
 const listEl = document.querySelector('[data-news-list]');
 const filtersEl = document.querySelector('[data-news-filters]');
