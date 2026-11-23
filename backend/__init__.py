@@ -62,9 +62,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     instance_path = instance_path or os.environ.get("ITES_INSTANCE_PATH", "").strip()
     if instance_path:
         if not os.path.isabs(instance_path):
-            raise RuntimeError(
-                f"ITES_INSTANCE_PATH 必须是绝对路径（当前: {instance_path}）"
-            )
+            raise RuntimeError(f"ITES_INSTANCE_PATH 必须是绝对路径（当前: {instance_path}）")
         instance_path = str(Path(instance_path).expanduser())
     app = Flask(
         __name__,
@@ -127,8 +125,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         ) from exc
     if not os.access(uploads_dir, os.W_OK):
         raise RuntimeError(
-            f"ITES 上传目录不可写: {uploads_dir}；"
-            "请修正目录权限或设置 ITES_INSTANCE_PATH"
+            f"ITES 上传目录不可写: {uploads_dir}；请修正目录权限或设置 ITES_INSTANCE_PATH"
         )
     app.logger.info("instance path: %s", instance_dir)
 
