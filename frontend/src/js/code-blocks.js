@@ -1,3 +1,5 @@
+import DOMPurify from 'dompurify';
+
 const LANGUAGE_LABELS = {
   bash: 'Bash',
   sh: 'Bash',
@@ -170,7 +172,12 @@ function renderMermaid(source, wrapper, diagram, toggle) {
   getMermaid()
     .then((mermaid) => mermaid.render(id, source))
     .then(({ svg }) => {
-      diagram.innerHTML = svg;
+      diagram.replaceChildren(
+        DOMPurify.sanitize(svg, {
+          USE_PROFILES: { svg: true, svgFilters: true },
+          RETURN_DOM_FRAGMENT: true,
+        }),
+      );
     })
     .catch(() => {
       wrapper.dataset.view = 'source';

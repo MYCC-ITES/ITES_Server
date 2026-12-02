@@ -1,4 +1,4 @@
-import { escapeHtml } from '../ui.js';
+import { escapeHtml, richTextTooLarge, sanitizeFragment } from '../ui.js';
 import {
   pageLabel,
   pageListRowHtml,
@@ -932,31 +932,66 @@ function formatToolbarHtml() {
   `;
 }
 
-function blockHtml(block) {
-  if (block.html) {
-    return block.html;
-  }
-  const paragraphs = (block.paragraphs || [])
-    .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`)
-    .join('');
-  const bullets = block.bullets?.length
-    ? `<ul>${block.bullets.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
-    : '';
-  return paragraphs + bullets;
+function emptyParagraph() {
+  const paragraph = document.createElement('p');
+  paragraph.append(document.createElement('br'));
+  return paragraph;
 }
 
-function docHtml(blocks) {
-  const parts = (blocks || []).map((block) => {
-    const heading = block.heading
-      ? `<h2 class="editor-doc-heading">${escapeHtml(block.heading)}</h2>`
-      : '';
-    const body = blockHtml(block) || '<p><br></p>';
-    return `${heading}${body}`;
-  });
-  if (!parts.length) {
-    parts.push('<p><br></p>');
+function appendBlockBody(fragment, block) {
+  if (block.html) {
+    if (richTextTooLarge(block.html)) {
+      const notice = document.createElement('p');
+      notice.className = 'rich-text-limit';
+      notice.textContent = '正文内容过大，已停止可视化渲染。';
+      fragment.append(notice);
+      return;
+    }
+    const content = sanitizeFragment(block.html);
+    if (content.childNodes.length) {
+      fragment.append(content);
+      return;
+    }
+  } else {
+    let hasContent = false;
+    for (const paragraph of block.paragraphs || []) {
+      const node = document.createElement('p');
+      node.textContent = paragraph;
+      fragment.append(node);
+      hasContent = true;
+    }
+    if (block.bullets?.length) {
+      const list = document.createElement('ul');
+      for (const item of block.bullets) {
+        const bullet = document.createElement('li');
+        bullet.textContent = item;
+        list.append(bullet);
+      }
+      fragment.append(list);
+      hasContent = true;
+    }
+    if (hasContent) {
+      return;
+    }
   }
-  return parts.join('');
+  fragment.append(emptyParagraph());
+}
+
+function docFragment(blocks) {
+  const fragment = document.createDocumentFragment();
+  for (const block of blocks || []) {
+    if (block.heading) {
+      const heading = document.createElement('h2');
+      heading.className = 'editor-doc-heading';
+      heading.textContent = block.heading;
+      fragment.append(heading);
+    }
+    appendBlockBody(fragment, block);
+  }
+  if (!fragment.childNodes.length) {
+    fragment.append(emptyParagraph());
+  }
+  return fragment;
 }
 
 function normalizeDocStructure(doc) {
@@ -1058,13 +1093,18 @@ function parseDocBlocks(doc) {
     .filter((block) => block.heading || block.html || block.bullets.length);
 }
 
+function bodyOverflow() {
+  return (state.editor?.body || []).some((block) => block.html && richTextTooLarge(block.html));
+}
+
 function renderBodyDoc() {
   if (!state.editor) {
     return;
   }
   const doc = $('[data-editor-doc]');
+  const overflow = bodyOverflow();
   if (doc) {
-    doc.innerHTML = docHtml(state.editor.body);
+    doc.replaceChildren(docFragment(state.editor.body));
     doc.querySelectorAll('img').forEach((image) => {
       image.draggable = false;
     });
@@ -1074,6 +1114,16 @@ function renderBodyDoc() {
   outlineSignature = '';
   renderOutline();
   updateEditorStats();
+  if (overflow) {
+    $('[data-editor-form]')
+      ?.querySelectorAll(
+        '[data-save-status], [data-page-save-draft], [data-page-publish], [data-web-preview]',
+      )
+      .forEach((button) => {
+        button.disabled = true;
+      });
+    setStatus('[data-editor-state]', '正文过大，已停止可视化渲染；请拆分后再编辑。', 'error');
+  }
 }
 
 function docHeadings() {
@@ -1566,6 +1616,10 @@ function readForm(form) {
 async function saveEditor(statusOverride = '', { stay = false, pageAction = 'draft' } = {}) {
   const form = $('[data-editor-form]');
   if (!form || !state.editor) {
+    return null;
+  }
+  if (bodyOverflow()) {
+    setStatus('[data-view-status]', '正文过大，已停止保存；请拆分后再编辑。', 'error');
     return null;
   }
   const kind = state.editor.kind;
@@ -2621,7 +2675,7 @@ function keepPasteAttribute(tag, name) {
 
 function cleanPastedHtml(raw) {
   const template = document.createElement('template');
-  template.innerHTML = raw;
+  template.content.append(sanitizeFragment(raw));
   template.content
     .querySelectorAll('style, meta, link, xml, script, iframe, object, embed')
     .forEach((node) => node.remove());
@@ -2655,8 +2709,13 @@ function cleanPastedHtml(raw) {
     });
     if (element.tagName === 'IMG') {
       const src = element.getAttribute('src') || '';
-      if (!/^(https?:\/\/|\/|data:image\/)/i.test(src)) {
+      if (!/^(https?:\/\/|\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp);base64,)/i.test(src)) {
         element.remove();
+      }
+    } else if (element.tagName === 'A') {
+      const href = element.getAttribute('href') || '';
+      if (href && !/^(https?:\/\/|mailto:|\/(?!\/)|#|\?)/i.test(href)) {
+        element.removeAttribute('href');
       }
     }
   });
