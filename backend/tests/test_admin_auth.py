@@ -706,11 +706,16 @@ class AdminAuthTestCase(unittest.TestCase):
                 """
             ).fetchone()
         message_id = row["id"]
+
+        def list_ids(query: str = "") -> list[int]:
+            response = self.client.get(f"/api/admin/messages{query}", headers=self._headers())
+            self.assertEqual(response.status_code, 200, response.get_json())
+            return [item["id"] for item in response.get_json()["data"]["items"]]
+
         try:
-            listed = self.client.get("/api/admin/messages", headers=self._headers())
-            self.assertEqual(listed.status_code, 200, listed.get_json())
-            ids = [item["id"] for item in listed.get_json()["data"]["items"]]
-            self.assertIn(message_id, ids)
+            self.assertIn(message_id, list_ids())
+            self.assertIn(message_id, list_ids("?unread=1"))
+            self.assertIn(message_id, list_ids("?archived=1"))
 
             detail = self.client.get(f"/api/admin/messages/{message_id}", headers=self._headers())
             self.assertEqual(detail.status_code, 200, detail.get_json())
@@ -723,6 +728,28 @@ class AdminAuthTestCase(unittest.TestCase):
             )
             self.assertEqual(marked.status_code, 200, marked.get_json())
             self.assertIsNotNone(marked.get_json()["data"]["read_at"])
+            self.assertNotIn(message_id, list_ids("?unread=1"))
+
+            archived = self.client.patch(
+                f"/api/admin/messages/{message_id}",
+                json={"archived": True},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(archived.status_code, 200, archived.get_json())
+            self.assertIsNotNone(archived.get_json()["data"]["archived_at"])
+            self.assertNotIn(message_id, list_ids())
+            self.assertIn(message_id, list_ids("?archived=1"))
+
+            restored = self.client.patch(
+                f"/api/admin/messages/{message_id}",
+                json={"read": False, "archived": False},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(restored.status_code, 200, restored.get_json())
+            self.assertIsNone(restored.get_json()["data"]["read_at"])
+            self.assertIsNone(restored.get_json()["data"]["archived_at"])
+            self.assertIn(message_id, list_ids())
+            self.assertIn(message_id, list_ids("?unread=1"))
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM messages WHERE id = %s", (message_id,))
