@@ -817,6 +817,46 @@ def _message_row(row, *, include_body: bool) -> dict:
     return data
 
 
+MESSAGE_COUNT_SQL = {
+    (False, False): ("SELECT count(*) AS n FROM messages WHERE archived_at IS NULL"),
+    (False, True): "SELECT count(*) AS n FROM messages",
+    (True, False): (
+        "SELECT count(*) AS n FROM messages WHERE read_at IS NULL AND archived_at IS NULL"
+    ),
+    (True, True): "SELECT count(*) AS n FROM messages WHERE read_at IS NULL",
+}
+
+MESSAGE_PAGE_SQL = {
+    (False, False): """
+        SELECT id, name, email, subject, message, read_at, archived_at, created_at
+        FROM messages
+        WHERE archived_at IS NULL
+        ORDER BY id DESC
+        LIMIT %s OFFSET %s
+    """,
+    (False, True): """
+        SELECT id, name, email, subject, message, read_at, archived_at, created_at
+        FROM messages
+        ORDER BY id DESC
+        LIMIT %s OFFSET %s
+    """,
+    (True, False): """
+        SELECT id, name, email, subject, message, read_at, archived_at, created_at
+        FROM messages
+        WHERE read_at IS NULL AND archived_at IS NULL
+        ORDER BY id DESC
+        LIMIT %s OFFSET %s
+    """,
+    (True, True): """
+        SELECT id, name, email, subject, message, read_at, archived_at, created_at
+        FROM messages
+        WHERE read_at IS NULL
+        ORDER BY id DESC
+        LIMIT %s OFFSET %s
+    """,
+}
+
+
 @admin_bp.get("/messages")
 @auth.session_required
 @auth.role_required("owner", "editor")
@@ -833,24 +873,13 @@ def admin_messages():
     unread_only = request.args.get("unread", "").lower() in {"1", "true", "yes"}
     include_archived = request.args.get("archived", "").lower() in {"1", "true", "yes"}
     conn = db.get_db()
-    total = conn.execute(
-        """
-        SELECT count(*) AS n FROM messages
-        WHERE (%s = FALSE OR read_at IS NULL)
-          AND (%s = TRUE OR archived_at IS NULL)
-        """,
-        (unread_only, include_archived),
-    ).fetchone()["n"]
+    # 固定查询变体，让未读筛选直接命中部分索引，避免参数化 OR 使规划器退化。
+    count_sql = MESSAGE_COUNT_SQL[(unread_only, include_archived)]
+    page_sql = MESSAGE_PAGE_SQL[(unread_only, include_archived)]
+    total = conn.execute(count_sql).fetchone()["n"]
     rows = conn.execute(
-        """
-        SELECT id, name, email, subject, message, read_at, archived_at, created_at
-        FROM messages
-        WHERE (%s = FALSE OR read_at IS NULL)
-          AND (%s = TRUE OR archived_at IS NULL)
-        ORDER BY id DESC
-        LIMIT %s OFFSET %s
-        """,
-        (unread_only, include_archived, page_size, (page - 1) * page_size),
+        page_sql,
+        (page_size, (page - 1) * page_size),
     ).fetchall()
     return ok(
         {
