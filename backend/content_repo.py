@@ -6,10 +6,12 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from . import content, db
 
+# 固定列清单：查询中只通过 psycopg.sql.SQL() 组合，绝不接收用户输入。
 WORK_COLUMNS = """
     w.id, w.slug, w.title, w.summary, w.year, w.featured, w.cover, w.cover_image,
     w.accent, w.body, w.meta, w.results, w.status, w.sort_order, w.version,
@@ -179,12 +181,14 @@ def _published_works() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"""
-        SELECT {WORK_COLUMNS}
+            sql.SQL(
+                """
+        SELECT {}
         FROM works w
         WHERE w.status = 'published' AND w.deleted_at IS NULL
         ORDER BY w.sort_order, w.id
         """
+            ).format(sql.SQL(WORK_COLUMNS))
         )
         .fetchall()
     )
@@ -233,12 +237,14 @@ def _published_news() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"""
-        SELECT {NEWS_COLUMNS}
+            sql.SQL(
+                """
+        SELECT {}
         FROM news n
         WHERE n.status = 'published' AND n.deleted_at IS NULL
         ORDER BY n.sort_order, n.date DESC, n.id
         """
+            ).format(sql.SQL(NEWS_COLUMNS))
         )
         .fetchall()
     )
@@ -289,8 +295,9 @@ def _published_team() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"""
-        SELECT {TEAM_COLUMNS}
+            sql.SQL(
+                """
+        SELECT {}
         FROM team_members m
         WHERE m.status = 'published' AND m.deleted_at IS NULL
         ORDER BY
@@ -304,6 +311,7 @@ def _published_team() -> list[dict[str, Any]]:
             m.sort_order,
             m.id
         """
+            ).format(sql.SQL(TEAM_COLUMNS))
         )
         .fetchall()
     )
@@ -437,7 +445,10 @@ def home_payload() -> dict[str, Any]:
 
 
 def _work_by_id(conn, work_id: int) -> dict[str, Any] | None:
-    row = conn.execute(f"SELECT {WORK_COLUMNS} FROM works w WHERE w.id = %s", (work_id,)).fetchone()
+    row = conn.execute(
+        sql.SQL("SELECT {} FROM works w WHERE w.id = %s").format(sql.SQL(WORK_COLUMNS)),
+        (work_id,),
+    ).fetchone()
     return _work_row(row) if row else None
 
 
@@ -445,12 +456,14 @@ def admin_works() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"""
-        SELECT {WORK_COLUMNS}
+            sql.SQL(
+                """
+        SELECT {}
         FROM works w
         WHERE w.deleted_at IS NULL
         ORDER BY w.sort_order, w.id
         """
+            ).format(sql.SQL(WORK_COLUMNS))
         )
         .fetchall()
     )
@@ -461,7 +474,9 @@ def admin_work(work_id: int) -> dict[str, Any] | None:
     row = (
         db.get_db()
         .execute(
-            f"SELECT {WORK_COLUMNS} FROM works w WHERE w.id = %s AND w.deleted_at IS NULL",
+            sql.SQL("SELECT {} FROM works w WHERE w.id = %s AND w.deleted_at IS NULL").format(
+                sql.SQL(WORK_COLUMNS)
+            ),
             (work_id,),
         )
         .fetchone()
@@ -605,7 +620,10 @@ def delete_work(work_id: int, expected_version: int, actor_id: uuid.UUID | None)
 
 
 def _news_by_id(conn, news_id: int) -> dict[str, Any] | None:
-    row = conn.execute(f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.id = %s", (news_id,)).fetchone()
+    row = conn.execute(
+        sql.SQL("SELECT {} FROM news n WHERE n.id = %s").format(sql.SQL(NEWS_COLUMNS)),
+        (news_id,),
+    ).fetchone()
     return _news_row(row) if row else None
 
 
@@ -613,7 +631,10 @@ def admin_news() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.deleted_at IS NULL ORDER BY n.sort_order, n.date DESC"
+            sql.SQL(
+                "SELECT {} FROM news n WHERE n.deleted_at IS NULL "
+                "ORDER BY n.sort_order, n.date DESC"
+            ).format(sql.SQL(NEWS_COLUMNS))
         )
         .fetchall()
     )
@@ -624,7 +645,9 @@ def admin_news_item(news_id: int) -> dict[str, Any] | None:
     row = (
         db.get_db()
         .execute(
-            f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.id = %s AND n.deleted_at IS NULL",
+            sql.SQL("SELECT {} FROM news n WHERE n.id = %s AND n.deleted_at IS NULL").format(
+                sql.SQL(NEWS_COLUMNS)
+            ),
             (news_id,),
         )
         .fetchone()
@@ -732,7 +755,8 @@ def delete_news(news_id: int, expected_version: int, actor_id: uuid.UUID | None)
 
 def _team_by_id(conn, member_id: int) -> dict[str, Any] | None:
     row = conn.execute(
-        f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.id = %s", (member_id,)
+        sql.SQL("SELECT {} FROM team_members m WHERE m.id = %s").format(sql.SQL(TEAM_COLUMNS)),
+        (member_id,),
     ).fetchone()
     return _team_row(row) if row else None
 
@@ -741,7 +765,10 @@ def admin_team() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.deleted_at IS NULL ORDER BY m.sort_order, m.id"
+            sql.SQL(
+                "SELECT {} FROM team_members m WHERE m.deleted_at IS NULL "
+                "ORDER BY m.sort_order, m.id"
+            ).format(sql.SQL(TEAM_COLUMNS))
         )
         .fetchall()
     )
@@ -752,7 +779,9 @@ def admin_team_member(member_id: int) -> dict[str, Any] | None:
     row = (
         db.get_db()
         .execute(
-            f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.id = %s AND m.deleted_at IS NULL",
+            sql.SQL(
+                "SELECT {} FROM team_members m WHERE m.id = %s AND m.deleted_at IS NULL"
+            ).format(sql.SQL(TEAM_COLUMNS)),
             (member_id,),
         )
         .fetchone()

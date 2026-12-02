@@ -831,24 +831,26 @@ def admin_messages():
         page_size = 50
     page_size = min(100, max(1, page_size))
     unread_only = request.args.get("unread", "").lower() in {"1", "true", "yes"}
-    where = []
-    params: list = []
-    if unread_only:
-        where.append("read_at IS NULL")
-    if request.args.get("archived", "").lower() not in {"1", "true", "yes"}:
-        where.append("archived_at IS NULL")
-    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    include_archived = request.args.get("archived", "").lower() in {"1", "true", "yes"}
     conn = db.get_db()
-    total = conn.execute(f"SELECT count(*) AS n FROM messages {clause}", params).fetchone()["n"]
+    total = conn.execute(
+        """
+        SELECT count(*) AS n FROM messages
+        WHERE (%s = FALSE OR read_at IS NULL)
+          AND (%s = TRUE OR archived_at IS NULL)
+        """,
+        (unread_only, include_archived),
+    ).fetchone()["n"]
     rows = conn.execute(
-        f"""
+        """
         SELECT id, name, email, subject, message, read_at, archived_at, created_at
         FROM messages
-        {clause}
+        WHERE (%s = FALSE OR read_at IS NULL)
+          AND (%s = TRUE OR archived_at IS NULL)
         ORDER BY id DESC
         LIMIT %s OFFSET %s
         """,
-        [*params, page_size, (page - 1) * page_size],
+        (unread_only, include_archived, page_size, (page - 1) * page_size),
     ).fetchall()
     return ok(
         {
@@ -888,24 +890,32 @@ def admin_message_detail(message_id: int):
 @auth.role_required("owner", "editor")
 def admin_message_update(message_id: int):
     payload = _body()
-    updates: list[str] = []
-    values: list = []
-    if "read" in payload:
-        updates.append("read_at = CASE WHEN %s THEN COALESCE(read_at, now()) ELSE NULL END")
-        values.append(bool(payload.get("read")))
-    if "archived" in payload:
-        updates.append("archived_at = CASE WHEN %s THEN COALESCE(archived_at, now()) ELSE NULL END")
-        values.append(bool(payload.get("archived")))
-    if not updates:
+    read_present = "read" in payload
+    archived_present = "archived" in payload
+    if not read_present and not archived_present:
         return fail("validation_error", "没有可更新的字段", 400)
     conn = db.get_db()
     row = conn.execute(
-        f"""
-        UPDATE messages SET {", ".join(updates)}
+        """
+        UPDATE messages SET
+            read_at = CASE
+                WHEN %s THEN CASE WHEN %s THEN COALESCE(read_at, now()) ELSE NULL END
+                ELSE read_at
+            END,
+            archived_at = CASE
+                WHEN %s THEN CASE WHEN %s THEN COALESCE(archived_at, now()) ELSE NULL END
+                ELSE archived_at
+            END
         WHERE id = %s
         RETURNING id, name, email, subject, message, read_at, archived_at, created_at
         """,
-        [*values, message_id],
+        (
+            read_present,
+            bool(payload.get("read")),
+            archived_present,
+            bool(payload.get("archived")),
+            message_id,
+        ),
     ).fetchone()
     if row is None:
         return fail("not_found", "留言不存在", 404)
