@@ -59,8 +59,86 @@ const RICH_TEXT_CONFIG = {
   ALLOW_DATA_ATTR: false,
 };
 
+const ALLOWED_CSS_PROPERTIES = new Set([
+  'font-family',
+  'font-size',
+  'font-weight',
+  'font-style',
+  'line-height',
+  'letter-spacing',
+  'text-align',
+  'text-decoration',
+  'text-decoration-line',
+  'text-decoration-style',
+  'text-decoration-color',
+  'color',
+  'background-color',
+]);
+
+const MAX_RICH_TEXT_LENGTH = 1_500_000;
+const MAX_RICH_TEXT_TAGS = 5_000;
+const RICH_TEXT_LIMIT_NOTICE =
+  '<p class="rich-text-limit">正文内容过大，已停止渲染以避免页面卡顿。</p>';
+
+function sanitizeStyleAttribute(value) {
+  const declarations = [];
+  for (const declaration of String(value).split(';')) {
+    const separator = declaration.indexOf(':');
+    if (separator < 0) {
+      continue;
+    }
+    const property = declaration.slice(0, separator).trim().toLowerCase();
+    const cssValue = declaration.slice(separator + 1).trim();
+    if (!ALLOWED_CSS_PROPERTIES.has(property) || !cssValue) {
+      continue;
+    }
+    if (/url\s*\(|expression\s*\(|@import|javascript:/i.test(cssValue)) {
+      continue;
+    }
+    declarations.push(`${property}: ${cssValue}`);
+  }
+  return declarations.join('; ');
+}
+
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  if (node.namespaceURI && node.namespaceURI !== 'http://www.w3.org/1999/xhtml') {
+    return;
+  }
+  const style = node.getAttribute?.('style');
+  if (style === null || style === undefined) {
+    return;
+  }
+  const clean = sanitizeStyleAttribute(style);
+  if (clean) {
+    node.setAttribute('style', clean);
+  } else {
+    node.removeAttribute('style');
+  }
+});
+
+export function richTextTooLarge(value) {
+  const text = String(value ?? '');
+  if (text.length > MAX_RICH_TEXT_LENGTH) {
+    return true;
+  }
+  const tags = text.match(/<[a-zA-Z!/]/g);
+  return (tags?.length ?? 0) > MAX_RICH_TEXT_TAGS;
+}
+
 export function sanitizeHtml(value) {
-  return DOMPurify.sanitize(String(value ?? ''), RICH_TEXT_CONFIG);
+  const text = String(value ?? '');
+  if (richTextTooLarge(text)) {
+    return RICH_TEXT_LIMIT_NOTICE;
+  }
+  return DOMPurify.sanitize(text, RICH_TEXT_CONFIG);
+}
+
+export function sanitizeFragment(value) {
+  const text = String(value ?? '');
+  if (richTextTooLarge(text)) {
+    return document.createDocumentFragment();
+  }
+  return DOMPurify.sanitize(text, { ...RICH_TEXT_CONFIG, RETURN_DOM_FRAGMENT: true });
 }
 
 export function escapeHtml(value) {

@@ -1,4 +1,4 @@
-import { escapeHtml, sanitizeHtml } from '../ui.js';
+import { escapeHtml, richTextTooLarge, sanitizeFragment, sanitizeHtml } from '../ui.js';
 import {
   pageLabel,
   pageListRowHtml,
@@ -1058,11 +1058,16 @@ function parseDocBlocks(doc) {
     .filter((block) => block.heading || block.html || block.bullets.length);
 }
 
+function bodyOverflow() {
+  return (state.editor?.body || []).some((block) => block.html && richTextTooLarge(block.html));
+}
+
 function renderBodyDoc() {
   if (!state.editor) {
     return;
   }
   const doc = $('[data-editor-doc]');
+  const overflow = bodyOverflow();
   if (doc) {
     doc.innerHTML = docHtml(state.editor.body);
     doc.querySelectorAll('img').forEach((image) => {
@@ -1074,6 +1079,16 @@ function renderBodyDoc() {
   outlineSignature = '';
   renderOutline();
   updateEditorStats();
+  if (overflow) {
+    $('[data-editor-form]')
+      ?.querySelectorAll(
+        '[data-save-status], [data-page-save-draft], [data-page-publish], [data-web-preview]',
+      )
+      .forEach((button) => {
+        button.disabled = true;
+      });
+    setStatus('[data-editor-state]', '正文过大，已停止可视化渲染；请拆分后再编辑。', 'error');
+  }
 }
 
 function docHeadings() {
@@ -1566,6 +1581,10 @@ function readForm(form) {
 async function saveEditor(statusOverride = '', { stay = false, pageAction = 'draft' } = {}) {
   const form = $('[data-editor-form]');
   if (!form || !state.editor) {
+    return null;
+  }
+  if (bodyOverflow()) {
+    setStatus('[data-view-status]', '正文过大，已停止保存；请拆分后再编辑。', 'error');
     return null;
   }
   const kind = state.editor.kind;
@@ -2621,7 +2640,7 @@ function keepPasteAttribute(tag, name) {
 
 function cleanPastedHtml(raw) {
   const template = document.createElement('template');
-  template.innerHTML = sanitizeHtml(raw);
+  template.content.append(sanitizeFragment(raw));
   template.content
     .querySelectorAll('style, meta, link, xml, script, iframe, object, embed')
     .forEach((node) => node.remove());
