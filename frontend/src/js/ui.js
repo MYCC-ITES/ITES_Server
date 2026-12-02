@@ -1,3 +1,68 @@
+import DOMPurify from 'dompurify';
+
+const RICH_TEXT_TAGS = [
+  'p',
+  'br',
+  'strong',
+  'b',
+  'em',
+  'i',
+  'u',
+  's',
+  'del',
+  'span',
+  'div',
+  'ul',
+  'ol',
+  'li',
+  'blockquote',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'a',
+  'code',
+  'pre',
+  'hr',
+  'img',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'th',
+  'td',
+  'caption',
+  'colgroup',
+  'col',
+];
+
+const RICH_TEXT_ATTRS = [
+  'style',
+  'class',
+  'href',
+  'title',
+  'rel',
+  'target',
+  'src',
+  'alt',
+  'width',
+  'height',
+  'colspan',
+  'rowspan',
+];
+
+const RICH_TEXT_CONFIG = {
+  ALLOWED_TAGS: RICH_TEXT_TAGS,
+  ALLOWED_ATTR: RICH_TEXT_ATTRS,
+  ALLOW_DATA_ATTR: false,
+};
+
+export function sanitizeHtml(value) {
+  return DOMPurify.sanitize(String(value ?? ''), RICH_TEXT_CONFIG);
+}
+
 export function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => {
     switch (character) {
@@ -166,13 +231,13 @@ export function statCard(stat) {
 export function renderSections(sections = []) {
   return sections
     .map((section) => {
-      const bodyHtml =
-        section.html ||
-        `${(section.paragraphs || []).map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('')}${
-          section.bullets
-            ? `<ul>${section.bullets.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
-            : ''
-        }`;
+      const bodyHtml = section.html
+        ? sanitizeHtml(section.html)
+        : `${(section.paragraphs || []).map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('')}${
+            section.bullets
+              ? `<ul>${section.bullets.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
+              : ''
+          }`;
       return `
         <section class="prose-section">
           ${section.heading ? `<h2>${escapeHtml(section.heading)}</h2>` : ''}

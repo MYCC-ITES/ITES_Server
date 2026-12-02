@@ -1,4 +1,4 @@
-import { escapeHtml } from '../ui.js';
+import { escapeHtml, sanitizeHtml } from '../ui.js';
 import {
   pageLabel,
   pageListRowHtml,
@@ -934,7 +934,7 @@ function formatToolbarHtml() {
 
 function blockHtml(block) {
   if (block.html) {
-    return block.html;
+    return sanitizeHtml(block.html);
   }
   const paragraphs = (block.paragraphs || [])
     .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`)
@@ -2621,7 +2621,7 @@ function keepPasteAttribute(tag, name) {
 
 function cleanPastedHtml(raw) {
   const template = document.createElement('template');
-  template.innerHTML = raw;
+  template.innerHTML = sanitizeHtml(raw);
   template.content
     .querySelectorAll('style, meta, link, xml, script, iframe, object, embed')
     .forEach((node) => node.remove());
@@ -2655,8 +2655,13 @@ function cleanPastedHtml(raw) {
     });
     if (element.tagName === 'IMG') {
       const src = element.getAttribute('src') || '';
-      if (!/^(https?:\/\/|\/|data:image\/)/i.test(src)) {
+      if (!/^(https?:\/\/|\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp);base64,)/i.test(src)) {
         element.remove();
+      }
+    } else if (element.tagName === 'A') {
+      const href = element.getAttribute('href') || '';
+      if (href && !/^(https?:\/\/|mailto:|\/(?!\/)|#|\?)/i.test(href)) {
+        element.removeAttribute('href');
       }
     }
   });
