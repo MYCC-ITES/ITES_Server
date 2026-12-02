@@ -23,7 +23,6 @@ from . import content
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 MIGRATION_LOCK_KEY = 0x49544553  # 'ITES'
-SCHEMA_MIGRATIONS = "schema_migrations"
 
 logger = logging.getLogger(__name__)
 
@@ -78,8 +77,8 @@ def migrate(conn: psycopg.Connection) -> list[str]:
     try:
         conn.execute("SET statement_timeout = 0")
         conn.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS {SCHEMA_MIGRATIONS} (
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
                 version      text PRIMARY KEY,
                 name         text NOT NULL,
                 checksum     text NOT NULL,
@@ -88,7 +87,7 @@ def migrate(conn: psycopg.Connection) -> list[str]:
             )
             """
         )
-        rows = conn.execute(f"SELECT version, checksum FROM {SCHEMA_MIGRATIONS}").fetchall()
+        rows = conn.execute("SELECT version, checksum FROM schema_migrations").fetchall()
         applied = {row["version"]: row["checksum"] for row in rows}
 
         for version, path, checksum in _discover_migrations():
@@ -105,8 +104,8 @@ def migrate(conn: psycopg.Connection) -> list[str]:
             with conn.transaction():
                 conn.execute(sql)
                 conn.execute(
-                    f"""
-                    INSERT INTO {SCHEMA_MIGRATIONS}
+                    """
+                    INSERT INTO schema_migrations
                         (version, name, checksum, execution_ms)
                     VALUES (%s, %s, %s, %s)
                     """,

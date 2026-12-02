@@ -6,10 +6,12 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from . import content, db
 
+# 固定列清单：查询中只通过 psycopg.sql.SQL() 组合，绝不接收用户输入。
 WORK_COLUMNS = """
     w.id, w.slug, w.title, w.summary, w.year, w.featured, w.cover, w.cover_image,
     w.accent, w.body, w.meta, w.results, w.status, w.sort_order, w.version,
@@ -39,6 +41,11 @@ TEAM_COLUMNS = """
         WHERE mp.member_id = m.id AND w.deleted_at IS NULL
     ), '{}') AS project_slugs
 """
+
+
+def _select_sql(columns: str, tail: str) -> sql.Composed:
+    """组合固定列清单与静态查询尾部，不接受任何用户输入。"""
+    return sql.Composed([sql.SQL("SELECT "), sql.SQL(columns), sql.SQL(tail)])
 
 
 def _iso(value: Any) -> Any:
@@ -179,12 +186,14 @@ def _published_works() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"""
-        SELECT {WORK_COLUMNS}
+            _select_sql(
+                WORK_COLUMNS,
+                """
         FROM works w
         WHERE w.status = 'published' AND w.deleted_at IS NULL
         ORDER BY w.sort_order, w.id
-        """
+        """,
+            )
         )
         .fetchall()
     )
@@ -233,12 +242,14 @@ def _published_news() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"""
-        SELECT {NEWS_COLUMNS}
+            _select_sql(
+                NEWS_COLUMNS,
+                """
         FROM news n
         WHERE n.status = 'published' AND n.deleted_at IS NULL
         ORDER BY n.sort_order, n.date DESC, n.id
-        """
+        """,
+            )
         )
         .fetchall()
     )
@@ -289,8 +300,9 @@ def _published_team() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"""
-        SELECT {TEAM_COLUMNS}
+            _select_sql(
+                TEAM_COLUMNS,
+                """
         FROM team_members m
         WHERE m.status = 'published' AND m.deleted_at IS NULL
         ORDER BY
@@ -303,7 +315,8 @@ def _published_team() -> list[dict[str, Any]]:
             END,
             m.sort_order,
             m.id
-        """
+        """,
+            )
         )
         .fetchall()
     )
@@ -437,7 +450,10 @@ def home_payload() -> dict[str, Any]:
 
 
 def _work_by_id(conn, work_id: int) -> dict[str, Any] | None:
-    row = conn.execute(f"SELECT {WORK_COLUMNS} FROM works w WHERE w.id = %s", (work_id,)).fetchone()
+    row = conn.execute(
+        _select_sql(WORK_COLUMNS, " FROM works w WHERE w.id = %s"),
+        (work_id,),
+    ).fetchone()
     return _work_row(row) if row else None
 
 
@@ -445,12 +461,14 @@ def admin_works() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"""
-        SELECT {WORK_COLUMNS}
+            _select_sql(
+                WORK_COLUMNS,
+                """
         FROM works w
         WHERE w.deleted_at IS NULL
         ORDER BY w.sort_order, w.id
-        """
+        """,
+            )
         )
         .fetchall()
     )
@@ -461,7 +479,10 @@ def admin_work(work_id: int) -> dict[str, Any] | None:
     row = (
         db.get_db()
         .execute(
-            f"SELECT {WORK_COLUMNS} FROM works w WHERE w.id = %s AND w.deleted_at IS NULL",
+            _select_sql(
+                WORK_COLUMNS,
+                " FROM works w WHERE w.id = %s AND w.deleted_at IS NULL",
+            ),
             (work_id,),
         )
         .fetchone()
@@ -605,7 +626,10 @@ def delete_work(work_id: int, expected_version: int, actor_id: uuid.UUID | None)
 
 
 def _news_by_id(conn, news_id: int) -> dict[str, Any] | None:
-    row = conn.execute(f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.id = %s", (news_id,)).fetchone()
+    row = conn.execute(
+        _select_sql(NEWS_COLUMNS, " FROM news n WHERE n.id = %s"),
+        (news_id,),
+    ).fetchone()
     return _news_row(row) if row else None
 
 
@@ -613,7 +637,10 @@ def admin_news() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.deleted_at IS NULL ORDER BY n.sort_order, n.date DESC"
+            _select_sql(
+                NEWS_COLUMNS,
+                " FROM news n WHERE n.deleted_at IS NULL ORDER BY n.sort_order, n.date DESC",
+            )
         )
         .fetchall()
     )
@@ -624,7 +651,10 @@ def admin_news_item(news_id: int) -> dict[str, Any] | None:
     row = (
         db.get_db()
         .execute(
-            f"SELECT {NEWS_COLUMNS} FROM news n WHERE n.id = %s AND n.deleted_at IS NULL",
+            _select_sql(
+                NEWS_COLUMNS,
+                " FROM news n WHERE n.id = %s AND n.deleted_at IS NULL",
+            ),
             (news_id,),
         )
         .fetchone()
@@ -732,7 +762,8 @@ def delete_news(news_id: int, expected_version: int, actor_id: uuid.UUID | None)
 
 def _team_by_id(conn, member_id: int) -> dict[str, Any] | None:
     row = conn.execute(
-        f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.id = %s", (member_id,)
+        _select_sql(TEAM_COLUMNS, " FROM team_members m WHERE m.id = %s"),
+        (member_id,),
     ).fetchone()
     return _team_row(row) if row else None
 
@@ -741,7 +772,10 @@ def admin_team() -> list[dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.deleted_at IS NULL ORDER BY m.sort_order, m.id"
+            _select_sql(
+                TEAM_COLUMNS,
+                " FROM team_members m WHERE m.deleted_at IS NULL ORDER BY m.sort_order, m.id",
+            )
         )
         .fetchall()
     )
@@ -752,7 +786,10 @@ def admin_team_member(member_id: int) -> dict[str, Any] | None:
     row = (
         db.get_db()
         .execute(
-            f"SELECT {TEAM_COLUMNS} FROM team_members m WHERE m.id = %s AND m.deleted_at IS NULL",
+            _select_sql(
+                TEAM_COLUMNS,
+                " FROM team_members m WHERE m.id = %s AND m.deleted_at IS NULL",
+            ),
             (member_id,),
         )
         .fetchone()
