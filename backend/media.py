@@ -30,7 +30,7 @@ SOURCE_FORMATS = {
     "PNG": ("image/png", "png"),
     "WEBP": ("image/webp", "webp"),
 }
-_REFERENCE_RE = re.compile(r"/uploads/([0-9a-f]{64})(?:-(?:sm|md))?\.webp")
+_REFERENCE_RE = re.compile(r"/uploads/([A-Za-z0-9._-]+)")
 _SAFE_FILENAME_RE = re.compile(r"^[0-9a-f]{64}(?:-(?:sm|md))?\.webp$")
 
 Image.MAX_IMAGE_PIXELS = MAX_SOURCE_PIXELS
@@ -277,7 +277,7 @@ def save_upload(upload) -> dict[str, Any]:
                 (processed["digest"],),
             ).fetchone()
             if existing is not None:
-                written.extend(_ensure_files(directory, processed))
+                _ensure_files(directory, processed)
                 return _media_payload(existing, deduplicated=True)
 
             written.extend(_ensure_files(directory, processed))
@@ -322,7 +322,7 @@ def save_upload(upload) -> dict[str, Any]:
     return _media_payload(row, deduplicated=False)
 
 
-def _referenced_digests(conn) -> set[str]:
+def _referenced_media(conn) -> set[str]:
     rows = conn.execute(
         """
         SELECT
@@ -351,7 +351,7 @@ def _referenced_digests(conn) -> set[str]:
 
 def cleanup_orphans(*, grace_hours: int = 24, dry_run: bool = True) -> dict[str, Any]:
     conn = db.get_db()
-    referenced = _referenced_digests(conn)
+    referenced = _referenced_media(conn)
     rows = conn.execute(
         """
         SELECT id, filename, bytes, sha256, variants, created_at
@@ -363,49 +363,71 @@ def cleanup_orphans(*, grace_hours: int = 24, dry_run: bool = True) -> dict[str,
     ).fetchall()
     directory = (Path(current_app.instance_path) / "uploads").resolve()
     removed_ids: list[int] = []
-    removed_files: list[str] = []
+    removal_plan: list[tuple[str, Path, int]] = []
     freed_bytes = 0
+    skipped = 0
 
     for row in rows:
-        if row["sha256"] in referenced:
-            continue
         filenames = [row["filename"]]
         variants = row["variants"] if isinstance(row["variants"], dict) else {}
         for item in variants.values():
             if isinstance(item, dict) and item.get("filename"):
                 filenames.append(str(item["filename"]))
-        file_bytes = 0
-        removal_failed = False
-        for filename in dict.fromkeys(filenames):
-            if not _SAFE_FILENAME_RE.fullmatch(filename):
-                logger.warning("skip unsafe media filename %r", filename)
-                continue
+        unique_filenames = list(dict.fromkeys(filenames))
+        if any(filename in referenced for filename in unique_filenames):
+            continue
+        if not all(_SAFE_FILENAME_RE.fullmatch(filename) for filename in unique_filenames):
+            logger.warning("skip media row %s with unsafe filename", row["id"])
+            skipped += 1
+            continue
+        row_plan: list[tuple[str, Path, int]] = []
+        invalid_path = False
+        for filename in unique_filenames:
             target = (directory / filename).resolve()
             if target.parent != directory:
-                continue
-            try:
-                if target.is_file():
-                    file_bytes += target.stat().st_size
-                    if not dry_run:
-                        target.unlink()
-            except OSError:
-                logger.exception("failed to remove orphan media file %s", target)
-                removal_failed = True
-                continue
-            removed_files.append(filename)
-        if removal_failed:
+                logger.warning("skip media row %s outside uploads directory", row["id"])
+                invalid_path = True
+                break
+            if target.is_file():
+                try:
+                    row_plan.append((filename, target, target.stat().st_size))
+                except OSError:
+                    logger.exception("failed to inspect orphan media file %s", target)
+                    invalid_path = True
+                    break
+        if invalid_path:
+            skipped += 1
             continue
         removed_ids.append(int(row["id"]))
-        freed_bytes += file_bytes
+        removal_plan.extend(row_plan)
+        freed_bytes += sum(size for _, _, size in row_plan)
 
-    if not dry_run and removed_ids:
-        conn.execute("DELETE FROM media WHERE id = ANY(%s)", (removed_ids,))
-        conn.commit()
+    deleted_files: list[str] = []
+    failed_files: list[str] = []
+    if dry_run:
+        deleted_files = [filename for filename, _, _ in removal_plan]
+    elif removed_ids:
+        try:
+            conn.execute("DELETE FROM media WHERE id = ANY(%s)", (removed_ids,))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        for filename, target, size in removal_plan:
+            try:
+                target.unlink(missing_ok=True)
+                deleted_files.append(filename)
+            except OSError:
+                logger.exception("failed to remove orphan media file %s", target)
+                failed_files.append(filename)
+                freed_bytes -= size
     return {
         "dry_run": dry_run,
         "grace_hours": grace_hours,
         "removed": len(removed_ids),
-        "files": removed_files,
+        "files": deleted_files,
+        "failed_files": failed_files,
+        "skipped": skipped,
         "freed_bytes": freed_bytes,
     }
 

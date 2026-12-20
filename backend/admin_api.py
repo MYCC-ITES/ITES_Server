@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 
 from flask import Blueprint, current_app, g, jsonify, request
+from psycopg import sql
 from psycopg.errors import UniqueViolation
 from webauthn import (
     base64url_to_bytes,
@@ -841,15 +842,22 @@ def _message_status_filter() -> str | None:
     return "all" if include_archived else "inbox"
 
 
-def _message_where(status: str, query: str) -> tuple[str, list[str]]:
+def _message_where(status: str, query: str) -> tuple[sql.Composed, list[str]]:
     """Build a fixed filter clause list and keep user search text in parameters."""
-    clauses = [MESSAGE_FILTER_SQL[status]]
+    clauses = [sql.SQL(MESSAGE_FILTER_SQL[status])]
     params: list[str] = []
     if query:
         pattern = f"%{query}%"
-        clauses.append("(name ILIKE %s OR email ILIKE %s OR subject ILIKE %s OR message ILIKE %s)")
+        clauses.extend(
+            [
+                sql.SQL(" AND "),
+                sql.SQL(
+                    "(name ILIKE %s OR email ILIKE %s OR subject ILIKE %s OR message ILIKE %s)"
+                ),
+            ]
+        )
         params.extend([pattern, pattern, pattern, pattern])
-    return " AND ".join(clauses), params
+    return sql.Composed(clauses), params
 
 
 @admin_bp.get("/messages")
@@ -875,22 +883,40 @@ def admin_messages():
     query = request.args.get("q", "").strip()[:100]
     conn = db.get_db()
     where_sql, filter_params = _message_where(status, query)
+    count_query = sql.Composed(
+        [
+            sql.SQL("SELECT count(*) AS n FROM messages WHERE "),
+            where_sql,
+        ]
+    )
     total = int(
         conn.execute(
-            f"SELECT count(*) AS n FROM messages WHERE {where_sql}",
+            count_query,
             filter_params,
         ).fetchone()["n"]
     )
     pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
+    page_query = sql.Composed(
+        [
+            sql.SQL(
+                """
+                SELECT id, name, email, subject, message, read_at, archived_at, created_at
+                FROM messages
+                WHERE
+                """
+            ),
+            where_sql,
+            sql.SQL(
+                """
+                ORDER BY id DESC
+                LIMIT %s OFFSET %s
+                """
+            ),
+        ]
+    )
     rows = conn.execute(
-        f"""
-        SELECT id, name, email, subject, message, read_at, archived_at, created_at
-        FROM messages
-        WHERE {where_sql}
-        ORDER BY id DESC
-        LIMIT %s OFFSET %s
-        """,
+        page_query,
         (*filter_params, page_size, (page - 1) * page_size),
     ).fetchall()
     return ok(

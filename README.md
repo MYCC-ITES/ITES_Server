@@ -78,7 +78,7 @@ ites-server/
 sh scripts/dev.sh
 ```
 
-打开 `http://localhost:5173`。后端监听 `127.0.0.1:5000`，PostgreSQL 监听 `127.0.0.1:5432`，上传媒体保存在 Docker 命名卷 `ites_instance`。按 `Ctrl+C` 停止；`docker compose down -v` 可彻底重置本地数据库和上传文件。
+打开 `http://localhost:5173`。后端监听 `127.0.0.1:5000`，PostgreSQL 仅监听 `127.0.0.1:5432` 并使用本地 trust 认证，上传媒体保存在 Docker 命名卷 `ites_instance`。该组合仅用于本地开发，生产环境必须使用密码/更强认证。按 `Ctrl+C` 停止；`docker compose down -v` 可彻底重置本地数据库和上传文件。
 
 一键运行完整后端测试（自动创建隔离的 `ites_test` 数据库，并先构建 `frontend/dist`）：
 

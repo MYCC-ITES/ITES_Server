@@ -1191,7 +1191,44 @@ class AdminAuthTestCase(unittest.TestCase):
         _authenticator, csrf = self._register()
         png = image_bytes("PNG", size=(520, 320), color=(220, 90, 40))
         digest = hashlib.sha256(png).hexdigest()
+        legacy_name = "legacy-uuid-test.png"
+        legacy_bytes = b"legacy-upload"
+        legacy_digest = hashlib.sha256(legacy_bytes).hexdigest()
+        legacy_path = Path(self.app.instance_path) / "uploads" / legacy_name
+        work_slug = "test-http-legacy-media-reference"
+        legacy_id = None
         try:
+            legacy_path.write_bytes(legacy_bytes)
+            with self.pool.connection() as conn:
+                legacy_id = conn.execute(
+                    """
+                    INSERT INTO media
+                        (filename, original_name, mime, bytes, width, height, sha256,
+                         variants, source_mime, source_bytes, created_at)
+                    VALUES
+                        (%s, %s, 'image/png', %s, 1, 1, %s,
+                         '{}'::jsonb, 'image/png', %s, now() - interval '2 days')
+                    RETURNING id
+                    """,
+                    (
+                        legacy_name,
+                        legacy_name,
+                        len(legacy_bytes),
+                        legacy_digest,
+                        len(legacy_bytes),
+                    ),
+                ).fetchone()["id"]
+            work = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(
+                    work_slug,
+                    status="published",
+                    cover_image=f"/uploads/{legacy_name}",
+                ),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(work.status_code, 201, work.get_json())
+
             response = self.client.post(
                 "/api/admin/uploads",
                 data={"file": (io.BytesIO(png), "orphan.png")},
@@ -1216,9 +1253,76 @@ class AdminAuthTestCase(unittest.TestCase):
                 )
                 deleted = media.cleanup_orphans(grace_hours=24, dry_run=False)
                 self.assertGreaterEqual(deleted["removed"], 1)
+                self.assertEqual(deleted["failed_files"], [])
             self.assertFalse(
                 (Path(self.app.instance_path) / "uploads" / result["filename"]).exists()
             )
+            with self.pool.connection() as conn:
+                legacy_exists = conn.execute(
+                    "SELECT count(*) AS n FROM media WHERE id = %s",
+                    (legacy_id,),
+                ).fetchone()["n"]
+            self.assertEqual(legacy_exists, 1)
+            self.assertTrue(legacy_path.is_file())
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (work_slug,))
+                conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
+                if legacy_id is not None:
+                    conn.execute("DELETE FROM media WHERE id = %s", (legacy_id,))
+            legacy_path.unlink(missing_ok=True)
+
+    def test_cleanup_keeps_files_when_database_delete_fails(self) -> None:
+        _authenticator, csrf = self._register()
+        png = image_bytes("PNG", size=(510, 300), color=(10, 90, 210))
+        digest = hashlib.sha256(png).hexdigest()
+        try:
+            response = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(png), "rollback.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(response.status_code, 200, response.get_json())
+            result = response.get_json()["data"]
+            target = Path(self.app.instance_path) / "uploads" / result["filename"]
+            with self.pool.connection() as conn:
+                conn.execute(
+                    "UPDATE media SET created_at = now() - interval '2 days' WHERE sha256 = %s",
+                    (digest,),
+                )
+
+            class FailingDeleteConnection:
+                def __init__(self, real_connection) -> None:
+                    self.real = real_connection
+
+                def execute(self, query, params=None, **kwargs):
+                    if isinstance(query, str) and query.startswith("DELETE FROM media"):
+                        raise RuntimeError("simulated database failure")
+                    if params is None:
+                        return self.real.execute(query, **kwargs)
+                    return self.real.execute(query, params, **kwargs)
+
+                def __getattr__(self, name):
+                    return getattr(self.real, name)
+
+            with self.app.app_context():
+                proxy = FailingDeleteConnection(media.db.get_db())
+                with mock.patch("backend.media.db.get_db", return_value=proxy):
+                    with self.assertRaisesRegex(RuntimeError, "simulated database failure"):
+                        media.cleanup_orphans(grace_hours=24, dry_run=False)
+            self.assertTrue(target.is_file())
+            with self.pool.connection() as conn:
+                row_count = conn.execute(
+                    "SELECT count(*) AS n FROM media WHERE sha256 = %s",
+                    (digest,),
+                ).fetchone()["n"]
+            self.assertEqual(row_count, 1)
+
+            with self.app.app_context():
+                cleaned = media.cleanup_orphans(grace_hours=24, dry_run=False)
+            self.assertGreaterEqual(cleaned["removed"], 1)
+            self.assertFalse(target.exists())
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))

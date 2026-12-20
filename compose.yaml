@@ -1,12 +1,13 @@
 name: ites-server
 
 services:
+  # 本地开发库只绑定 127.0.0.1，使用 trust 认证；生产环境不得复用此配置。
   db:
     image: postgres:18-alpine
     environment:
       POSTGRES_USER: ites
-      POSTGRES_PASSWORD: ites
       POSTGRES_DB: ites
+      POSTGRES_HOST_AUTH_METHOD: trust
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -25,7 +26,7 @@ services:
     command: flask --app backend run --debug --host 0.0.0.0 --port 5000
     environment:
       AUTO_MIGRATE: "1"
-      DATABASE_URL: postgresql://ites:ites@db:5432/ites
+      DATABASE_URL: postgresql://ites@db:5432/ites
       SECRET_KEY: compose-development-secret-change-for-production
       WEBAUTHN_RP_ID: localhost
       WEBAUTHN_RP_NAME: ITES 本地开发
@@ -80,7 +81,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     environment:
-      TEST_DATABASE_URL: postgresql://ites:ites@db:5432/ites_test
+      TEST_DATABASE_URL: postgresql://ites@db:5432/ites_test
     command: ["sh", "/app/backend/docker-test.sh"]
     depends_on:
       db:
