@@ -335,6 +335,7 @@ def init_app(app) -> None:
     app.cli.add_command(import_sqlite_command)
     app.cli.add_command(seed_command)
     app.cli.add_command(list_messages_command)
+    app.cli.add_command(prune_messages_command)
 
 
 def get_db() -> psycopg.Connection:
@@ -425,3 +426,41 @@ def list_messages_command() -> None:
             f"{row['id']:>4}  {str(row['created_at'])[:19]:<19}  "
             f"{row['name']:<12}  {row['email']:<28}  {row['subject']}"
         )
+
+
+@click.command("prune-messages")
+@click.option(
+    "--days",
+    type=click.IntRange(min=1),
+    default=365,
+    show_default=True,
+    help="仅处理归档时间早于该天数的留言。",
+)
+@click.option("--delete", "delete_rows", is_flag=True, help="实际删除；默认仅预演。")
+def prune_messages_command(days: int, delete_rows: bool) -> None:
+    """Preview or permanently delete old archived contact messages."""
+    with _connect(_dsn(), autocommit=True) as conn:
+        if delete_rows:
+            rows = conn.execute(
+                """
+                DELETE FROM messages
+                WHERE archived_at IS NOT NULL
+                  AND archived_at < now() - make_interval(days => %s)
+                RETURNING id
+                """,
+                (days,),
+            ).fetchall()
+            count = len(rows)
+            verb = "Deleted"
+        else:
+            count = conn.execute(
+                """
+                SELECT count(*) AS n
+                FROM messages
+                WHERE archived_at IS NOT NULL
+                  AND archived_at < now() - make_interval(days => %s)
+                """,
+                (days,),
+            ).fetchone()["n"]
+            verb = "Matched"
+    click.echo(f"{verb} {count} archived message(s) older than {days} day(s).")

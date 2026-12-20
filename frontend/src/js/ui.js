@@ -246,7 +246,7 @@ export function featureCard(feature) {
 
 export function workCard(work) {
   const cover = work.cover_image
-    ? `<div class="work-cover"><img src="${escapeHtml(work.cover_image)}" alt="" loading="lazy" /></div>`
+    ? `<div class="work-cover"><img src="${escapeHtml(work.cover_image)}"${work.cover_image_srcset ? ` srcset="${escapeHtml(work.cover_image_srcset)}" sizes="(max-width: 720px) 100vw, 360px"` : ''} alt="" loading="lazy" /></div>`
     : `<div class="work-cover">${coverArt(work.cover)}</div>`;
   return `
     <a class="card work-card" href="/works/${encodeURIComponent(work.slug)}" aria-label="查看作品：${escapeHtml(work.title)}">
@@ -284,7 +284,7 @@ export function newsCard(item) {
 
 export function teamCard(member) {
   const avatar = member.avatar_url
-    ? `<img class="avatar avatar-photo" src="${escapeHtml(member.avatar_url)}" alt="" aria-hidden="true" loading="lazy" data-avatar-fallback data-initials="${escapeHtml(member.initials)}" data-accent="${escapeHtml(member.accent)}" />`
+    ? `<img class="avatar avatar-photo" src="${escapeHtml(member.avatar_url)}"${member.avatar_srcset ? ` srcset="${escapeHtml(member.avatar_srcset)}" sizes="96px"` : ''} alt="" aria-hidden="true" loading="lazy" data-avatar-fallback data-initials="${escapeHtml(member.initials)}" data-accent="${escapeHtml(member.accent)}" />`
     : `<div class="avatar avatar-${escapeHtml(member.accent)}" aria-hidden="true">${escapeHtml(member.initials)}</div>`;
   return `
     <a class="card team-card" href="/team/${encodeURIComponent(member.slug)}" aria-label="查看成员：${escapeHtml(member.name)}">

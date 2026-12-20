@@ -6,10 +6,10 @@ import json
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 from urllib.parse import quote
 
 from flask import Blueprint, current_app, g, jsonify, request
+from psycopg import sql
 from psycopg.errors import UniqueViolation
 from webauthn import (
     base64url_to_bytes,
@@ -29,7 +29,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from . import auth, db, ratelimit
+from . import auth, db, media, ratelimit
 from . import content_repo as repo
 from .api import fail, ok
 from .richtext import clean_body
@@ -817,44 +817,47 @@ def _message_row(row, *, include_body: bool) -> dict:
     return data
 
 
-MESSAGE_COUNT_SQL = {
-    (False, False): ("SELECT count(*) AS n FROM messages WHERE archived_at IS NULL"),
-    (False, True): "SELECT count(*) AS n FROM messages",
-    (True, False): (
-        "SELECT count(*) AS n FROM messages WHERE read_at IS NULL AND archived_at IS NULL"
-    ),
-    (True, True): "SELECT count(*) AS n FROM messages WHERE read_at IS NULL",
+MESSAGE_FILTER_SQL = {
+    "inbox": "archived_at IS NULL",
+    "unread": "archived_at IS NULL AND read_at IS NULL",
+    "read": "archived_at IS NULL AND read_at IS NOT NULL",
+    "archived": "archived_at IS NOT NULL",
+    "all": "TRUE",
+    # 兼容旧查询参数 unread=1&archived=1：未读且包含已归档。
+    "unread_all": "read_at IS NULL",
 }
 
-MESSAGE_PAGE_SQL = {
-    (False, False): """
-        SELECT id, name, email, subject, message, read_at, archived_at, created_at
-        FROM messages
-        WHERE archived_at IS NULL
-        ORDER BY id DESC
-        LIMIT %s OFFSET %s
-    """,
-    (False, True): """
-        SELECT id, name, email, subject, message, read_at, archived_at, created_at
-        FROM messages
-        ORDER BY id DESC
-        LIMIT %s OFFSET %s
-    """,
-    (True, False): """
-        SELECT id, name, email, subject, message, read_at, archived_at, created_at
-        FROM messages
-        WHERE read_at IS NULL AND archived_at IS NULL
-        ORDER BY id DESC
-        LIMIT %s OFFSET %s
-    """,
-    (True, True): """
-        SELECT id, name, email, subject, message, read_at, archived_at, created_at
-        FROM messages
-        WHERE read_at IS NULL
-        ORDER BY id DESC
-        LIMIT %s OFFSET %s
-    """,
-}
+
+def _message_status_filter() -> str | None:
+    raw_status = request.args.get("status")
+    if raw_status is not None:
+        status = raw_status.strip().lower() or "inbox"
+        return status if status in MESSAGE_FILTER_SQL else None
+    unread_only = request.args.get("unread", "").lower() in {"1", "true", "yes"}
+    include_archived = request.args.get("archived", "").lower() in {"1", "true", "yes"}
+    if unread_only and include_archived:
+        return "unread_all"
+    if unread_only:
+        return "unread"
+    return "all" if include_archived else "inbox"
+
+
+def _message_where(status: str, query: str) -> tuple[sql.Composed, list[str]]:
+    """Build a fixed filter clause list and keep user search text in parameters."""
+    clauses = [sql.SQL(MESSAGE_FILTER_SQL[status])]
+    params: list[str] = []
+    if query:
+        pattern = f"%{query}%"
+        clauses.extend(
+            [
+                sql.SQL(" AND "),
+                sql.SQL(
+                    "(name ILIKE %s OR email ILIKE %s OR subject ILIKE %s OR message ILIKE %s)"
+                ),
+            ]
+        )
+        params.extend([pattern, pattern, pattern, pattern])
+    return sql.Composed(clauses), params
 
 
 @admin_bp.get("/messages")
@@ -870,28 +873,130 @@ def admin_messages():
     except ValueError:
         page_size = 50
     page_size = min(100, max(1, page_size))
-    unread_only = request.args.get("unread", "").lower() in {"1", "true", "yes"}
-    include_archived = request.args.get("archived", "").lower() in {"1", "true", "yes"}
+    status = _message_status_filter()
+    if status is None:
+        return fail(
+            "validation_error",
+            "status 只能是 inbox、unread、read、archived 或 all",
+            400,
+        )
+    query = request.args.get("q", "").strip()[:100]
     conn = db.get_db()
-    # 固定查询变体，让未读筛选直接命中部分索引，避免参数化 OR 使规划器退化。
-    count_sql = MESSAGE_COUNT_SQL[(unread_only, include_archived)]
-    page_sql = MESSAGE_PAGE_SQL[(unread_only, include_archived)]
-    total = conn.execute(count_sql).fetchone()["n"]
+    where_sql, filter_params = _message_where(status, query)
+    count_query = sql.Composed(
+        [
+            sql.SQL("SELECT count(*) AS n FROM messages WHERE "),
+            where_sql,
+        ]
+    )
+    total = int(
+        conn.execute(
+            count_query,
+            filter_params,
+        ).fetchone()["n"]
+    )
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    page_query = sql.Composed(
+        [
+            sql.SQL(
+                """
+                SELECT id, name, email, subject, message, read_at, archived_at, created_at
+                FROM messages
+                WHERE
+                """
+            ),
+            where_sql,
+            sql.SQL(
+                """
+                ORDER BY id DESC
+                LIMIT %s OFFSET %s
+                """
+            ),
+        ]
+    )
     rows = conn.execute(
-        page_sql,
-        (page_size, (page - 1) * page_size),
+        page_query,
+        (*filter_params, page_size, (page - 1) * page_size),
     ).fetchall()
     return ok(
         {
             "items": [_message_row(row, include_body=False) for row in rows],
             "total": total,
             "page": page,
+            "pages": pages,
             "page_size": page_size,
+            "status": status,
+            "q": query,
             "unread": conn.execute(
                 "SELECT count(*) AS n FROM messages WHERE read_at IS NULL AND archived_at IS NULL"
             ).fetchone()["n"],
         }
     )
+
+
+@admin_bp.patch("/messages/bulk")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_messages_bulk_update():
+    payload = _body()
+    raw_ids = payload.get("ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return fail("validation_error", "请选择至少一条留言", 400)
+    ids: list[int] = []
+    for item in raw_ids[:101]:
+        if isinstance(item, bool) or not isinstance(item, int) or item < 1:
+            return fail("validation_error", "留言编号无效", 400)
+        if item not in ids:
+            ids.append(item)
+    if len(raw_ids) > 100 or len(ids) > 100:
+        return fail("validation_error", "一次最多处理 100 条留言", 400)
+    read_present = "read" in payload
+    archived_present = "archived" in payload
+    if not read_present and not archived_present:
+        return fail("validation_error", "没有可更新的字段", 400)
+    archive_now = archived_present and bool(payload.get("archived"))
+    read_change = read_present or archive_now
+    read_value = bool(payload.get("read")) if read_present else archive_now
+
+    conn = db.get_db()
+    rows = conn.execute(
+        """
+        UPDATE messages SET
+            read_at = CASE
+                WHEN %s THEN CASE WHEN %s THEN COALESCE(read_at, now()) ELSE NULL END
+                ELSE read_at
+            END,
+            archived_at = CASE
+                WHEN %s THEN CASE WHEN %s THEN COALESCE(archived_at, now()) ELSE NULL END
+                ELSE archived_at
+            END
+        WHERE id = ANY(%s)
+        RETURNING id
+        """,
+        (
+            read_change,
+            read_value,
+            archived_present,
+            bool(payload.get("archived")),
+            ids,
+        ),
+    ).fetchall()
+    updated_ids = [int(row["id"]) for row in rows]
+    auth.audit(
+        conn,
+        "contact.message_bulk_update",
+        actor_admin_id=uuid.UUID(g.admin["id"]),
+        entity="message",
+        detail={
+            "ids": updated_ids,
+            "fields": sorted(key for key in payload if key in {"read", "archived"}),
+        },
+        ip=auth.client_ip() or None,
+        ua=auth.user_agent() or None,
+    )
+    conn.commit()
+    return ok({"updated": len(updated_ids), "ids": updated_ids})
 
 
 @admin_bp.get("/messages/<int:message_id>")
@@ -923,6 +1028,9 @@ def admin_message_update(message_id: int):
     archived_present = "archived" in payload
     if not read_present and not archived_present:
         return fail("validation_error", "没有可更新的字段", 400)
+    archive_now = archived_present and bool(payload.get("archived"))
+    read_change = read_present or archive_now
+    read_value = bool(payload.get("read")) if read_present else archive_now
     conn = db.get_db()
     row = conn.execute(
         """
@@ -939,8 +1047,8 @@ def admin_message_update(message_id: int):
         RETURNING id, name, email, subject, message, read_at, archived_at, created_at
         """,
         (
-            read_present,
-            bool(payload.get("read")),
+            read_change,
+            read_value,
             archived_present,
             bool(payload.get("archived")),
             message_id,
@@ -1117,7 +1225,93 @@ def _version(payload: dict, fallback=None) -> int:
     return version
 
 
-def _work_payload(payload: dict) -> dict:
+def _content_action(payload: dict) -> str:
+    """Return draft/publish/archive; legacy callers may continue sending status."""
+    raw_action = payload.get("action")
+    if raw_action not in (None, ""):
+        action = str(raw_action).strip().lower()
+        if action not in {"draft", "publish", "archive"}:
+            raise auth.AuthError(
+                "validation_error",
+                "action 只能是 draft、publish 或 archive",
+                400,
+            )
+        return action
+    status = str(payload.get("status", "draft")).strip()
+    legacy_actions = {"draft": "draft", "published": "publish", "archived": "archive"}
+    action = legacy_actions.get(status)
+    if action is None:
+        raise auth.AuthError("validation_error", "status 只能是 draft/published/archived", 400)
+    return action
+
+
+CONTENT_ACTION_STATUS = {
+    "draft": "draft",
+    "publish": "published",
+    "archive": "archived",
+}
+
+WORK_PUBLISH_FIELDS = frozenset(
+    {
+        "slug",
+        "title",
+        "summary",
+        "year",
+        "featured",
+        "cover",
+        "cover_image",
+        "accent",
+        "body",
+        "meta",
+        "results",
+        "tags",
+        "sort_order",
+    }
+)
+NEWS_PUBLISH_FIELDS = frozenset(
+    {
+        "slug",
+        "title",
+        "date",
+        "category",
+        "summary",
+        "featured",
+        "accent",
+        "image",
+        "image_alt",
+        "image_caption",
+        "body",
+        "sort_order",
+    }
+)
+TEAM_PUBLISH_FIELDS = frozenset(
+    {
+        "slug",
+        "name",
+        "role",
+        "grade",
+        "initials",
+        "avatar_url",
+        "accent",
+        "bio",
+        "skills",
+        "project_slugs",
+        "sort_order",
+    }
+)
+
+
+def _require_publish_fields(payload: dict, fields: frozenset[str], label: str) -> None:
+    missing = sorted(fields.difference(payload))
+    if missing:
+        raise auth.AuthError(
+            "validation_error",
+            f"发布会覆盖线上{label}，请提交完整字段；缺少：{', '.join(missing)}",
+            400,
+        )
+
+
+def _work_payload(payload: dict, *, forced_status: str | None = None) -> dict:
     data = {
         "slug": _slug(payload),
         "title": _text(payload, "title", max_len=200),
@@ -1131,13 +1325,13 @@ def _work_payload(payload: dict) -> dict:
         "meta": _list(payload, "meta"),
         "results": _list(payload, "results"),
         "tags": [str(item).strip()[:40] for item in _list(payload, "tags") if str(item).strip()],
-        "status": _status(payload),
+        "status": forced_status or _status(payload),
         "sort_order": int(payload.get("sort_order", 0) or 0),
     }
     return data
 
 
-def _news_payload(payload: dict) -> dict:
+def _news_payload(payload: dict, *, forced_status: str | None = None) -> dict:
     raw_date = _text(payload, "date", max_len=20)
     try:
         date.fromisoformat(raw_date)
@@ -1155,7 +1349,7 @@ def _news_payload(payload: dict) -> dict:
         "image_alt": _text(payload, "image_alt", required=False, max_len=300),
         "image_caption": _text(payload, "image_caption", required=False, max_len=300),
         "body": _body_blocks(payload),
-        "status": _status(payload),
+        "status": forced_status or _status(payload),
         "sort_order": int(payload.get("sort_order", 0) or 0),
     }
 
@@ -1167,7 +1361,7 @@ def _image_url(payload: dict, field: str) -> str:
     return value
 
 
-def _team_payload(payload: dict) -> dict:
+def _team_payload(payload: dict, *, forced_status: str | None = None) -> dict:
     return {
         "slug": _slug(payload),
         "name": _text(payload, "name", max_len=80),
@@ -1183,7 +1377,7 @@ def _team_payload(payload: dict) -> dict:
         "project_slugs": [
             str(item).strip()[:80] for item in _list(payload, "project_slugs") if str(item).strip()
         ],
-        "status": _status(payload),
+        "status": forced_status or _status(payload),
         "sort_order": int(payload.get("sort_order", 0) or 0),
     }
 
@@ -1291,7 +1485,9 @@ def admin_work(work_id: int):
 @auth.role_required("owner", "editor")
 def admin_work_create():
     try:
-        data = _work_payload(_body())
+        payload = _body()
+        action = _content_action(payload)
+        data = _work_payload(payload, forced_status=CONTENT_ACTION_STATUS[action])
         item = repo.create_work(data, uuid.UUID(g.admin["id"]))
         _content_audit("content.create.work", "work", str(item["id"]))
         return ok(item, 201)
@@ -1307,11 +1503,40 @@ def admin_work_update(work_id: int):
         return fail("not_found", "作品不存在", 404)
     try:
         payload = _body()
-        data = _work_payload(payload)
-        item = repo.update_work(work_id, data, _version(payload), uuid.UUID(g.admin["id"]))
+        action = _content_action(payload)
+        actor = uuid.UUID(g.admin["id"])
+        if action == "draft":
+            data = _work_payload(payload, forced_status="draft")
+            item = repo.save_work_draft(work_id, data, _version(payload), actor)
+            audit_action = "content.save_draft.work"
+        elif action == "publish":
+            _require_publish_fields(payload, WORK_PUBLISH_FIELDS, "作品")
+            data = _work_payload(payload, forced_status="published")
+            item = repo.publish_work(work_id, data, _version(payload), actor)
+            audit_action = "content.publish.work"
+        else:
+            item = repo.archive_work(work_id, _version(payload), actor)
+            audit_action = "content.archive.work"
         if item is None:
             return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
-        _content_audit("content.update.work", "work", str(work_id))
+        _content_audit(audit_action, "work", str(work_id))
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/works/<int:work_id>/draft")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_work_discard_draft(work_id: int):
+    if repo.admin_work(work_id) is None:
+        return fail("not_found", "作品不存在", 404)
+    try:
+        payload = _body()
+        item = repo.discard_work_draft(work_id, _version(payload), uuid.UUID(g.admin["id"]))
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.discard_draft.work", "work", str(work_id))
         return ok(item)
     except Exception as exc:
         return _content_error(exc)
@@ -1356,7 +1581,10 @@ def admin_news_item(news_id: int):
 @auth.role_required("owner", "editor")
 def admin_news_create():
     try:
-        item = repo.create_news(_news_payload(_body()), uuid.UUID(g.admin["id"]))
+        payload = _body()
+        action = _content_action(payload)
+        data = _news_payload(payload, forced_status=CONTENT_ACTION_STATUS[action])
+        item = repo.create_news(data, uuid.UUID(g.admin["id"]))
         _content_audit("content.create.news", "news", str(item["id"]))
         return ok(item, 201)
     except Exception as exc:
@@ -1371,12 +1599,40 @@ def admin_news_update(news_id: int):
         return fail("not_found", "消息不存在", 404)
     try:
         payload = _body()
-        item = repo.update_news(
-            news_id, _news_payload(payload), _version(payload), uuid.UUID(g.admin["id"])
-        )
+        action = _content_action(payload)
+        actor = uuid.UUID(g.admin["id"])
+        if action == "draft":
+            data = _news_payload(payload, forced_status="draft")
+            item = repo.save_news_draft(news_id, data, _version(payload), actor)
+            audit_action = "content.save_draft.news"
+        elif action == "publish":
+            _require_publish_fields(payload, NEWS_PUBLISH_FIELDS, "消息")
+            data = _news_payload(payload, forced_status="published")
+            item = repo.publish_news(news_id, data, _version(payload), actor)
+            audit_action = "content.publish.news"
+        else:
+            item = repo.archive_news(news_id, _version(payload), actor)
+            audit_action = "content.archive.news"
         if item is None:
             return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
-        _content_audit("content.update.news", "news", str(news_id))
+        _content_audit(audit_action, "news", str(news_id))
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/news/<int:news_id>/draft")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_news_discard_draft(news_id: int):
+    if repo.admin_news_item(news_id) is None:
+        return fail("not_found", "消息不存在", 404)
+    try:
+        payload = _body()
+        item = repo.discard_news_draft(news_id, _version(payload), uuid.UUID(g.admin["id"]))
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.discard_draft.news", "news", str(news_id))
         return ok(item)
     except Exception as exc:
         return _content_error(exc)
@@ -1401,49 +1657,6 @@ def admin_news_delete(news_id: int):
 # --- team ---
 
 
-def _image_extension(head: bytes) -> str:
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "png"
-    if head.startswith(b"\xff\xd8\xff"):
-        return "jpg"
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "webp"
-    return ""
-
-
-def _save_upload(upload) -> str:
-    head = upload.stream.read(12)
-    upload.stream.seek(0)
-    extension = _image_extension(head)
-    if not extension:
-        raise auth.AuthError("invalid_file", "仅支持 PNG / JPEG / WebP 图片", 400)
-    filename = f"{uuid.uuid4().hex}.{extension}"
-    directory = Path(current_app.instance_path) / "uploads"
-    target = directory / filename
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        upload.save(target)
-    except OSError as exc:
-        current_app.logger.error("upload failed for %s: %s", target, exc)
-        raise auth.AuthError(
-            "upload_failed",
-            "图片写入失败，请检查上传目录权限",
-            500,
-        ) from exc
-    try:
-        saved = target.is_file() and target.stat().st_size > 0
-    except OSError:
-        saved = False
-    if not saved:
-        current_app.logger.error("upload missing after save: %s", target)
-        raise auth.AuthError(
-            "upload_failed",
-            "图片写入失败，请检查上传目录权限",
-            500,
-        )
-    return filename
-
-
 @admin_bp.post("/uploads")
 @auth.session_required
 @auth.role_required("owner", "editor")
@@ -1457,11 +1670,11 @@ def admin_upload_image():
     if upload is None or not upload.filename:
         return fail("invalid_file", "请选择要上传的图片", 400)
     try:
-        filename = _save_upload(upload)
-    except auth.AuthError as exc:
-        return _fail_from(exc)
-    _content_audit("content.upload", "upload", filename)
-    return ok({"url": f"/uploads/{filename}"})
+        result = media.save_upload(upload)
+    except media.MediaError as exc:
+        return _fail_from(auth.AuthError(exc.code, exc.message, exc.status))
+    _content_audit("content.upload", "media", str(result["id"]))
+    return ok(result)
 
 
 @admin_bp.get("/team")
@@ -1484,7 +1697,10 @@ def admin_team_member(member_id: int):
 @auth.role_required("owner", "editor")
 def admin_team_create():
     try:
-        item = repo.create_team(_team_payload(_body()), uuid.UUID(g.admin["id"]))
+        payload = _body()
+        action = _content_action(payload)
+        data = _team_payload(payload, forced_status=CONTENT_ACTION_STATUS[action])
+        item = repo.create_team(data, uuid.UUID(g.admin["id"]))
         _content_audit("content.create.team", "team_member", str(item["id"]))
         return ok(item, 201)
     except Exception as exc:
@@ -1499,12 +1715,40 @@ def admin_team_update(member_id: int):
         return fail("not_found", "成员不存在", 404)
     try:
         payload = _body()
-        item = repo.update_team(
-            member_id, _team_payload(payload), _version(payload), uuid.UUID(g.admin["id"])
-        )
+        action = _content_action(payload)
+        actor = uuid.UUID(g.admin["id"])
+        if action == "draft":
+            data = _team_payload(payload, forced_status="draft")
+            item = repo.save_team_draft(member_id, data, _version(payload), actor)
+            audit_action = "content.save_draft.team_member"
+        elif action == "publish":
+            _require_publish_fields(payload, TEAM_PUBLISH_FIELDS, "成员")
+            data = _team_payload(payload, forced_status="published")
+            item = repo.publish_team(member_id, data, _version(payload), actor)
+            audit_action = "content.publish.team_member"
+        else:
+            item = repo.archive_team(member_id, _version(payload), actor)
+            audit_action = "content.archive.team_member"
         if item is None:
             return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
-        _content_audit("content.update.team", "team_member", str(member_id))
+        _content_audit(audit_action, "team_member", str(member_id))
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/team/<int:member_id>/draft")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_team_discard_draft(member_id: int):
+    if repo.admin_team_member(member_id) is None:
+        return fail("not_found", "成员不存在", 404)
+    try:
+        payload = _body()
+        item = repo.discard_team_draft(member_id, _version(payload), uuid.UUID(g.admin["id"]))
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.discard_draft.team_member", "team_member", str(member_id))
         return ok(item)
     except Exception as exc:
         return _content_error(exc)

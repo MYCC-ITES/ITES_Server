@@ -2,10 +2,71 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
-from backend import create_app
+from backend import create_app, notifications
+
+
+class NotificationTestCase(unittest.TestCase):
+    def test_contact_notification_builds_safe_reply_email(self) -> None:
+        notifier = notifications.ContactNotifier(
+            {
+                "SMTP_HOST": "smtp.example.test",
+                "SMTP_PORT": 587,
+                "SMTP_SECURITY": "starttls",
+                "SMTP_FROM": "portal@example.test",
+                "CONTACT_NOTIFY_TO": "owner@example.test, editor@example.test",
+            }
+        )
+        try:
+            email = notifier.build_message(
+                {
+                    "id": 42,
+                    "name": "测试同学",
+                    "email": "student@example.test",
+                    "subject": "招新\r\nBcc: attacker@example.test",
+                    "message": "这是一条用于验证邮件通知的留言。",
+                    "created_at": "2026-12-20T10:00:00+00:00",
+                }
+            )
+        finally:
+            notifier.close()
+        self.assertEqual(email["To"], "owner@example.test, editor@example.test")
+        self.assertEqual(email["Reply-To"], "student@example.test")
+        self.assertNotIn("\n", email["Subject"])
+        self.assertNotIn("\r", email["Subject"])
+        self.assertIn("留言编号：42", email.get_content())
+
+    def test_contact_notification_queue_is_bounded(self) -> None:
+        gate = threading.Event()
+        notifier = notifications.ContactNotifier(
+            {
+                "SMTP_HOST": "smtp.example.test",
+                "SMTP_SECURITY": "none",
+                "SMTP_FROM": "portal@example.test",
+                "CONTACT_NOTIFY_TO": "owner@example.test",
+                "SMTP_MAX_PENDING": 1,
+            }
+        )
+        notifier._deliver = lambda _record: gate.wait(timeout=2)
+        record = {
+            "id": 1,
+            "name": "队列测试",
+            "email": "queue@example.test",
+            "subject": "队列测试",
+            "message": "验证通知线程池具有有界队列。",
+        }
+        try:
+            self.assertTrue(notifier.submit(record))
+            self.assertEqual(notifier.pending, 1)
+            self.assertFalse(notifier.submit({**record, "id": 2}))
+            self.assertEqual(notifier.pending, 1)
+        finally:
+            gate.set()
+            notifier.close(wait=True)
+        self.assertEqual(notifier.pending, 0)
 
 
 class ApiTestCase(unittest.TestCase):
@@ -92,6 +153,7 @@ class ApiTestCase(unittest.TestCase):
         response = self.client.get("/uploads/route-test.png")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "image/png")
+        self.assertEqual(response.headers["Cache-Control"], "public, max-age=3600")
 
     def test_works_list_and_detail(self) -> None:
         payload = self.client.get("/api/works").get_json()["data"]
@@ -188,6 +250,36 @@ class ApiTestCase(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["name"], "测试同学")
         self.assertEqual(row["email"], "test@example.com")
+
+    def test_contact_success_submits_notification(self) -> None:
+        class RecordingNotifier:
+            def __init__(self) -> None:
+                self.records: list[dict] = []
+
+            def submit(self, record: dict) -> bool:
+                self.records.append(record)
+                return True
+
+        notifier = RecordingNotifier()
+        self.app.extensions["ites_contact_notifier"] = notifier
+        payload = {
+            "name": "通知测试",
+            "email": "notify@example.com",
+            "subject": "需要邮件提醒",
+            "message": "这是一条应该触发站点邮件通知的留言。",
+        }
+        response = self.client.post("/api/contact", json=payload)
+        self.assertEqual(response.status_code, 201, response.get_json())
+        self.assertEqual(len(notifier.records), 1)
+        self.assertEqual(notifier.records[0]["subject"], payload["subject"])
+        self.assertEqual(notifier.records[0]["email"], payload["email"])
+
+        honeypot = self.client.post(
+            "/api/contact",
+            json={**payload, "website": "https://spam.example"},
+        )
+        self.assertEqual(honeypot.status_code, 201)
+        self.assertEqual(len(notifier.records), 1)
 
     def test_contact_honeypot_does_not_persist(self) -> None:
         response = self.client.post(

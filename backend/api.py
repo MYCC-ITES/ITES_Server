@@ -225,9 +225,21 @@ def contact():
         """
         INSERT INTO messages (name, email, subject, message)
         VALUES (%s, %s, %s, %s)
-        RETURNING id
+        RETURNING id, created_at
         """,
         (name, email, subject, message),
     ).fetchone()
     db.commit()
+    notifier = current_app.extensions.get("ites_contact_notifier")
+    if notifier is not None:
+        notifier.submit(
+            {
+                "id": row["id"],
+                "name": name,
+                "email": email,
+                "subject": subject,
+                "message": message,
+                "created_at": row["created_at"].isoformat(),
+            }
+        )
     return ok({"id": row["id"]}, 201)

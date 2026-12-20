@@ -2561,7 +2561,7 @@ cmd_backup() {
     mkdir -p "$BACKUP_DIR" || die "无法创建备份目录: $BACKUP_DIR"
     chmod 700 "$BACKUP_DIR" 2>/dev/null || true
 
-    local ts tmp final
+    local ts tmp final instance_dir uploads_tmp uploads_final
     ts="$(date +%Y%m%d-%H%M%S)"
     tmp="$BACKUP_DIR/.ites-$ts.dump.tmp"
     final="$BACKUP_DIR/ites-$ts.dump"
@@ -2579,6 +2579,34 @@ cmd_backup() {
         | while IFS= read -r f; do rm -f -- "$f"; done
 
     echo "[ites] 备份完成: $final ($(du -h "$final" | cut -f1))"
+
+    instance_dir="${ITES_INSTANCE_PATH:-$(env_fallback_value ITES_INSTANCE_PATH || true)}"
+    if [ -z "$instance_dir" ]; then
+        for candidate in /var/lib/ites-server/instance "$ROOT/instance"; do
+            if [ -d "$candidate/uploads" ]; then
+                instance_dir="$candidate"
+                break
+            fi
+        done
+    fi
+    [ -n "$instance_dir" ] || instance_dir="$ROOT/instance"
+    if [ -d "$instance_dir/uploads" ]; then
+        uploads_tmp="$BACKUP_DIR/.uploads-$ts.tar.gz.tmp"
+        uploads_final="$BACKUP_DIR/uploads-$ts.tar.gz"
+        echo "[ites] 备份上传文件"
+        if ! tar -C "$instance_dir" -czf "$uploads_tmp" uploads; then
+            rm -f "$uploads_tmp"
+            die "上传文件备份失败"
+        fi
+        mv -f "$uploads_tmp" "$uploads_final" || die "无法写入上传备份: $uploads_final"
+        chmod 600 "$uploads_final" 2>/dev/null || true
+        { ls -1t "$BACKUP_DIR"/uploads-*.tar.gz 2>/dev/null || true; } \
+            | tail -n +$((BACKUP_KEEP + 1)) \
+            | while IFS= read -r f; do rm -f -- "$f"; done
+        echo "[ites] 上传备份完成: $uploads_final ($(du -h "$uploads_final" | cut -f1))"
+    else
+        warn "未找到上传目录 $instance_dir/uploads，跳过文件备份"
+    fi
 }
 
 cmd_admin() {

@@ -228,7 +228,10 @@ body.admin-modal-open {
 }
 
 .admin-nav a {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 9px 11px;
   color: var(--ink);
   border: 2px solid transparent;
@@ -236,6 +239,19 @@ body.admin-modal-open {
   font-size: 14px;
   font-weight: 800;
   text-decoration: none;
+}
+
+.admin-nav-count {
+  min-width: 24px;
+  padding: 1px 7px;
+  color: var(--ink);
+  background: var(--memphis-pink);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+  text-align: center;
 }
 
 .admin-nav a:hover {
@@ -371,6 +387,91 @@ body.admin-modal-open {
 
 .admin-list-head h2 {
   margin: 0;
+}
+
+.message-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.message-search input,
+.message-search select {
+  min-height: 40px;
+  padding: 8px 10px;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 13px;
+}
+
+.message-search input {
+  width: min(280px, 62vw);
+}
+
+.message-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.message-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.admin-message-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.admin-message-row.is-selected {
+  background: var(--memphis-yellow);
+  box-shadow: 3px 3px 0 var(--line);
+}
+
+.admin-message-check {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--ink);
+}
+
+.admin-message-main {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.admin-message-main .admin-muted {
+  margin: 0;
+  font-size: 13px;
+}
+
+.admin-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
 }
 
 .admin-list {
@@ -1825,6 +1926,14 @@ body.editor-image-dragging {
 
   .admin-list-row {
     grid-template-columns: 1fr;
+  }
+
+  .admin-message-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .admin-message-row .admin-actions {
+    grid-column: 2;
   }
 
   .admin-list-meta {
