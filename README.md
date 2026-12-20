@@ -352,7 +352,7 @@ sudo ites nginx
 | `SMTP_PORT` / `SMTP_SECURITY` | `0` / `starttls` | 端口为 0 时按安全模式取 587/465/25；安全模式支持 `starttls`、`ssl`、`none` |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` | 空 | SMTP 认证与发件人；未设置 `SMTP_FROM` 时使用用户名 |
 | `CONTACT_NOTIFY_TO` | 空 | 新留言通知收件人，可用逗号分隔多个邮箱 |
-| `SMTP_TIMEOUT` | `10` | 单次 SMTP 连接超时秒数 |
+| `SMTP_TIMEOUT` / `SMTP_MAX_PENDING` | `10` / `100` | 单次 SMTP 连接超时秒数 / 同时排队与发送中的通知上限，超限记录日志并丢弃通知任务 |
 | `FLASK_DEBUG` | 未设置 | 生产环境不要开启 |
 
 Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；gunicorn / systemd 通过 `EnvironmentFile` 注入。
@@ -467,7 +467,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 - 服务端校验（字段必须是字符串）、隐藏 honeypot、5 次/分钟/IP 限流
 - 限流计数存放在 PostgreSQL，多个 gunicorn worker 共享同一份计数；蜜罐和校验失败请求同样计数
 - 超限返回 `429`，`Retry-After` 给出真实剩余窗口秒数
-- 配置 `SMTP_HOST`、`SMTP_FROM`、`CONTACT_NOTIFY_TO` 后，新留言提交成功会在后台线程池异步发送通知；失败只写服务日志，不影响访客提交
+- 配置 `SMTP_HOST`、`SMTP_FROM`、`CONTACT_NOTIFY_TO` 后，新留言提交成功会在有界后台线程池异步发送通知；失败或队列已满只写服务日志，不影响访客提交
 - 管理台留言页支持关键字搜索、收件箱/未读/已读/已归档筛选、分页、批量已读/未读/归档/取消归档、未读数角标和 `mailto:` 邮件回复
 - 已归档留言可按保留期清理：`prune-messages --days 365` 默认只预演，追加 `--delete` 才真正删除
 

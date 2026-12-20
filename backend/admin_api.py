@@ -1251,6 +1251,65 @@ CONTENT_ACTION_STATUS = {
     "archive": "archived",
 }
 
+WORK_PUBLISH_FIELDS = frozenset(
+    {
+        "slug",
+        "title",
+        "summary",
+        "year",
+        "featured",
+        "cover",
+        "cover_image",
+        "accent",
+        "body",
+        "meta",
+        "results",
+        "tags",
+        "sort_order",
+    }
+)
+NEWS_PUBLISH_FIELDS = frozenset(
+    {
+        "slug",
+        "title",
+        "date",
+        "category",
+        "summary",
+        "featured",
+        "accent",
+        "image",
+        "image_alt",
+        "image_caption",
+        "body",
+        "sort_order",
+    }
+)
+TEAM_PUBLISH_FIELDS = frozenset(
+    {
+        "slug",
+        "name",
+        "role",
+        "grade",
+        "initials",
+        "avatar_url",
+        "accent",
+        "bio",
+        "skills",
+        "project_slugs",
+        "sort_order",
+    }
+)
+
+
+def _require_publish_fields(payload: dict, fields: frozenset[str], label: str) -> None:
+    missing = sorted(fields.difference(payload))
+    if missing:
+        raise auth.AuthError(
+            "validation_error",
+            f"发布会覆盖线上{label}，请提交完整字段；缺少：{', '.join(missing)}",
+            400,
+        )
+
 
 def _work_payload(payload: dict, *, forced_status: str | None = None) -> dict:
     data = {
@@ -1451,6 +1510,7 @@ def admin_work_update(work_id: int):
             item = repo.save_work_draft(work_id, data, _version(payload), actor)
             audit_action = "content.save_draft.work"
         elif action == "publish":
+            _require_publish_fields(payload, WORK_PUBLISH_FIELDS, "作品")
             data = _work_payload(payload, forced_status="published")
             item = repo.publish_work(work_id, data, _version(payload), actor)
             audit_action = "content.publish.work"
@@ -1546,6 +1606,7 @@ def admin_news_update(news_id: int):
             item = repo.save_news_draft(news_id, data, _version(payload), actor)
             audit_action = "content.save_draft.news"
         elif action == "publish":
+            _require_publish_fields(payload, NEWS_PUBLISH_FIELDS, "消息")
             data = _news_payload(payload, forced_status="published")
             item = repo.publish_news(news_id, data, _version(payload), actor)
             audit_action = "content.publish.news"
@@ -1661,6 +1722,7 @@ def admin_team_update(member_id: int):
             item = repo.save_team_draft(member_id, data, _version(payload), actor)
             audit_action = "content.save_draft.team_member"
         elif action == "publish":
+            _require_publish_fields(payload, TEAM_PUBLISH_FIELDS, "成员")
             data = _team_payload(payload, forced_status="published")
             item = repo.publish_team(member_id, data, _version(payload), actor)
             audit_action = "content.publish.team_member"

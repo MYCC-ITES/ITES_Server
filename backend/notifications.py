@@ -7,6 +7,7 @@ import logging
 import re
 import smtplib
 import ssl
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
@@ -34,6 +35,7 @@ class ContactNotifier:
             raw_recipients = raw_recipients.split(",")
         self.recipients = [str(item).strip() for item in raw_recipients if str(item).strip()]
         self.timeout = max(1, int(config.get("SMTP_TIMEOUT", 10) or 10))
+        self.max_pending = max(1, int(config.get("SMTP_MAX_PENDING", 100) or 100))
         if self.security not in {"starttls", "ssl", "none"}:
             logger.warning("unsupported SMTP_SECURITY %r; notifications disabled", self.security)
             self.security = ""
@@ -42,6 +44,8 @@ class ContactNotifier:
                 465 if self.security == "ssl" else 587 if self.security == "starttls" else 25
             )
         self.enabled = bool(self.host and self.sender and self.recipients and self.security)
+        self._pending = 0
+        self._pending_lock = threading.Lock()
         self._executor = (
             ThreadPoolExecutor(max_workers=2, thread_name_prefix="ites-mail")
             if self.enabled
@@ -79,10 +83,39 @@ class ContactNotifier:
         return message
 
     def submit(self, record: dict) -> bool:
-        if not self.enabled or self._executor is None:
+        executor = self._executor
+        if not self.enabled or executor is None:
             return False
-        self._executor.submit(self._deliver, dict(record))
+        with self._pending_lock:
+            if self._pending >= self.max_pending:
+                logger.warning(
+                    "contact notification queue full; dropping message id=%s (limit=%s)",
+                    record.get("id"),
+                    self.max_pending,
+                )
+                return False
+            self._pending += 1
+        try:
+            future = executor.submit(self._deliver, dict(record))
+        except RuntimeError:
+            with self._pending_lock:
+                self._pending = max(0, self._pending - 1)
+            logger.exception(
+                "contact notification executor unavailable; message id=%s",
+                record.get("id"),
+            )
+            return False
+        future.add_done_callback(self._release_slot)
         return True
+
+    @property
+    def pending(self) -> int:
+        with self._pending_lock:
+            return self._pending
+
+    def _release_slot(self, _future) -> None:
+        with self._pending_lock:
+            self._pending = max(0, self._pending - 1)
 
     def _deliver(self, record: dict) -> None:
         try:
@@ -111,10 +144,11 @@ class ContactNotifier:
                 record.get("id"),
             )
 
-    def close(self) -> None:
-        if self._executor is not None:
-            self._executor.shutdown(wait=False, cancel_futures=False)
-            self._executor = None
+    def close(self, *, wait: bool = False) -> None:
+        executor = self._executor
+        self._executor = None
+        if executor is not None:
+            executor.shutdown(wait=wait, cancel_futures=False)
 
 
 def init_app(app) -> ContactNotifier:

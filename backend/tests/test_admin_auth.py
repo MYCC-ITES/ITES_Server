@@ -258,6 +258,7 @@ class AdminAuthTestCase(unittest.TestCase):
             "year": "2026",
             "featured": False,
             "cover": "grid",
+            "cover_image": "",
             "accent": "teal",
             "body": [],
             "meta": [],
@@ -301,6 +302,114 @@ class AdminAuthTestCase(unittest.TestCase):
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
+    def test_publish_rejects_incomplete_payload_for_all_content_types(self) -> None:
+        _authenticator, csrf = self._register()
+        cases = [
+            (
+                "works",
+                "test-http-incomplete-work",
+                self._work_payload(
+                    "test-http-incomplete-work",
+                    cover_image="/media/club-logo.png",
+                ),
+                "cover_image",
+                "/media/club-logo.png",
+            ),
+            (
+                "news",
+                "test-http-incomplete-news",
+                {
+                    "slug": "test-http-incomplete-news",
+                    "title": "不完整发布测试消息",
+                    "date": "2026-12-20",
+                    "category": "测试",
+                    "summary": "验证发布缺字段会被拒绝。",
+                    "featured": False,
+                    "accent": "pink",
+                    "image": "/media/welcome-2026-09.jpg",
+                    "image_alt": "封面",
+                    "image_caption": "说明",
+                    "body": [],
+                    "status": "draft",
+                    "sort_order": 99,
+                },
+                "image",
+                "/media/welcome-2026-09.jpg",
+            ),
+            (
+                "team",
+                "test-http-incomplete-team",
+                {
+                    "slug": "test-http-incomplete-team",
+                    "name": "不完整发布测试成员",
+                    "role": "测试角色",
+                    "grade": "2026 级",
+                    "initials": "TM",
+                    "avatar_url": "/media/club-logo.png",
+                    "accent": "teal",
+                    "bio": "验证发布缺字段会被拒绝。",
+                    "skills": ["测试"],
+                    "project_slugs": [],
+                    "status": "draft",
+                    "sort_order": 99,
+                },
+                "avatar_url",
+                "/media/club-logo.png",
+            ),
+        ]
+        created_ids: list[tuple[str, int]] = []
+        try:
+            for kind, _slug, payload, missing_field, expected_value in cases:
+                created = self.client.post(
+                    f"/api/admin/{kind}",
+                    json=payload,
+                    headers=self._headers(csrf),
+                )
+                self.assertEqual(created.status_code, 201, created.get_json())
+                item_id = created.get_json()["data"]["id"]
+                created_ids.append((kind, item_id))
+
+                incomplete = {
+                    **payload,
+                    "action": "publish",
+                    "version": created.get_json()["data"]["version"],
+                }
+                incomplete.pop(missing_field)
+                rejected = self.client.put(
+                    f"/api/admin/{kind}/{item_id}",
+                    json=incomplete,
+                    headers=self._headers(csrf),
+                )
+                self.assertEqual(rejected.status_code, 400, rejected.get_json())
+                self.assertIn(missing_field, rejected.get_json()["error"]["message"])
+
+                reloaded = self.client.get(
+                    f"/api/admin/{kind}/{item_id}",
+                    headers=self._headers(),
+                )
+                self.assertEqual(reloaded.status_code, 200, reloaded.get_json())
+                self.assertEqual(reloaded.get_json()["data"][missing_field], expected_value)
+        finally:
+            for kind, item_id in created_ids:
+                self.client.delete(
+                    f"/api/admin/{kind}/{item_id}",
+                    json={"version": 1},
+                    headers=self._headers(csrf),
+                )
+            with self.pool.connection() as conn:
+                conn.execute(
+                    "DELETE FROM works WHERE slug = %s",
+                    ("test-http-incomplete-work",),
+                )
+                conn.execute(
+                    "DELETE FROM news WHERE slug = %s",
+                    ("test-http-incomplete-news",),
+                )
+                conn.execute(
+                    "DELETE FROM team_members WHERE slug = %s",
+                    ("test-http-incomplete-team",),
+                )
 
     def test_published_work_draft_stays_private_until_explicit_publish(self) -> None:
         _authenticator, csrf = self._register()
@@ -713,6 +822,7 @@ class AdminAuthTestCase(unittest.TestCase):
             "year": "2026",
             "featured": False,
             "cover": "grid",
+            "cover_image": "",
             "accent": "teal",
             "body": [],
             "meta": [],
@@ -1066,6 +1176,13 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertIn("480w", result["srcset"])
             stored = Path(self.app.instance_path) / "uploads" / result["filename"]
             self.assertTrue(stored.is_file())
+            served = self.client.get(url)
+            self.assertEqual(served.status_code, 200)
+            self.assertEqual(
+                served.headers["Cache-Control"],
+                "public, max-age=31536000, immutable",
+            )
+            served.close()
             with Image.open(stored) as image:
                 self.assertEqual(image.format, "WEBP")
                 self.assertEqual(image.size, (600, 400))
@@ -1195,10 +1312,16 @@ class AdminAuthTestCase(unittest.TestCase):
         legacy_bytes = b"legacy-upload"
         legacy_digest = hashlib.sha256(legacy_bytes).hexdigest()
         legacy_path = Path(self.app.instance_path) / "uploads" / legacy_name
+        legacy_orphan_name = "legacy-orphan-test.png"
+        legacy_orphan_bytes = b"legacy-orphan"
+        legacy_orphan_digest = hashlib.sha256(legacy_orphan_bytes).hexdigest()
+        legacy_orphan_path = Path(self.app.instance_path) / "uploads" / legacy_orphan_name
         work_slug = "test-http-legacy-media-reference"
         legacy_id = None
+        legacy_orphan_id = None
         try:
             legacy_path.write_bytes(legacy_bytes)
+            legacy_orphan_path.write_bytes(legacy_orphan_bytes)
             with self.pool.connection() as conn:
                 legacy_id = conn.execute(
                     """
@@ -1218,6 +1341,24 @@ class AdminAuthTestCase(unittest.TestCase):
                         len(legacy_bytes),
                     ),
                 ).fetchone()["id"]
+                legacy_orphan_id = conn.execute(
+                    """
+                    INSERT INTO media
+                        (filename, original_name, mime, bytes, width, height, sha256,
+                         variants, source_mime, source_bytes, created_at)
+                    VALUES
+                        (%s, %s, 'image/png', %s, 1, 1, %s,
+                         '{}'::jsonb, 'image/png', %s, now() - interval '2 days')
+                    RETURNING id
+                    """,
+                    (
+                        legacy_orphan_name,
+                        legacy_orphan_name,
+                        len(legacy_orphan_bytes),
+                        legacy_orphan_digest,
+                        len(legacy_orphan_bytes),
+                    ),
+                ).fetchone()["id"]
             work = self.client.post(
                 "/api/admin/works",
                 json=self._work_payload(
@@ -1228,6 +1369,10 @@ class AdminAuthTestCase(unittest.TestCase):
                 headers=self._headers(csrf),
             )
             self.assertEqual(work.status_code, 201, work.get_json())
+            legacy_served = self.client.get(f"/uploads/{legacy_name}")
+            self.assertEqual(legacy_served.status_code, 200)
+            self.assertEqual(legacy_served.headers["Cache-Control"], "public, max-age=3600")
+            legacy_served.close()
 
             response = self.client.post(
                 "/api/admin/uploads",
@@ -1262,15 +1407,24 @@ class AdminAuthTestCase(unittest.TestCase):
                     "SELECT count(*) AS n FROM media WHERE id = %s",
                     (legacy_id,),
                 ).fetchone()["n"]
+                legacy_orphan_exists = conn.execute(
+                    "SELECT count(*) AS n FROM media WHERE id = %s",
+                    (legacy_orphan_id,),
+                ).fetchone()["n"]
             self.assertEqual(legacy_exists, 1)
+            self.assertEqual(legacy_orphan_exists, 0)
             self.assertTrue(legacy_path.is_file())
+            self.assertFalse(legacy_orphan_path.exists())
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = %s", (work_slug,))
                 conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
                 if legacy_id is not None:
                     conn.execute("DELETE FROM media WHERE id = %s", (legacy_id,))
+                if legacy_orphan_id is not None:
+                    conn.execute("DELETE FROM media WHERE id = %s", (legacy_orphan_id,))
             legacy_path.unlink(missing_ok=True)
+            legacy_orphan_path.unlink(missing_ok=True)
 
     def test_cleanup_keeps_files_when_database_delete_fails(self) -> None:
         _authenticator, csrf = self._register()

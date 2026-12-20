@@ -115,6 +115,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         SMTP_PASSWORD=os.environ.get("SMTP_PASSWORD", ""),
         SMTP_FROM=os.environ.get("SMTP_FROM", ""),
         SMTP_TIMEOUT=int(os.environ.get("SMTP_TIMEOUT", "10") or 10),
+        SMTP_MAX_PENDING=int(os.environ.get("SMTP_MAX_PENDING", "100") or 100),
         CONTACT_NOTIFY_TO=os.environ.get("CONTACT_NOTIFY_TO", ""),
     )
     if test_config:
@@ -195,10 +196,14 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.get("/uploads/<path:filename>")
     def uploads(filename: str):
+        immutable = media.is_content_addressed(filename)
+        max_age = 31536000 if immutable else 3600
         response = send_from_directory(
-            str(Path(app.instance_path) / "uploads"), filename, max_age=31536000
+            str(Path(app.instance_path) / "uploads"), filename, max_age=max_age
         )
-        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        response.headers["Cache-Control"] = (
+            "public, max-age=31536000, immutable" if immutable else "public, max-age=3600"
+        )
         return response
 
     @app.get("/robots.txt")

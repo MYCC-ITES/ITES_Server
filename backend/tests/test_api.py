@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -37,6 +38,35 @@ class NotificationTestCase(unittest.TestCase):
         self.assertNotIn("\n", email["Subject"])
         self.assertNotIn("\r", email["Subject"])
         self.assertIn("留言编号：42", email.get_content())
+
+    def test_contact_notification_queue_is_bounded(self) -> None:
+        gate = threading.Event()
+        notifier = notifications.ContactNotifier(
+            {
+                "SMTP_HOST": "smtp.example.test",
+                "SMTP_SECURITY": "none",
+                "SMTP_FROM": "portal@example.test",
+                "CONTACT_NOTIFY_TO": "owner@example.test",
+                "SMTP_MAX_PENDING": 1,
+            }
+        )
+        notifier._deliver = lambda _record: gate.wait(timeout=2)
+        record = {
+            "id": 1,
+            "name": "队列测试",
+            "email": "queue@example.test",
+            "subject": "队列测试",
+            "message": "验证通知线程池具有有界队列。",
+        }
+        try:
+            self.assertTrue(notifier.submit(record))
+            self.assertEqual(notifier.pending, 1)
+            self.assertFalse(notifier.submit({**record, "id": 2}))
+            self.assertEqual(notifier.pending, 1)
+        finally:
+            gate.set()
+            notifier.close(wait=True)
+        self.assertEqual(notifier.pending, 0)
 
 
 class ApiTestCase(unittest.TestCase):
@@ -123,6 +153,7 @@ class ApiTestCase(unittest.TestCase):
         response = self.client.get("/uploads/route-test.png")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "image/png")
+        self.assertEqual(response.headers["Cache-Control"], "public, max-age=3600")
 
     def test_works_list_and_detail(self) -> None:
         payload = self.client.get("/api/works").get_json()["data"]

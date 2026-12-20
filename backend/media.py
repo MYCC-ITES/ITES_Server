@@ -31,9 +31,18 @@ SOURCE_FORMATS = {
     "WEBP": ("image/webp", "webp"),
 }
 _REFERENCE_RE = re.compile(r"/uploads/([A-Za-z0-9._-]+)")
-_SAFE_FILENAME_RE = re.compile(r"^[0-9a-f]{64}(?:-(?:sm|md))?\.webp$")
+_CONTENT_ADDRESSED_RE = re.compile(r"^[0-9a-f]{64}(?:-(?:sm|md))?\.webp$")
+_CLEANUP_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
 
 Image.MAX_IMAGE_PIXELS = MAX_SOURCE_PIXELS
+
+
+def is_content_addressed(filename: str) -> bool:
+    return bool(_CONTENT_ADDRESSED_RE.fullmatch(filename))
+
+
+def _is_cleanup_filename(filename: str) -> bool:
+    return ".." not in filename and bool(_CLEANUP_FILENAME_RE.fullmatch(filename))
 
 
 class MediaError(Exception):
@@ -376,7 +385,7 @@ def cleanup_orphans(*, grace_hours: int = 24, dry_run: bool = True) -> dict[str,
         unique_filenames = list(dict.fromkeys(filenames))
         if any(filename in referenced for filename in unique_filenames):
             continue
-        if not all(_SAFE_FILENAME_RE.fullmatch(filename) for filename in unique_filenames):
+        if not all(_is_cleanup_filename(filename) for filename in unique_filenames):
             logger.warning("skip media row %s with unsafe filename", row["id"])
             skipped += 1
             continue
