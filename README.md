@@ -15,9 +15,10 @@
 
 - 首页 Banner、风格信息条、特性卡片、精选作品、最新消息、团队预览与 CTA
 - 关于我们、历史成绩、作品列表 / 详情、消息列表 / 详情、团队列表 / 详情
-- 独立联系页与表单，提交后写入 PostgreSQL
+- 独立联系页与表单，提交后写入 PostgreSQL；管理台支持搜索、状态筛选、分页、批量已读/归档与邮件回复，可选 SMTP 新留言通知
 - 独立管理台（Passkey-only）：一次性绑定链接、多管理员、会话与审计日志
-- 管理台内容管理：作品 / 消息 / 团队的草稿、发布、排序与版本冲突检测；页面按区块可视化编辑，支持列表增删排序与站点信息同步
+- 管理台内容管理：作品 / 消息 / 团队使用独立工作草稿，保存草稿不会下架线上版本；支持显式发布/下架、排序与版本冲突检测；页面按区块可视化编辑，支持列表增删排序与站点信息同步
+- 媒体处理管线：校验并解码 PNG / JPEG / WebP，自动纠正方向、重编码为 WebP、移除 EXIF、按 SHA-256 去重，生成 480/1280px 响应式变体并入库 `media`
 - 品牌规范页：按钮、开关、徽标、chip、表单控件状态展示
 - 深色模式、移动端汉堡菜单、作品/消息筛选、404 页面
 - 内容整理自社团公开资料（原始 `docs/实验室资料` 未随仓库提供；设计资料见 `docs/设计资料`），当前为**资料整理版**，页脚标注「资料整理版 · 2026」
@@ -33,10 +34,13 @@ ites-server/
 │   ├── db.py                # PostgreSQL 连接池、启动迁移、种子、CLI
 │   ├── auth.py              # 通行密钥会话、CSRF、审计、管理员 CLI
 │   ├── admin_api.py         # /api/admin/* 注册、登录、会话、邀请
+│   ├── media.py             # 图片重编码、响应式变体、去重、孤儿清理
+│   ├── notifications.py     # 联系留言异步 SMTP 通知
 │   ├── migrations/          # 编号 SQL 迁移（启动时自动应用）
 │   ├── schema.sql           # 旧 SQLite schema（已废弃）
 │   ├── requirements.txt
-│   └── tests/test_api.py
+│   ├── Dockerfile
+│   └── tests/               # API、认证、内容仓储与媒体回归测试
 ├── frontend/
 │   ├── *.html               # 13 个多页入口（含 console.html）
 │   ├── public/              # favicon、robots、sitemap、主题脚本、media 照片
@@ -50,7 +54,9 @@ ites-server/
 │   ├── nginx.conf
 │   └── ites-api.service
 ├── docs/                    # 原始模板说明，未改动
+├── scripts/                 # dev/test 的 Windows 与 POSIX 一键脚本
 ├── instance/                # 运行时目录（上传/旧 SQLite，gitignore）
+├── compose.yaml             # PostgreSQL + Flask + Vite + 测试服务
 ├── wsgi.py                  # gunicorn 入口
 ├── .env.example
 └── .gitignore
@@ -58,8 +64,35 @@ ites-server/
 
 ## 快速开始
 
+### Docker Compose 一键环境（推荐）
+
+首次运行会构建前后端镜像、启动 PostgreSQL 18、自动迁移并加载种子内容：
+
+```powershell
+# Windows，可双击 scripts\dev.cmd，或执行：
+.\scripts\dev.ps1
+```
+
+```bash
+# Linux / macOS
+sh scripts/dev.sh
+```
+
+打开 `http://localhost:5173`。后端监听 `127.0.0.1:5000`，PostgreSQL 监听 `127.0.0.1:5432`，上传媒体保存在 Docker 命名卷 `ites_instance`。按 `Ctrl+C` 停止；`docker compose down -v` 可彻底重置本地数据库和上传文件。
+
+一键运行完整后端测试（自动创建隔离的 `ites_test` 数据库，并先构建 `frontend/dist`）：
+
+```powershell
+.\scripts\test.ps1
+```
+
+```bash
+sh scripts/test.sh
+```
+
 ### 环境要求
 
+- Docker Desktop / Docker Engine + Compose（推荐），或手工安装 Python 3.10+ 与 Node.js 22+
 - Python 3.10+（项目使用项目级 `.venv`）
 - Node.js 22 LTS + npm
 - 可选：nvm（`nvm install 22`）
@@ -230,7 +263,7 @@ sudo ites init development   # 开发：Flask 5000 + Vite 5173、localhost、HTT
 | `sudo ites doctor` | 全面自检：配置/权限、`.env` 必需项、RP ID 与 Origin、管理台 vhost/端口/探测、Tunnel 回源、前端产物、数据库迁移 |
 | `sudo ites status` | 部署状态、进程、健康检查、构建时间、留言数 |
 | `sudo ites logs -f` | 跟随后端日志（`-n N` 指定行数） |
-| `sudo ites backup` | 用 `pg_dump` 备份到 `/var/backups/ites`（保留最近 20 份） |
+| `sudo ites backup` | 用 `pg_dump` 备份数据库，并把 `instance/uploads` 打包为 `tar.gz` 到 `/var/backups/ites`（各保留最近 20 份） |
 | `sudo ites admin invite --handle <账号> --role owner` | 生成一次性通行密钥绑定链接 |
 | `sudo ites admin list` | 列出管理员、角色、密钥数量 |
 | `sudo ites admin disable <账号>` | 禁用管理员并吊销其全部会话 |
@@ -315,6 +348,11 @@ sudo ites nginx
 | `PUBLIC_BASE_URL` | 空 | 主站根地址，用于生成草稿预览链接；`ites` 默认按 `ITES_PUBLIC_HOST` 或 `.env` 现有值推导 |
 | `SESSION_IDLE_MINUTES` | `30` | 会话空闲超时 |
 | `SESSION_ABSOLUTE_HOURS` | `12` | 会话绝对超时 |
+| `SMTP_HOST` | 空 | SMTP 服务器；为空时禁用留言邮件通知，留言仍正常入库 |
+| `SMTP_PORT` / `SMTP_SECURITY` | `0` / `starttls` | 端口为 0 时按安全模式取 587/465/25；安全模式支持 `starttls`、`ssl`、`none` |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` | 空 | SMTP 认证与发件人；未设置 `SMTP_FROM` 时使用用户名 |
+| `CONTACT_NOTIFY_TO` | 空 | 新留言通知收件人，可用逗号分隔多个邮箱 |
+| `SMTP_TIMEOUT` | `10` | 单次 SMTP 连接超时秒数 |
 | `FLASK_DEBUG` | 未设置 | 生产环境不要开启 |
 
 Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；gunicorn / systemd 通过 `EnvironmentFile` 注入。
@@ -352,7 +390,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET | `/api/team` | 团队列表 |
 | GET | `/api/team/<slug>` | 成员详情 |
 | GET | `/api/preview/<token>` | 凭管理台签发的 10 分钟 Token 读取草稿/已发布内容；页面预览返回 `{kind:"pages", key, data}`；20 次/分钟/IP |
-| POST | `/api/contact` | 创建留言，写入 PostgreSQL |
+| POST | `/api/contact` | 创建留言，写入 PostgreSQL；配置 SMTP 后异步发送新留言通知 |
 | POST | `/api/admin/webauthn/register/options` | 用一次性绑定链接开始注册通行密钥 |
 | POST | `/api/admin/webauthn/register/verify` | 完成注册并建立会话 |
 | POST | `/api/admin/webauthn/login/options` | 开始登录；默认发现式凭据，请求体可省略，非空时必须是 JSON 对象；`handle` 不参与登录 |
@@ -361,12 +399,19 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET | `/api/admin/sessions` | 当前管理员的会话列表 |
 | GET | `/api/admin/admins` | 管理员列表（owner） |
 | GET | `/api/admin/audit` | 审计日志（owner） |
+| GET | `/api/admin/messages` | 留言分页与筛选：`status=inbox/unread/read/archived/all`、`q=`、`page`、`page_size` |
+| GET/PATCH | `/api/admin/messages/<id>` | 留言详情 / 更新已读、未读、归档状态 |
+| PATCH | `/api/admin/messages/bulk` | 批量更新最多 100 条留言的 `read` / `archived` 状态 |
+| POST | `/api/admin/uploads` | 校验并重编码图片，返回 WebP 主地址、尺寸、哈希、响应式变体与 `srcset` |
 | GET/POST | `/api/admin/works` | 作品列表 / 新建 |
-| GET/PUT/DELETE | `/api/admin/works/<id>` | 作品详情 / 更新 / 软删除 |
+| GET/PUT/DELETE | `/api/admin/works/<id>` | 作品详情 / `action: draft / publish / archive` / 软删除 |
+| DELETE | `/api/admin/works/<id>/draft` | 丢弃作品工作草稿，恢复为当前线上版本 |
 | GET/POST | `/api/admin/news` | 消息列表 / 新建 |
-| GET/PUT/DELETE | `/api/admin/news/<id>` | 消息详情 / 更新 / 软删除 |
+| GET/PUT/DELETE | `/api/admin/news/<id>` | 消息详情 / `action: draft / publish / archive` / 软删除 |
+| DELETE | `/api/admin/news/<id>/draft` | 丢弃消息工作草稿，恢复为当前线上版本 |
 | GET/POST | `/api/admin/team` | 团队列表 / 新建 |
-| GET/PUT/DELETE | `/api/admin/team/<id>` | 成员详情 / 更新 / 软删除 |
+| GET/PUT/DELETE | `/api/admin/team/<id>` | 成员详情 / `action: draft / publish / archive` / 软删除 |
+| DELETE | `/api/admin/team/<id>/draft` | 丢弃成员工作草稿，恢复为当前线上版本 |
 | GET/PUT | `/api/admin/pages/<key>` | 页面读取 / 保存草稿或发布；PUT 用 `action: draft` 或 `action: publish` 区分 |
 | DELETE | `/api/admin/pages/<key>/draft` | 丢弃页面草稿，公开页面保持不变 |
 | POST | `/api/admin/preview-token` | 为作品/消息/成员/页面签发主站网页预览链接 |
@@ -413,23 +458,35 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 - 登录/注册接口始终校验 Origin
 - 管理台 nginx 仅监听 `127.0.0.1:8080`，由 Cloudflare Tunnel 回源，公网无法直连
 - 管理员角色：owner / editor / viewer；审计日志记录登录、绑定、登出、会话吊销等操作
-- 内容编辑：作品/消息正文为富文本，服务端用 bleach 白名单清洗 HTML 与内联样式；编辑器提供字体、字号、行距、加粗、列表、对齐等格式工具
+- 内容编辑：作品/消息正文为富文本，服务端用 bleach 白名单清洗 HTML 与内联样式；编辑器提供字体、字号、行距、加粗、列表、对齐等格式工具。作品、消息和成员的工作草稿保存在独立 `draft_data`，保存或预览不会修改已发布列；只有显式“发布”才切换线上内容，“下架”只改变公开状态并保留工作草稿
 - 页面编辑：页面按区块可视化编辑；保存草稿只写 `draft_data`，不改变公开页面，发布后才写回 `data`；草稿可通过 10 分钟 Token 在主站预览
-- 网页预览：编辑器“保存并预览”会先保存，再由管理 API 签发 10 分钟预览 Token，在主站对应详情页读取草稿；预览接口不缓存，Token 只读
+- 网页预览：编辑器“保存并预览”会先保存工作草稿，再由管理 API 签发 10 分钟预览 Token，在主站对应详情页读取草稿；已发布内容的公开接口在预览期间继续返回旧线上版本，预览接口不缓存，Token 只读
 
 ## 联系表单
 
 - 服务端校验（字段必须是字符串）、隐藏 honeypot、5 次/分钟/IP 限流
 - 限流计数存放在 PostgreSQL，多个 gunicorn worker 共享同一份计数；蜜罐和校验失败请求同样计数
 - 超限返回 `429`，`Retry-After` 给出真实剩余窗口秒数
-- 当前只入库，不发送邮件；如需邮件通知可接入 SMTP 或异步任务
+- 配置 `SMTP_HOST`、`SMTP_FROM`、`CONTACT_NOTIFY_TO` 后，新留言提交成功会在后台线程池异步发送通知；失败只写服务日志，不影响访客提交
+- 管理台留言页支持关键字搜索、收件箱/未读/已读/已归档筛选、分页、批量已读/未读/归档/取消归档、未读数角标和 `mailto:` 邮件回复
+- 已归档留言可按保留期清理：`prune-messages --days 365` 默认只预演，追加 `--delete` 才真正删除
 
 CLI：
 
 ```bash
 .venv/bin/flask --app backend init-db
 .venv/bin/flask --app backend list-messages
+.venv/bin/flask --app backend prune-messages --days 365
 ```
+
+## 媒体处理与清理
+
+- 上传接口只接受 PNG / JPEG / WebP 静态图片，限制单文件 2MB 与 2400 万像素；Pillow 完整解码后按 EXIF 方向摆正，再重新编码为 WebP，不保留 EXIF/GPS 等元数据
+- 主图最长边不超过 1920px，并按需生成 `sm`（480px）和 `md`（1280px）变体；主文件与变体都以原始文件 SHA-256 命名，响应携带 `srcset`
+- `media` 表记录原始 MIME/大小、输出尺寸、文件大小和变体信息；相同 SHA-256 的重复上传直接复用已有文件和数据库记录
+- 作品封面、消息封面、成员头像的公开 API 会附带响应式 `srcset`，前端在卡片与详情页直接使用
+- 上传文件保存在 `ITES_INSTANCE_PATH/uploads`，`ites backup` 会同时打包数据库与上传目录
+- 清理未被任何线上/草稿内容引用且超过宽限期的媒体：`flask --app backend cleanup-media --grace-hours 24` 默认只预演，追加 `--delete` 实际删除数据库记录、主文件和变体
 
 ## 内容来源与更新
 
@@ -451,6 +508,16 @@ CLI：
 > 站点邮箱 `hello@mycc-ites.top` 为域名邮箱占位；正式发布前请确认邮箱是否启用。QQ 招新群 `959471303` 来自社团简介。
 
 ## 测试
+
+推荐直接使用 Docker Compose 一键测试（会构建前端、创建隔离测试库并运行全部后端测试）：
+
+```powershell
+.\scripts\test.ps1
+```
+
+```bash
+sh scripts/test.sh
+```
 
 后端 API 单元测试（需要独立 PostgreSQL 测试库）：
 

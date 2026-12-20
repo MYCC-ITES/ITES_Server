@@ -20,6 +20,13 @@ const state = {
   viewToken: 0,
   lastHash: '',
   bypassDirty: false,
+  messages: {
+    page: 1,
+    pageSize: 20,
+    status: 'inbox',
+    query: '',
+    selected: new Set(),
+  },
 };
 
 let closeActiveModal = null;
@@ -46,8 +53,21 @@ const ACCOUNT_STATUS_LABELS = {
   disabled: '禁用',
 };
 
+const MESSAGE_STATUS_LABELS = {
+  inbox: '收件箱',
+  unread: '未读',
+  read: '已读',
+  archived: '已归档',
+  all: '全部',
+};
+
 function statusLabel(value) {
   return STATUS_LABELS[value] || value || '—';
+}
+
+function publicStateLabel(status, hasDraft = false) {
+  const label = statusLabel(status);
+  return hasDraft ? `${label} · 有未发布草稿` : label;
 }
 
 function showSection(name) {
@@ -55,6 +75,31 @@ function showSection(name) {
   $('[data-admin-bind]').hidden = name !== 'bind';
   $('[data-admin-login]').hidden = name !== 'login';
   $('[data-admin-app]').hidden = name !== 'app';
+}
+
+function updateUnreadBadge(count) {
+  const badge = $('[data-unread-badge]');
+  if (!badge) {
+    return;
+  }
+  const value = Math.max(0, Number(count) || 0);
+  badge.textContent = value > 99 ? '99+' : String(value);
+  badge.hidden = value === 0;
+  const link = badge.closest('a');
+  link?.setAttribute('aria-label', value > 0 ? `留言，${value} 条未读` : '留言');
+}
+
+async function refreshUnreadBadge() {
+  if (!['owner', 'editor'].includes(state.admin?.role)) {
+    updateUnreadBadge(0);
+    return;
+  }
+  try {
+    const data = await request('/messages?status=unread&page=1&page_size=1');
+    updateUnreadBadge(data.unread);
+  } catch {
+    updateUnreadBadge(0);
+  }
 }
 
 function setStatus(selector, message, tone = '') {
@@ -420,6 +465,7 @@ async function startApp() {
     window.history.replaceState({}, '', '#/overview');
   }
   state.lastHash = window.location.hash || '#/overview';
+  await refreshUnreadBadge();
   await renderRoute();
 }
 
@@ -432,6 +478,8 @@ async function logout() {
   state.csrf = '';
   state.admin = null;
   state.editor = null;
+  state.messages.selected.clear();
+  updateUnreadBadge(0);
   showSection('login');
   setStatus('[data-login-status]', '已退出登录。', 'ok');
 }
@@ -520,6 +568,7 @@ async function renderRoute() {
 
 async function renderOverview() {
   setHeader('概览', 'OVERVIEW');
+  await refreshUnreadBadge();
   const [works, news, team, pages] = await Promise.all([
     request('/works'),
     request('/news'),
@@ -617,7 +666,9 @@ async function renderContentList(kind) {
       const meta =
         kind === 'pages'
           ? `<span class="admin-badge" data-tone="${item.has_draft ? 'warn' : 'ok'}">${item.has_draft ? '有未发布草稿' : '已发布'}</span><span class="admin-muted">${escapeHtml(item.key)}</span>`
-          : `<span class="admin-badge" data-tone="${item.status === 'published' ? 'ok' : 'muted'}">${escapeHtml(statusLabel(item.status || '—'))}</span>`;
+          : `<span class="admin-badge" data-tone="${item.status === 'published' ? 'ok' : 'muted'}">${escapeHtml(statusLabel(item.status || '—'))}</span>${
+              item.has_draft ? '<span class="admin-badge" data-tone="warn">有未发布草稿</span>' : ''
+            }`;
       const updated = item.updated_at ? formatTime(item.updated_at) : '—';
       return `
         <article class="admin-list-row">
@@ -1117,7 +1168,7 @@ function renderBodyDoc() {
   if (overflow) {
     $('[data-editor-form]')
       ?.querySelectorAll(
-        '[data-save-status], [data-page-save-draft], [data-page-publish], [data-web-preview]',
+        '[data-save-action], [data-page-save-draft], [data-page-publish], [data-web-preview]',
       )
       .forEach((button) => {
         button.disabled = true;
@@ -1278,7 +1329,7 @@ function editorFields(kind, item) {
           label: '封面图片',
           name: 'cover_image',
           value: item.cover_image || '',
-          help: 'PNG / JPEG / WebP，请上传小于 2MB 的图片；未设置时使用默认几何封面。',
+          help: 'PNG / JPEG / WebP，小于 2MB；上传后自动转为 WebP 并清理元数据。未设置时使用默认几何封面。',
         })}
       </div>
     `;
@@ -1293,7 +1344,7 @@ function editorFields(kind, item) {
           label: '封面图片',
           name: 'image',
           value: item.image || '',
-          help: 'PNG / JPEG / WebP，请上传小于 2MB 的图片。',
+          help: 'PNG / JPEG / WebP，小于 2MB；上传后自动转为 WebP 并清理元数据。',
         })}
         ${field('图片 alt', 'image_alt', item.image_alt || '')}
         ${field('图片说明', 'image_caption', item.image_caption || '')}
@@ -1311,7 +1362,7 @@ function editorFields(kind, item) {
           label: '头像图片',
           name: 'avatar_url',
           value: item.avatar_url || '',
-          help: 'PNG / JPEG / WebP，请上传小于 2MB 的图片；未设置时使用缩写色块。',
+          help: 'PNG / JPEG / WebP，小于 2MB；上传后自动转为 WebP 并清理元数据。未设置时使用缩写色块。',
         })}
       </div>
     `;
@@ -1320,18 +1371,17 @@ function editorFields(kind, item) {
 }
 
 function publishFields(kind, item) {
-  const statusOptions = Object.entries(STATUS_LABELS)
-    .map(
-      ([value, label]) =>
-        `<option value="${value}" ${value === (item.status || 'draft') ? 'selected' : ''}>${label}</option>`,
-    )
-    .join('');
+  const publicStatus = item.status || 'draft';
   return `
-    <label>
-      状态
-      <select name="status">${statusOptions}</select>
-    </label>
+    <p class="admin-muted">公开页状态</p>
+    <p><span class="admin-badge" data-tone="${publicStatus === 'published' ? 'ok' : 'muted'}" data-public-state>${escapeHtml(publicStateLabel(publicStatus, Boolean(item.has_draft)))}</span></p>
     ${field('排序', 'sort_order', item.sort_order ?? 0, { type: 'number' })}
+    ${
+      item.id && publicStatus === 'published'
+        ? `<button class="btn btn-secondary btn-sm btn-block" type="button" data-content-archive>下架已发布内容</button>
+           <p class="admin-muted">下架只会隐藏线上版本，当前未发布的工作草稿会保留。</p>`
+        : ''
+    }
   `;
 }
 
@@ -1404,6 +1454,7 @@ async function renderEditor(kind, rawId) {
   const hasBody = kind === 'works' || kind === 'news';
   const canPreview = kind === 'works' || kind === 'news' || kind === 'team';
   const hasPageDraft = isPage && Boolean(item.has_draft ?? item.draft_data);
+  const hasContentDraft = !isPage && Boolean(item.has_draft);
   const infoTitle = kind === 'team' ? '成员信息' : '文章信息';
 
   const main = isPage
@@ -1449,8 +1500,9 @@ async function renderEditor(kind, rawId) {
       <button class="btn btn-primary btn-sm" type="button" data-page-publish>发布</button>
     `
     : `
-      <button class="btn btn-secondary btn-sm" type="button" data-save-status="draft">保存草稿</button>
-      <button class="btn btn-primary btn-sm" type="button" data-save-status="published">发布</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-content-discard-draft ${hasContentDraft ? '' : 'hidden'}>丢弃草稿</button>
+      <button class="btn btn-secondary btn-sm" type="button" data-save-action="draft">保存草稿</button>
+      <button class="btn btn-primary btn-sm" type="button" data-save-action="publish">发布</button>
     `;
 
   $('[data-view-root]').innerHTML = `
@@ -1565,7 +1617,6 @@ function readForm(form) {
       cover: value('cover') || 'grid',
       cover_image: value('cover_image'),
       accent: value('accent') || 'pink',
-      status: value('status') || 'draft',
       sort_order: number('sort_order'),
       tags: list('tags'),
       body,
@@ -1582,7 +1633,6 @@ function readForm(form) {
       summary: value('summary'),
       featured: Boolean(form.elements.featured?.checked),
       accent: value('accent') || 'pink',
-      status: value('status') || 'draft',
       sort_order: number('sort_order'),
       image: value('image'),
       image_alt: value('image_alt'),
@@ -1599,7 +1649,6 @@ function readForm(form) {
       initials: value('initials'),
       avatar_url: value('avatar_url'),
       accent: value('accent') || 'pink',
-      status: value('status') || 'draft',
       sort_order: number('sort_order'),
       bio: value('bio'),
       skills: list('skills'),
@@ -1613,7 +1662,7 @@ function readForm(form) {
   };
 }
 
-async function saveEditor(statusOverride = '', { stay = false, pageAction = 'draft' } = {}) {
+async function saveEditor(action = '', { stay = false, pageAction = 'draft' } = {}) {
   const form = $('[data-editor-form]');
   if (!form || !state.editor) {
     return null;
@@ -1631,11 +1680,10 @@ async function saveEditor(statusOverride = '', { stay = false, pageAction = 'dra
       state.editor.body = parseDocBlocks(doc);
     }
     const payload = readForm(form);
-    if (statusOverride) {
-      payload.status = statusOverride;
-    }
     if (kind === 'pages') {
       payload.action = pageAction;
+    } else {
+      payload.action = action || 'draft';
     }
     const isEdit = !state.editor.isNew;
     if (isEdit) {
@@ -1681,6 +1729,14 @@ async function saveEditor(statusOverride = '', { stay = false, pageAction = 'dra
         $$('[data-page-discard-draft]').forEach((node) => {
           node.hidden = !saved.has_draft;
         });
+      } else {
+        $$('[data-public-state]').forEach((node) => {
+          node.textContent = publicStateLabel(saved.status, Boolean(saved.has_draft));
+          node.dataset.tone = saved.status === 'published' ? 'ok' : 'muted';
+        });
+        $$('[data-content-discard-draft]').forEach((node) => {
+          node.hidden = !saved.has_draft;
+        });
       }
       return saved;
     }
@@ -1718,13 +1774,39 @@ async function discardDraft() {
   }
 }
 
+async function discardContentDraft() {
+  if (!state.editor || state.editor.kind === 'pages' || state.editor.isNew) {
+    return;
+  }
+  const confirmed = await confirmDialog({
+    eyebrow: 'DISCARD DRAFT',
+    title: '丢弃未发布草稿？',
+    message: '工作草稿会被清除，编辑区恢复为当前线上版本，公开内容保持不变。',
+    confirmLabel: '丢弃草稿',
+    cancelLabel: '保留草稿',
+  });
+  if (!confirmed) {
+    return;
+  }
+  try {
+    await mutate(`/${state.editor.kind}/${state.editor.item.id}/draft`, 'DELETE', {
+      version: state.editor.item.version,
+    });
+    state.editor.dirty = false;
+    await renderRoute();
+    setStatus('[data-view-status]', '未发布草稿已丢弃，已恢复为当前线上版本。', 'ok');
+  } catch (error) {
+    setStatus('[data-view-status]', error.message, 'error');
+  }
+}
+
 async function previewPage() {
   if (!state.editor) {
     return;
   }
   const isPage = state.editor.kind === 'pages';
   const popup = window.open('about:blank', '_blank');
-  const saved = await saveEditor('', { stay: true, pageAction: 'draft' });
+  const saved = await saveEditor('draft', { stay: true, pageAction: 'draft' });
   if (!saved) {
     popup?.close();
     return;
@@ -1883,21 +1965,49 @@ async function renderAudit() {
 
 async function renderMessages() {
   setHeader('留言', 'MESSAGES');
-  const data = await request('/messages?page=1&page_size=50');
+  const messageState = state.messages;
+  const params = new URLSearchParams({
+    page: String(messageState.page),
+    page_size: String(messageState.pageSize),
+    status: messageState.status,
+  });
+  if (messageState.query) {
+    params.set('q', messageState.query);
+  }
+  const data = await request(`/messages?${params.toString()}`);
+  messageState.page = data.page;
+  messageState.status = data.status;
+  messageState.query = data.q;
+  updateUnreadBadge(data.unread);
+  const currentIds = new Set(data.items.map((item) => item.id));
+  messageState.selected = new Set(
+    [...messageState.selected].filter((messageId) => currentIds.has(messageId)),
+  );
+  const selectedCount = messageState.selected.size;
+  const allSelected = data.items.length > 0 && selectedCount === data.items.length;
   const rows = data.items
     .map(
       (item) => `
-        <article class="admin-list-row">
-          <div class="admin-list-title">
-            ${item.read_at ? '' : '<span class="admin-badge" data-tone="warn">未读</span> '}
-            ${escapeHtml(item.subject)}
+        <article class="admin-message-row${messageState.selected.has(item.id) ? ' is-selected' : ''}">
+          <input
+            class="admin-message-check"
+            type="checkbox"
+            data-message-select="${item.id}"
+            aria-label="选择留言：${escapeHtml(item.subject)}"
+            ${messageState.selected.has(item.id) ? 'checked' : ''}
+          />
+          <div class="admin-message-main">
+            <div class="admin-list-title">
+              ${item.read_at ? '' : '<span class="admin-badge" data-tone="warn">未读</span> '}
+              ${escapeHtml(item.subject)}
+            </div>
+            <div class="admin-list-meta">
+              <span>${escapeHtml(item.name)} · ${escapeHtml(item.email)}</span>
+              <span>${escapeHtml(formatTime(item.created_at))}</span>
+              ${item.archived_at ? '<span>已归档</span>' : ''}
+            </div>
+            <p class="admin-muted">${escapeHtml(item.excerpt)}</p>
           </div>
-          <div class="admin-list-meta">
-            <span>${escapeHtml(item.name)} · ${escapeHtml(item.email)}</span>
-            <span>${escapeHtml(formatTime(item.created_at))}</span>
-            ${item.archived_at ? '<span>已归档</span>' : ''}
-          </div>
-          <p class="admin-muted">${escapeHtml(item.excerpt)}</p>
           <div class="admin-actions">
             <a class="btn btn-secondary btn-sm" href="#/messages/${item.id}">查看</a>
           </div>
@@ -1905,13 +2015,51 @@ async function renderMessages() {
       `,
     )
     .join('');
+  const statusOptions = Object.entries(MESSAGE_STATUS_LABELS)
+    .map(
+      ([value, label]) =>
+        `<option value="${value}" ${value === messageState.status ? 'selected' : ''}>${label}</option>`,
+    )
+    .join('');
   $('[data-view-root]').innerHTML = `
     <section class="admin-card">
       <div class="admin-list-head">
-        <h2>联系留言</h2>
-        <span class="admin-muted">共 ${data.total} 条 · 未读 ${data.unread} 条</span>
+        <div>
+          <h2>联系留言</h2>
+          <span class="admin-muted">共 ${data.total} 条 · 未读 ${data.unread} 条</span>
+        </div>
+        <form class="message-search" data-message-search>
+          <input
+            type="search"
+            name="q"
+            value="${escapeHtml(messageState.query)}"
+            maxlength="100"
+            placeholder="搜索姓名、邮箱、主题或正文"
+            aria-label="搜索留言"
+          />
+          <select name="status" aria-label="留言状态">${statusOptions}</select>
+          <button class="btn btn-secondary btn-sm" type="submit">筛选</button>
+        </form>
       </div>
-      <div class="admin-list">${rows || '<p class="admin-empty">暂无留言。</p>'}</div>
+      <div class="message-bulk-bar">
+        <label class="message-select-all">
+          <input type="checkbox" data-message-select-all ${allSelected ? 'checked' : ''} ${data.items.length ? '' : 'disabled'} />
+          全选本页
+        </label>
+        <span class="admin-muted" data-message-selected-count>已选 ${selectedCount} 条</span>
+        <div class="admin-actions">
+          <button class="btn btn-ghost btn-sm" type="button" data-message-bulk="read" data-message-value="true" ${selectedCount ? '' : 'disabled'}>标为已读</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-message-bulk="read" data-message-value="false" ${selectedCount ? '' : 'disabled'}>标为未读</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-message-bulk="archived" data-message-value="true" ${selectedCount ? '' : 'disabled'}>归档</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-message-bulk="archived" data-message-value="false" ${selectedCount ? '' : 'disabled'}>取消归档</button>
+        </div>
+      </div>
+      <div class="admin-list">${rows || '<p class="admin-empty">当前筛选条件下没有留言。</p>'}</div>
+      <div class="admin-pagination">
+        <button class="btn btn-ghost btn-sm" type="button" data-message-page="${data.page - 1}" ${data.page > 1 ? '' : 'disabled'}>上一页</button>
+        <span class="admin-muted">第 ${data.page} / ${data.pages} 页</span>
+        <button class="btn btn-ghost btn-sm" type="button" data-message-page="${data.page + 1}" ${data.page < data.pages ? '' : 'disabled'}>下一页</button>
+      </div>
     </section>
   `;
 }
@@ -1920,6 +2068,7 @@ async function renderMessageDetail(messageId) {
   setHeader('留言详情', 'MESSAGES');
   const item = await request(`/messages/${encodeURIComponent(messageId)}`);
   const status = item.archived_at ? '已归档' : item.read_at ? '已读' : '未读';
+  const replyHref = `mailto:${encodeURIComponent(item.email)}?subject=${encodeURIComponent(`回复：${item.subject}`)}`;
   $('[data-view-root]').innerHTML = `
     <section class="admin-card">
       <div class="admin-list-head">
@@ -1933,7 +2082,8 @@ async function renderMessageDetail(messageId) {
       </dl>
       <div class="admin-message-body">${escapeHtml(item.message)}</div>
       <div class="admin-actions">
-        ${item.read_at ? '' : '<button class="btn btn-secondary btn-sm" type="button" data-message-read>标记已读</button>'}
+        <a class="btn btn-primary btn-sm" href="${replyHref}">邮件回复</a>
+        <button class="btn btn-secondary btn-sm" type="button" data-message-read="${item.read_at ? 'false' : 'true'}">${item.read_at ? '标记未读' : '标记已读'}</button>
         <button class="btn btn-ghost btn-sm" type="button" data-message-archive="${item.archived_at ? 'false' : 'true'}">${item.archived_at ? '取消归档' : '归档'}</button>
       </div>
     </section>
@@ -2083,10 +2233,31 @@ async function handleViewClick(event) {
     return;
   }
 
-  const saveButton = event.target.closest('[data-save-status]');
+  const archiveButton = event.target.closest('[data-content-archive]');
+  if (archiveButton) {
+    const confirmed = await confirmDialog({
+      eyebrow: 'UNPUBLISH CONTENT',
+      title: '下架已发布内容？',
+      message: '下架后公开页会立即停止显示该内容；未发布的工作草稿会保留，之后可以重新发布。',
+      confirmLabel: '下架',
+      cancelLabel: '取消',
+    });
+    if (!confirmed) {
+      return;
+    }
+    await saveEditor('archive');
+    return;
+  }
+
+  if (event.target.closest('[data-content-discard-draft]')) {
+    await discardContentDraft();
+    return;
+  }
+
+  const saveButton = event.target.closest('[data-save-action]');
   if (saveButton) {
-    const status = saveButton.dataset.saveStatus;
-    await saveEditor(status, { stay: status === 'draft' });
+    const action = saveButton.dataset.saveAction;
+    await saveEditor(action, { stay: action === 'draft' });
     return;
   }
 
@@ -2138,6 +2309,33 @@ async function handleViewClick(event) {
     return;
   }
 
+  const messageBulk = event.target.closest('[data-message-bulk]');
+  if (messageBulk) {
+    const ids = [...state.messages.selected];
+    if (!ids.length) {
+      return;
+    }
+    const field = messageBulk.dataset.messageBulk;
+    const value = messageBulk.dataset.messageValue === 'true';
+    try {
+      await mutate('/messages/bulk', 'PATCH', { ids, [field]: value });
+      state.messages.selected.clear();
+      await renderRoute();
+      setStatus('[data-view-status]', `已更新 ${ids.length} 条留言。`, 'ok');
+    } catch (error) {
+      setStatus('[data-view-status]', error.message, 'error');
+    }
+    return;
+  }
+
+  const messagePage = event.target.closest('[data-message-page]');
+  if (messagePage) {
+    state.messages.page = Math.max(1, Number(messagePage.dataset.messagePage) || 1);
+    state.messages.selected.clear();
+    await renderRoute();
+    return;
+  }
+
   const markRead = event.target.closest('[data-message-read]');
   if (markRead) {
     try {
@@ -2145,10 +2343,11 @@ async function handleViewClick(event) {
         `/messages/${encodeURIComponent(window.location.hash.split('/').pop())}`,
         'PATCH',
         {
-          read: true,
+          read: markRead.dataset.messageRead === 'true',
         },
       );
       await renderRoute();
+      await refreshUnreadBadge();
     } catch (error) {
       setStatus('[data-view-status]', error.message, 'error');
     }
@@ -2166,6 +2365,7 @@ async function handleViewClick(event) {
         },
       );
       await renderRoute();
+      await refreshUnreadBadge();
     } catch (error) {
       setStatus('[data-view-status]', error.message, 'error');
     }
@@ -3395,7 +3595,7 @@ function handleDocKeydown(event) {
 
 function setImageBusy(busy) {
   document
-    .querySelectorAll('[data-image-input], [data-save-status], [data-web-preview]')
+    .querySelectorAll('[data-image-input], [data-save-action], [data-web-preview]')
     .forEach((element) => {
       element.disabled = busy;
     });
@@ -3442,6 +3642,56 @@ function setImageFieldValue(field, url) {
 }
 
 function handleViewChange(event) {
+  const messageCheck = event.target.closest('[data-message-select]');
+  if (messageCheck) {
+    const messageId = Number(messageCheck.dataset.messageSelect);
+    if (messageCheck.checked) {
+      state.messages.selected.add(messageId);
+    } else {
+      state.messages.selected.delete(messageId);
+    }
+    messageCheck
+      .closest('.admin-message-row')
+      ?.classList.toggle('is-selected', messageCheck.checked);
+    const selectedCount = state.messages.selected.size;
+    const selectedLabel = $('[data-message-selected-count]');
+    if (selectedLabel) {
+      selectedLabel.textContent = `已选 ${selectedCount} 条`;
+    }
+    $$('[data-message-bulk]').forEach((button) => {
+      button.disabled = selectedCount === 0;
+    });
+    const selectAll = $('[data-message-select-all]');
+    if (selectAll) {
+      const checks = $$('[data-message-select]');
+      selectAll.checked = checks.length > 0 && checks.every((checkbox) => checkbox.checked);
+    }
+    return;
+  }
+
+  const selectAll = event.target.closest('[data-message-select-all]');
+  if (selectAll) {
+    $$('[data-message-select]').forEach((checkbox) => {
+      checkbox.checked = selectAll.checked;
+      const messageId = Number(checkbox.dataset.messageSelect);
+      if (selectAll.checked) {
+        state.messages.selected.add(messageId);
+      } else {
+        state.messages.selected.delete(messageId);
+      }
+      checkbox.closest('.admin-message-row')?.classList.toggle('is-selected', selectAll.checked);
+    });
+    const selectedCount = state.messages.selected.size;
+    const selectedLabel = $('[data-message-selected-count]');
+    if (selectedLabel) {
+      selectedLabel.textContent = `已选 ${selectedCount} 条`;
+    }
+    $$('[data-message-bulk]').forEach((button) => {
+      button.disabled = selectedCount === 0;
+    });
+    return;
+  }
+
   const imageInput = event.target.closest('[data-image-input]');
   if (imageInput) {
     const field = imageInput.closest('[data-image-field]');
@@ -3585,11 +3835,22 @@ function wireEvents() {
       hideEditorImage();
     }
   });
-  $('[data-view-root]')?.addEventListener('submit', (event) => {
+  $('[data-view-root]')?.addEventListener('submit', async (event) => {
+    const messageSearch = event.target.closest('[data-message-search]');
+    if (messageSearch) {
+      event.preventDefault();
+      const formData = new FormData(messageSearch);
+      state.messages.query = String(formData.get('q') || '').trim();
+      state.messages.status = String(formData.get('status') || 'inbox');
+      state.messages.page = 1;
+      state.messages.selected.clear();
+      await renderRoute();
+      return;
+    }
     if (event.target.matches('[data-editor-form]')) {
       event.preventDefault();
       const isPage = state.editor?.kind === 'pages';
-      saveEditor('', { stay: isPage, pageAction: 'draft' });
+      saveEditor('draft', { stay: isPage, pageAction: 'draft' });
     }
   });
   window.addEventListener('hashchange', async () => {

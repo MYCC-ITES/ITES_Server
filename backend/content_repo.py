@@ -9,7 +9,7 @@ from typing import Any
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from . import content, db
+from . import content, db, media
 
 # 固定列清单：查询中只通过 psycopg.sql.SQL() 组合，绝不接收用户输入。
 WORK_COLUMNS = """
@@ -41,6 +41,10 @@ TEAM_COLUMNS = """
         WHERE mp.member_id = m.id AND w.deleted_at IS NULL
     ), '{}') AS project_slugs
 """
+
+WORK_ADMIN_COLUMNS = WORK_COLUMNS + ", w.draft_data, w.draft_updated_at"
+NEWS_ADMIN_COLUMNS = NEWS_COLUMNS + ", n.draft_data, n.draft_updated_at"
+TEAM_ADMIN_COLUMNS = TEAM_COLUMNS + ", m.draft_data, m.draft_updated_at"
 
 
 def _select_sql(columns: str, tail: str) -> sql.Composed:
@@ -125,6 +129,49 @@ def _team_row(row) -> dict[str, Any]:
     }
 
 
+def _with_draft(base: dict[str, Any], row) -> dict[str, Any]:
+    """Overlay an unpublished working copy while keeping the public status."""
+    draft = row.get("draft_data")
+    if isinstance(draft, dict):
+        result = {**base, **draft}
+    else:
+        result = dict(base)
+    result["status"] = base["status"]
+    result["has_draft"] = draft is not None
+    result["draft_data"] = draft
+    result["draft_updated_at"] = _iso(row.get("draft_updated_at"))
+    return result
+
+
+def _work_admin_row(row) -> dict[str, Any]:
+    return _with_draft(_work_row(row), row)
+
+
+def _news_admin_row(row) -> dict[str, Any]:
+    return _with_draft(_news_row(row), row)
+
+
+def _team_admin_row(row) -> dict[str, Any]:
+    return _with_draft(_team_row(row), row)
+
+
+def _attach_srcsets(
+    items: list[dict[str, Any]],
+    url_field: str,
+    srcset_field: str,
+) -> list[dict[str, Any]]:
+    mapping = media.srcset_map(db.get_db(), [item.get(url_field) for item in items])
+    for item in items:
+        item[srcset_field] = mapping.get(item.get(url_field), "")
+    return items
+
+
+def _srcset_for(url: str) -> str:
+    if not url:
+        return ""
+    return media.srcset_map(db.get_db(), [url]).get(url, "")
+
+
 def work_summary(work: dict[str, Any]) -> dict[str, Any]:
     return {
         "slug": work["slug"],
@@ -134,6 +181,7 @@ def work_summary(work: dict[str, Any]) -> dict[str, Any]:
         "year": work["year"],
         "cover": work["cover"],
         "cover_image": work.get("cover_image", ""),
+        "cover_image_srcset": work.get("cover_image_srcset", ""),
         "accent": work["accent"],
         "featured": work.get("featured", False),
     }
@@ -149,6 +197,7 @@ def news_summary(item: dict[str, Any]) -> dict[str, Any]:
         "accent": item["accent"],
         "featured": item.get("featured", False),
         "image": item.get("image", ""),
+        "image_srcset": item.get("image_srcset", ""),
     }
 
 
@@ -160,6 +209,7 @@ def team_summary(member: dict[str, Any]) -> dict[str, Any]:
         "grade": member["grade"],
         "initials": member["initials"],
         "avatar_url": member.get("avatar_url", ""),
+        "avatar_srcset": member.get("avatar_srcset", ""),
         "accent": member["accent"],
         "skills": member["skills"][:3],
     }
@@ -197,7 +247,11 @@ def _published_works() -> list[dict[str, Any]]:
         )
         .fetchall()
     )
-    return [_work_row(row) for row in rows]
+    return _attach_srcsets(
+        [_work_row(row) for row in rows],
+        "cover_image",
+        "cover_image_srcset",
+    )
 
 
 def works_payload(tag: str | None = None) -> dict[str, Any]:
@@ -230,6 +284,7 @@ def work_detail(slug: str) -> dict[str, Any] | None:
         "featured": current["featured"],
         "cover": current["cover"],
         "cover_image": current.get("cover_image", ""),
+        "cover_image_srcset": current.get("cover_image_srcset", ""),
         "accent": current["accent"],
         "meta": current["meta"],
         "body": current["body"],
@@ -253,7 +308,11 @@ def _published_news() -> list[dict[str, Any]]:
         )
         .fetchall()
     )
-    return [_news_row(row) for row in rows]
+    return _attach_srcsets(
+        [_news_row(row) for row in rows],
+        "image",
+        "image_srcset",
+    )
 
 
 def news_payload(category: str | None = None) -> dict[str, Any]:
@@ -289,6 +348,7 @@ def news_detail(slug: str) -> dict[str, Any] | None:
         "featured": current["featured"],
         "accent": current["accent"],
         "image": current["image"],
+        "image_srcset": current.get("image_srcset", ""),
         "image_alt": current["image_alt"],
         "image_caption": current["image_caption"],
         "body": current["body"],
@@ -320,7 +380,11 @@ def _published_team() -> list[dict[str, Any]]:
         )
         .fetchall()
     )
-    return [_team_row(row) for row in rows]
+    return _attach_srcsets(
+        [_team_row(row) for row in rows],
+        "avatar_url",
+        "avatar_srcset",
+    )
 
 
 def team_payload() -> list[dict[str, Any]]:
@@ -336,6 +400,7 @@ def _team_detail_from(item: dict[str, Any], works: dict[str, dict[str, Any]]) ->
         "grade": item["grade"],
         "initials": item["initials"],
         "avatar_url": item.get("avatar_url", ""),
+        "avatar_srcset": item.get("avatar_srcset") or _srcset_for(item.get("avatar_url", "")),
         "accent": item["accent"],
         "bio": item["bio"],
         "skills": item["skills"],
@@ -370,6 +435,8 @@ def _work_detail_from(item: dict[str, Any]) -> dict[str, Any]:
         "featured": item["featured"],
         "cover": item["cover"],
         "cover_image": item.get("cover_image", ""),
+        "cover_image_srcset": item.get("cover_image_srcset")
+        or _srcset_for(item.get("cover_image", "")),
         "accent": item["accent"],
         "meta": item["meta"],
         "body": item["body"],
@@ -400,6 +467,7 @@ def _news_detail_from(item: dict[str, Any]) -> dict[str, Any]:
         "featured": item["featured"],
         "accent": item["accent"],
         "image": item["image"],
+        "image_srcset": item.get("image_srcset") or _srcset_for(item["image"]),
         "image_alt": item["image_alt"],
         "image_caption": item["image_caption"],
         "body": item["body"],
@@ -451,10 +519,10 @@ def home_payload() -> dict[str, Any]:
 
 def _work_by_id(conn, work_id: int) -> dict[str, Any] | None:
     row = conn.execute(
-        _select_sql(WORK_COLUMNS, " FROM works w WHERE w.id = %s"),
+        _select_sql(WORK_ADMIN_COLUMNS, " FROM works w WHERE w.id = %s"),
         (work_id,),
     ).fetchone()
-    return _work_row(row) if row else None
+    return _work_admin_row(row) if row else None
 
 
 def admin_works() -> list[dict[str, Any]]:
@@ -462,7 +530,7 @@ def admin_works() -> list[dict[str, Any]]:
         db.get_db()
         .execute(
             _select_sql(
-                WORK_COLUMNS,
+                WORK_ADMIN_COLUMNS,
                 """
         FROM works w
         WHERE w.deleted_at IS NULL
@@ -472,7 +540,7 @@ def admin_works() -> list[dict[str, Any]]:
         )
         .fetchall()
     )
-    return [_work_row(row) for row in rows]
+    return [_work_admin_row(row) for row in rows]
 
 
 def admin_work(work_id: int) -> dict[str, Any] | None:
@@ -480,14 +548,14 @@ def admin_work(work_id: int) -> dict[str, Any] | None:
         db.get_db()
         .execute(
             _select_sql(
-                WORK_COLUMNS,
+                WORK_ADMIN_COLUMNS,
                 " FROM works w WHERE w.id = %s AND w.deleted_at IS NULL",
             ),
             (work_id,),
         )
         .fetchone()
     )
-    return _work_row(row) if row else None
+    return _work_admin_row(row) if row else None
 
 
 def _set_work_tags(conn, work_id: int, tags: list[str]) -> None:
@@ -507,6 +575,24 @@ def _set_work_tags(conn, work_id: int, tags: list[str]) -> None:
                 "INSERT INTO work_tags (work_id, tag_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
                 (work_id, tag["id"]),
             )
+
+
+def _work_draft_data(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "slug": payload["slug"],
+        "title": payload["title"],
+        "summary": payload["summary"],
+        "year": payload["year"],
+        "featured": bool(payload.get("featured", False)),
+        "cover": payload.get("cover", "grid"),
+        "cover_image": payload.get("cover_image", ""),
+        "accent": payload.get("accent", "pink"),
+        "body": payload.get("body", []),
+        "meta": payload.get("meta", []),
+        "results": payload.get("results", []),
+        "tags": payload.get("tags", []),
+        "sort_order": int(payload.get("sort_order", 0)),
+    }
 
 
 def _revision(conn, entity: str, entity_id: str, data: dict, action: str, actor_id) -> None:
@@ -574,6 +660,7 @@ def update_work(
                 cover = %s, cover_image = %s, accent = %s, body = %s, meta = %s, results = %s,
                 status = %s, sort_order = %s,
                 published_at = CASE WHEN %s = 'published' THEN COALESCE(published_at, now()) ELSE published_at END,
+                draft_data = NULL, draft_updated_at = NULL,
                 version = version + 1
             WHERE id = %s AND version = %s AND deleted_at IS NULL
             RETURNING id
@@ -606,6 +693,116 @@ def update_work(
     return result
 
 
+def save_work_draft(
+    work_id: int, payload: dict[str, Any], expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE works SET
+                draft_data = %s,
+                draft_updated_at = now(),
+                version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (Jsonb(_work_draft_data(payload)), work_id, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _work_by_id(conn, work_id)
+        _revision(conn, "work", str(work_id), result, "draft", actor_id)
+    return result
+
+
+def discard_work_draft(
+    work_id: int, expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE works SET
+                draft_data = NULL,
+                draft_updated_at = NULL,
+                version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (work_id, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _work_by_id(conn, work_id)
+        _revision(conn, "work", str(work_id), result, "discard_draft", actor_id)
+    return result
+
+
+def publish_work(
+    work_id: int, payload: dict[str, Any], expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE works SET
+                slug = %s, title = %s, summary = %s, year = %s, featured = %s,
+                cover = %s, cover_image = %s, accent = %s, body = %s, meta = %s, results = %s,
+                status = 'published', sort_order = %s,
+                published_at = COALESCE(published_at, now()),
+                draft_data = NULL, draft_updated_at = NULL,
+                version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (
+                payload["slug"],
+                payload["title"],
+                payload["summary"],
+                payload["year"],
+                bool(payload.get("featured", False)),
+                payload.get("cover", "grid"),
+                payload.get("cover_image", ""),
+                payload.get("accent", "pink"),
+                Jsonb(payload.get("body", [])),
+                Jsonb(payload.get("meta", [])),
+                Jsonb(payload.get("results", [])),
+                int(payload.get("sort_order", 0)),
+                work_id,
+                expected_version,
+            ),
+        ).fetchone()
+        if row is None:
+            return None
+        _set_work_tags(conn, work_id, payload.get("tags", []))
+        result = _work_by_id(conn, work_id)
+        _revision(conn, "work", str(work_id), result, "publish", actor_id)
+        _bump_content_version(conn)
+    return result
+
+
+def archive_work(
+    work_id: int, expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE works SET status = 'archived', version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (work_id, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _work_by_id(conn, work_id)
+        _revision(conn, "work", str(work_id), result, "archive", actor_id)
+        _bump_content_version(conn)
+    return result
+
+
 def delete_work(work_id: int, expected_version: int, actor_id: uuid.UUID | None) -> bool:
     conn = db.get_db()
     with conn.transaction():
@@ -627,10 +824,10 @@ def delete_work(work_id: int, expected_version: int, actor_id: uuid.UUID | None)
 
 def _news_by_id(conn, news_id: int) -> dict[str, Any] | None:
     row = conn.execute(
-        _select_sql(NEWS_COLUMNS, " FROM news n WHERE n.id = %s"),
+        _select_sql(NEWS_ADMIN_COLUMNS, " FROM news n WHERE n.id = %s"),
         (news_id,),
     ).fetchone()
-    return _news_row(row) if row else None
+    return _news_admin_row(row) if row else None
 
 
 def admin_news() -> list[dict[str, Any]]:
@@ -638,13 +835,13 @@ def admin_news() -> list[dict[str, Any]]:
         db.get_db()
         .execute(
             _select_sql(
-                NEWS_COLUMNS,
+                NEWS_ADMIN_COLUMNS,
                 " FROM news n WHERE n.deleted_at IS NULL ORDER BY n.sort_order, n.date DESC",
             )
         )
         .fetchall()
     )
-    return [_news_row(row) for row in rows]
+    return [_news_admin_row(row) for row in rows]
 
 
 def admin_news_item(news_id: int) -> dict[str, Any] | None:
@@ -652,14 +849,31 @@ def admin_news_item(news_id: int) -> dict[str, Any] | None:
         db.get_db()
         .execute(
             _select_sql(
-                NEWS_COLUMNS,
+                NEWS_ADMIN_COLUMNS,
                 " FROM news n WHERE n.id = %s AND n.deleted_at IS NULL",
             ),
             (news_id,),
         )
         .fetchone()
     )
-    return _news_row(row) if row else None
+    return _news_admin_row(row) if row else None
+
+
+def _news_draft_data(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "slug": payload["slug"],
+        "title": payload["title"],
+        "date": payload["date"],
+        "category": payload["category"],
+        "summary": payload["summary"],
+        "featured": bool(payload.get("featured", False)),
+        "accent": payload.get("accent", "pink"),
+        "image": payload.get("image") or "",
+        "image_alt": payload.get("image_alt") or "",
+        "image_caption": payload.get("image_caption") or "",
+        "body": payload.get("body", []),
+        "sort_order": int(payload.get("sort_order", 0)),
+    }
 
 
 def create_news(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str, Any]:
@@ -710,6 +924,7 @@ def update_news(
                 featured = %s, accent = %s, image = %s, image_alt = %s,
                 image_caption = %s, body = %s, status = %s, sort_order = %s,
                 published_at = CASE WHEN %s = 'published' THEN COALESCE(published_at, now()) ELSE published_at END,
+                draft_data = NULL, draft_updated_at = NULL,
                 version = version + 1
             WHERE id = %s AND version = %s AND deleted_at IS NULL
             RETURNING id
@@ -741,6 +956,115 @@ def update_news(
     return result
 
 
+def save_news_draft(
+    news_id: int, payload: dict[str, Any], expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE news SET
+                draft_data = %s,
+                draft_updated_at = now(),
+                version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (Jsonb(_news_draft_data(payload)), news_id, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _news_by_id(conn, news_id)
+        _revision(conn, "news", str(news_id), result, "draft", actor_id)
+    return result
+
+
+def discard_news_draft(
+    news_id: int, expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE news SET
+                draft_data = NULL,
+                draft_updated_at = NULL,
+                version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (news_id, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _news_by_id(conn, news_id)
+        _revision(conn, "news", str(news_id), result, "discard_draft", actor_id)
+    return result
+
+
+def publish_news(
+    news_id: int, payload: dict[str, Any], expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE news SET
+                slug = %s, title = %s, date = %s, category = %s, summary = %s,
+                featured = %s, accent = %s, image = %s, image_alt = %s,
+                image_caption = %s, body = %s, status = 'published', sort_order = %s,
+                published_at = COALESCE(published_at, now()),
+                draft_data = NULL, draft_updated_at = NULL,
+                version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (
+                payload["slug"],
+                payload["title"],
+                payload["date"],
+                payload["category"],
+                payload["summary"],
+                bool(payload.get("featured", False)),
+                payload.get("accent", "pink"),
+                payload.get("image") or None,
+                payload.get("image_alt") or None,
+                payload.get("image_caption") or None,
+                Jsonb(payload.get("body", [])),
+                int(payload.get("sort_order", 0)),
+                news_id,
+                expected_version,
+            ),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _news_by_id(conn, news_id)
+        _revision(conn, "news", str(news_id), result, "publish", actor_id)
+        _bump_content_version(conn)
+    return result
+
+
+def archive_news(
+    news_id: int, expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE news SET status = 'archived', version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (news_id, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _news_by_id(conn, news_id)
+        _revision(conn, "news", str(news_id), result, "archive", actor_id)
+        _bump_content_version(conn)
+    return result
+
+
 def delete_news(news_id: int, expected_version: int, actor_id: uuid.UUID | None) -> bool:
     conn = db.get_db()
     with conn.transaction():
@@ -762,10 +1086,10 @@ def delete_news(news_id: int, expected_version: int, actor_id: uuid.UUID | None)
 
 def _team_by_id(conn, member_id: int) -> dict[str, Any] | None:
     row = conn.execute(
-        _select_sql(TEAM_COLUMNS, " FROM team_members m WHERE m.id = %s"),
+        _select_sql(TEAM_ADMIN_COLUMNS, " FROM team_members m WHERE m.id = %s"),
         (member_id,),
     ).fetchone()
-    return _team_row(row) if row else None
+    return _team_admin_row(row) if row else None
 
 
 def admin_team() -> list[dict[str, Any]]:
@@ -773,13 +1097,13 @@ def admin_team() -> list[dict[str, Any]]:
         db.get_db()
         .execute(
             _select_sql(
-                TEAM_COLUMNS,
+                TEAM_ADMIN_COLUMNS,
                 " FROM team_members m WHERE m.deleted_at IS NULL ORDER BY m.sort_order, m.id",
             )
         )
         .fetchall()
     )
-    return [_team_row(row) for row in rows]
+    return [_team_admin_row(row) for row in rows]
 
 
 def admin_team_member(member_id: int) -> dict[str, Any] | None:
@@ -787,14 +1111,14 @@ def admin_team_member(member_id: int) -> dict[str, Any] | None:
         db.get_db()
         .execute(
             _select_sql(
-                TEAM_COLUMNS,
+                TEAM_ADMIN_COLUMNS,
                 " FROM team_members m WHERE m.id = %s AND m.deleted_at IS NULL",
             ),
             (member_id,),
         )
         .fetchone()
     )
-    return _team_row(row) if row else None
+    return _team_admin_row(row) if row else None
 
 
 def _set_member_projects(conn, member_id: int, slugs: list[str]) -> None:
@@ -809,6 +1133,22 @@ def _set_member_projects(conn, member_id: int, slugs: list[str]) -> None:
         """,
         (member_id, slugs),
     )
+
+
+def _team_draft_data(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "slug": payload["slug"],
+        "name": payload["name"],
+        "role": payload["role"],
+        "grade": payload["grade"],
+        "initials": payload["initials"],
+        "avatar_url": payload.get("avatar_url", ""),
+        "accent": payload.get("accent", "pink"),
+        "bio": payload.get("bio", ""),
+        "skills": payload.get("skills", []),
+        "project_slugs": payload.get("project_slugs", []),
+        "sort_order": int(payload.get("sort_order", 0)),
+    }
 
 
 def create_team(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str, Any]:
@@ -854,6 +1194,7 @@ def update_team(
                 slug = %s, name = %s, role = %s, grade = %s, initials = %s,
                 avatar_url = %s,
                 accent = %s, bio = %s, skills = %s, status = %s, sort_order = %s,
+                draft_data = NULL, draft_updated_at = NULL,
                 version = version + 1
             WHERE id = %s AND version = %s AND deleted_at IS NULL
             RETURNING id
@@ -879,6 +1220,113 @@ def update_team(
         _set_member_projects(conn, member_id, payload.get("project_slugs", []))
         result = _team_by_id(conn, member_id)
         _revision(conn, "team_member", str(member_id), result, "update", actor_id)
+        _bump_content_version(conn)
+    return result
+
+
+def save_team_draft(
+    member_id: int, payload: dict[str, Any], expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE team_members SET
+                draft_data = %s,
+                draft_updated_at = now(),
+                version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (Jsonb(_team_draft_data(payload)), member_id, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _team_by_id(conn, member_id)
+        _revision(conn, "team_member", str(member_id), result, "draft", actor_id)
+    return result
+
+
+def discard_team_draft(
+    member_id: int, expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE team_members SET
+                draft_data = NULL,
+                draft_updated_at = NULL,
+                version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (member_id, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _team_by_id(conn, member_id)
+        _revision(conn, "team_member", str(member_id), result, "discard_draft", actor_id)
+    return result
+
+
+def publish_team(
+    member_id: int, payload: dict[str, Any], expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE team_members SET
+                slug = %s, name = %s, role = %s, grade = %s, initials = %s,
+                avatar_url = %s, accent = %s, bio = %s, skills = %s,
+                status = 'published', sort_order = %s,
+                draft_data = NULL, draft_updated_at = NULL,
+                version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (
+                payload["slug"],
+                payload["name"],
+                payload["role"],
+                payload["grade"],
+                payload["initials"],
+                payload.get("avatar_url", ""),
+                payload.get("accent", "pink"),
+                payload.get("bio", ""),
+                Jsonb(payload.get("skills", [])),
+                int(payload.get("sort_order", 0)),
+                member_id,
+                expected_version,
+            ),
+        ).fetchone()
+        if row is None:
+            return None
+        _set_member_projects(conn, member_id, payload.get("project_slugs", []))
+        result = _team_by_id(conn, member_id)
+        _revision(conn, "team_member", str(member_id), result, "publish", actor_id)
+        _bump_content_version(conn)
+    return result
+
+
+def archive_team(
+    member_id: int, expected_version: int, actor_id: uuid.UUID | None
+) -> dict[str, Any] | None:
+    conn = db.get_db()
+    with conn.transaction():
+        row = conn.execute(
+            """
+            UPDATE team_members SET status = 'archived', version = version + 1
+            WHERE id = %s AND version = %s AND deleted_at IS NULL
+            RETURNING id
+            """,
+            (member_id, expected_version),
+        ).fetchone()
+        if row is None:
+            return None
+        result = _team_by_id(conn, member_id)
+        _revision(conn, "team_member", str(member_id), result, "archive", actor_id)
         _bump_content_version(conn)
     return result
 

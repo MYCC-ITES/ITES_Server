@@ -25,7 +25,7 @@ function render(item) {
   const related = item.related || [];
   const cover = item.image
     ? `<figure class="article-figure">
-        <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.image_alt || item.title)}" loading="lazy" />
+        <img src="${escapeHtml(item.image)}"${item.image_srcset ? ` srcset="${escapeHtml(item.image_srcset)}" sizes="(max-width: 960px) 100vw, 760px"` : ''} alt="${escapeHtml(item.image_alt || item.title)}" loading="lazy" />
         ${item.image_caption ? `<figcaption>${escapeHtml(item.image_caption)}</figcaption>` : ''}
       </figure>`
     : '';

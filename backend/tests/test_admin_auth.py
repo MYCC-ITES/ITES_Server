@@ -15,8 +15,9 @@ from unittest import mock
 import cbor2
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
+from PIL import Image
 
-from backend import auth, create_app
+from backend import auth, create_app, media
 
 RP_ID = "localhost"
 ORIGIN = "http://localhost"
@@ -24,6 +25,20 @@ ORIGIN = "http://localhost"
 
 def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def image_bytes(
+    image_format: str = "PNG",
+    *,
+    size: tuple[int, int] = (600, 400),
+    color: tuple[int, int, int] = (30, 160, 190),
+    exif: Image.Exif | None = None,
+) -> bytes:
+    buffer = io.BytesIO()
+    image = Image.new("RGB", size, color)
+    options = {"exif": exif} if exif is not None else {}
+    image.save(buffer, format=image_format, **options)
+    return buffer.getvalue()
 
 
 class SoftwareAuthenticator:
@@ -286,6 +301,216 @@ class AdminAuthTestCase(unittest.TestCase):
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
+    def test_published_work_draft_stays_private_until_explicit_publish(self) -> None:
+        _authenticator, csrf = self._register()
+        slug = "test-http-published-draft"
+        payload = self._work_payload(slug, status="published", title="线上标题")
+        try:
+            created = self.client.post(
+                "/api/admin/works", json=payload, headers=self._headers(csrf)
+            )
+            self.assertEqual(created.status_code, 201, created.get_json())
+            item = created.get_json()["data"]
+            self.assertEqual(
+                self.client.get(f"/api/works/{slug}").get_json()["data"]["title"],
+                "线上标题",
+            )
+
+            draft_payload = {
+                **payload,
+                "title": "未发布草稿标题",
+                "featured": True,
+                "version": item["version"],
+                "action": "draft",
+            }
+            saved = self.client.put(
+                f"/api/admin/works/{item['id']}",
+                json=draft_payload,
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(saved.status_code, 200, saved.get_json())
+            saved_data = saved.get_json()["data"]
+            self.assertEqual(saved_data["title"], "未发布草稿标题")
+            self.assertEqual(saved_data["status"], "published")
+            self.assertTrue(saved_data["has_draft"])
+            self.assertTrue(saved_data["draft_updated_at"])
+            self.assertEqual(saved_data["updated_at"], item["updated_at"])
+
+            reloaded = self.client.get(
+                f"/api/admin/works/{item['id']}",
+                headers=self._headers(),
+            )
+            self.assertEqual(reloaded.status_code, 200, reloaded.get_json())
+            self.assertEqual(reloaded.get_json()["data"]["title"], "未发布草稿标题")
+
+            public = self.client.get(f"/api/works/{slug}")
+            self.assertEqual(public.status_code, 200, public.get_json())
+            self.assertEqual(public.get_json()["data"]["title"], "线上标题")
+            public_item = next(
+                row
+                for row in self.client.get("/api/works").get_json()["data"]["items"]
+                if row["slug"] == slug
+            )
+            self.assertFalse(public_item["featured"])
+
+            preview_token = self.client.post(
+                "/api/admin/preview-token",
+                json={"kind": "works", "id": item["id"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(preview_token.status_code, 200, preview_token.get_json())
+            token = preview_token.get_json()["data"]["url"].split("preview=", 1)[1]
+            preview = self.client.get(f"/api/preview/{token}")
+            self.assertEqual(preview.status_code, 200, preview.get_json())
+            self.assertEqual(preview.get_json()["data"]["title"], "未发布草稿标题")
+            self.assertEqual(
+                self.client.get(f"/works/{slug}?preview={token}").status_code,
+                200,
+            )
+
+            discarded = self.client.delete(
+                f"/api/admin/works/{item['id']}/draft",
+                json={"version": saved_data["version"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(discarded.status_code, 200, discarded.get_json())
+            discarded_data = discarded.get_json()["data"]
+            self.assertFalse(discarded_data["has_draft"])
+            self.assertEqual(discarded_data["title"], "线上标题")
+
+            saved_again = self.client.put(
+                f"/api/admin/works/{item['id']}",
+                json={
+                    **draft_payload,
+                    "version": discarded_data["version"],
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(saved_again.status_code, 200, saved_again.get_json())
+            published = self.client.put(
+                f"/api/admin/works/{item['id']}",
+                json={
+                    **payload,
+                    "title": "已发布新标题",
+                    "featured": True,
+                    "version": saved_again.get_json()["data"]["version"],
+                    "action": "publish",
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(published.status_code, 200, published.get_json())
+            published_data = published.get_json()["data"]
+            self.assertFalse(published_data["has_draft"])
+            self.assertEqual(published_data["status"], "published")
+            public = self.client.get(f"/api/works/{slug}")
+            self.assertEqual(public.status_code, 200, public.get_json())
+            self.assertEqual(public.get_json()["data"]["title"], "已发布新标题")
+            self.assertTrue(public.get_json()["data"]["featured"])
+
+            archived = self.client.put(
+                f"/api/admin/works/{item['id']}",
+                json={"version": published_data["version"], "action": "archive"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(archived.status_code, 200, archived.get_json())
+            self.assertEqual(archived.get_json()["data"]["status"], "archived")
+            self.assertEqual(self.client.get(f"/api/works/{slug}").status_code, 404)
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
+    def test_news_and_team_published_drafts_do_not_unpublish_content(self) -> None:
+        _authenticator, csrf = self._register()
+        news_slug = "test-http-news-draft"
+        member_slug = "test-http-team-draft"
+        news_payload = {
+            "slug": news_slug,
+            "title": "线上消息",
+            "date": "2026-12-20",
+            "category": "测试",
+            "summary": "用于验证消息草稿不会下架。",
+            "featured": False,
+            "accent": "pink",
+            "image": "",
+            "image_alt": "",
+            "image_caption": "",
+            "body": [],
+            "status": "published",
+            "sort_order": 99,
+        }
+        team_payload = {
+            "slug": member_slug,
+            "name": "线上成员",
+            "role": "测试角色",
+            "grade": "2026 级",
+            "initials": "TS",
+            "avatar_url": "",
+            "accent": "teal",
+            "bio": "用于验证成员草稿不会下架。",
+            "skills": ["测试"],
+            "project_slugs": [],
+            "status": "published",
+            "sort_order": 99,
+        }
+        try:
+            news = self.client.post(
+                "/api/admin/news", json=news_payload, headers=self._headers(csrf)
+            )
+            member = self.client.post(
+                "/api/admin/team", json=team_payload, headers=self._headers(csrf)
+            )
+            self.assertEqual(news.status_code, 201, news.get_json())
+            self.assertEqual(member.status_code, 201, member.get_json())
+            news_id = news.get_json()["data"]["id"]
+            member_id = member.get_json()["data"]["id"]
+
+            news_draft = self.client.put(
+                f"/api/admin/news/{news_id}",
+                json={**news_payload, "title": "未发布消息草稿", "version": 1, "action": "draft"},
+                headers=self._headers(csrf),
+            )
+            team_draft = self.client.put(
+                f"/api/admin/team/{member_id}",
+                json={**team_payload, "name": "未发布成员草稿", "version": 1, "action": "draft"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(news_draft.status_code, 200, news_draft.get_json())
+            self.assertEqual(team_draft.status_code, 200, team_draft.get_json())
+            self.assertTrue(news_draft.get_json()["data"]["has_draft"])
+            self.assertTrue(team_draft.get_json()["data"]["has_draft"])
+
+            public_news = self.client.get(f"/api/news/{news_slug}")
+            public_member = self.client.get(f"/api/team/{member_slug}")
+            self.assertEqual(public_news.status_code, 200, public_news.get_json())
+            self.assertEqual(public_member.status_code, 200, public_member.get_json())
+            self.assertEqual(public_news.get_json()["data"]["title"], "线上消息")
+            self.assertEqual(public_member.get_json()["data"]["name"], "线上成员")
+
+            news_published = self.client.put(
+                f"/api/admin/news/{news_id}",
+                json={**news_payload, "title": "已发布消息", "version": 2, "action": "publish"},
+                headers=self._headers(csrf),
+            )
+            team_published = self.client.put(
+                f"/api/admin/team/{member_id}",
+                json={**team_payload, "name": "已发布成员", "version": 2, "action": "publish"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(news_published.status_code, 200, news_published.get_json())
+            self.assertEqual(team_published.status_code, 200, team_published.get_json())
+            self.assertEqual(
+                self.client.get(f"/api/news/{news_slug}").get_json()["data"]["title"],
+                "已发布消息",
+            )
+            self.assertEqual(
+                self.client.get(f"/api/team/{member_slug}").get_json()["data"]["name"],
+                "已发布成员",
+            )
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM news WHERE slug = %s", (news_slug,))
+                conn.execute("DELETE FROM team_members WHERE slug = %s", (member_slug,))
 
     def test_rich_text_is_sanitized_and_preview_token_reads_draft(self) -> None:
         _authenticator, csrf = self._register()
@@ -754,66 +979,253 @@ class AdminAuthTestCase(unittest.TestCase):
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM messages WHERE id = %s", (message_id,))
 
+    def test_message_search_filters_and_bulk_actions(self) -> None:
+        _authenticator, csrf = self._register()
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                """
+                INSERT INTO messages (name, email, subject, message)
+                VALUES
+                    ('Alice', 'alice@example.com', '招新咨询', '想了解训练营安排。'),
+                    ('Bob', 'bob@example.com', '项目合作', '希望交流嵌入式项目。')
+                RETURNING id, name
+                """
+            ).fetchall()
+            archived_id = conn.execute(
+                """
+                INSERT INTO messages
+                    (name, email, subject, message, read_at, archived_at)
+                VALUES
+                    ('Carol', 'carol@example.com', '归档留言', '已经处理完成的留言。',
+                     now(), now())
+                RETURNING id
+                """
+            ).fetchone()["id"]
+        ids = [int(row["id"]) for row in rows]
+        by_name = {row["name"]: int(row["id"]) for row in rows}
+        alice_id, bob_id = by_name["Alice"], by_name["Bob"]
+
+        def listed(query: str) -> list[int]:
+            response = self.client.get(f"/api/admin/messages{query}", headers=self._headers())
+            self.assertEqual(response.status_code, 200, response.get_json())
+            return [int(item["id"]) for item in response.get_json()["data"]["items"]]
+
+        try:
+            self.assertEqual(listed("?status=unread"), [bob_id, alice_id])
+            self.assertEqual(listed("?q=Alice"), [alice_id])
+            self.assertEqual(listed("?q=%E5%90%88%E4%BD%9C"), [bob_id])
+            self.assertEqual(listed("?status=archived"), [archived_id])
+            invalid = self.client.get(
+                "/api/admin/messages?status=invalid",
+                headers=self._headers(),
+            )
+            self.assertEqual(invalid.status_code, 400)
+
+            marked = self.client.patch(
+                "/api/admin/messages/bulk",
+                json={"ids": [alice_id, bob_id], "read": True},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(marked.status_code, 200, marked.get_json())
+            self.assertEqual(marked.get_json()["data"]["updated"], 2)
+            self.assertEqual(listed("?status=read"), [bob_id, alice_id])
+            self.assertEqual(listed("?status=unread"), [])
+
+            archived = self.client.patch(
+                "/api/admin/messages/bulk",
+                json={"ids": [alice_id, bob_id], "archived": True},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(archived.status_code, 200, archived.get_json())
+            self.assertEqual(set(listed("?status=archived")), {alice_id, bob_id, archived_id})
+            self.assertNotIn(alice_id, listed("?status=inbox"))
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM messages WHERE id = ANY(%s)", (ids + [archived_id],))
+
     def test_upload_image_role_and_validation(self) -> None:
         _authenticator, csrf = self._register()
-        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
-        upload = self.client.post(
-            "/api/admin/uploads",
-            data={"file": (io.BytesIO(png), "avatar.png")},
-            headers=self._headers(csrf),
-            content_type="multipart/form-data",
-        )
-        self.assertEqual(upload.status_code, 200, upload.get_json())
-        url = upload.get_json()["data"]["url"]
-        self.assertTrue(url.startswith("/uploads/"))
-        stored = Path(self.app.instance_path) / "uploads" / url.rsplit("/", 1)[-1]
-        self.assertTrue(stored.is_file())
-        stored.unlink(missing_ok=True)
-
-        invalid = self.client.post(
-            "/api/admin/uploads",
-            data={"file": (io.BytesIO(b"not an image"), "avatar.txt")},
-            headers=self._headers(csrf),
-            content_type="multipart/form-data",
-        )
-        self.assertEqual(invalid.status_code, 400)
-
-        viewer_id = uuid.uuid4()
-        viewer_token = "viewer-session-token"
-        viewer_csrf = "viewer-csrf-token"
-        with self.pool.connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO admins (id, handle, display_name, role)
-                VALUES (%s, 'viewer', 'Viewer', 'viewer')
-                """,
-                (viewer_id,),
+        png = image_bytes("PNG")
+        digest = hashlib.sha256(png).hexdigest()
+        work_slug = "test-http-media-srcset"
+        try:
+            upload = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(png), "avatar.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
             )
-            conn.execute(
-                """
-                INSERT INTO admin_sessions
-                    (admin_id, token_hash, csrf_token, idle_expires_at, absolute_expires_at)
-                VALUES (%s, %s, %s, now() + interval '1 hour', now() + interval '1 hour')
-                """,
-                (viewer_id, auth.hash_token(viewer_token), viewer_csrf),
-            )
+            self.assertEqual(upload.status_code, 200, upload.get_json())
+            result = upload.get_json()["data"]
+            url = result["url"]
+            self.assertTrue(url.endswith(f"{digest}.webp"))
+            self.assertEqual(result["mime"], "image/webp")
+            self.assertEqual((result["width"], result["height"]), (600, 400))
+            self.assertIn("sm", result["variants"])
+            self.assertNotIn("md", result["variants"])
+            self.assertIn("480w", result["srcset"])
+            stored = Path(self.app.instance_path) / "uploads" / result["filename"]
+            self.assertTrue(stored.is_file())
+            with Image.open(stored) as image:
+                self.assertEqual(image.format, "WEBP")
+                self.assertEqual(image.size, (600, 400))
 
-        viewer_client = self.app.test_client()
-        viewer_client.set_cookie("admin_session", viewer_token)
-        forbidden = viewer_client.post(
-            "/api/admin/uploads",
-            data={"file": (io.BytesIO(png), "avatar.png")},
-            headers={
-                "Origin": ORIGIN,
-                "X-CSRF-Token": viewer_csrf,
-            },
-            content_type="multipart/form-data",
-        )
-        self.assertEqual(forbidden.status_code, 403, forbidden.get_json())
+            duplicate = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(png), "renamed.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(duplicate.status_code, 200, duplicate.get_json())
+            self.assertTrue(duplicate.get_json()["data"]["deduplicated"])
+            self.assertEqual(duplicate.get_json()["data"]["url"], url)
+            with self.pool.connection() as conn:
+                count = conn.execute(
+                    "SELECT count(*) AS n FROM media WHERE sha256 = %s",
+                    (digest,),
+                ).fetchone()["n"]
+            self.assertEqual(count, 1)
+
+            work = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(
+                    work_slug,
+                    status="published",
+                    cover_image=url,
+                ),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(work.status_code, 201, work.get_json())
+            public_item = next(
+                item
+                for item in self.client.get("/api/works").get_json()["data"]["items"]
+                if item["slug"] == work_slug
+            )
+            self.assertIn("480w", public_item["cover_image_srcset"])
+
+            invalid = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(b"not an image"), "avatar.txt")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(invalid.status_code, 400)
+
+            viewer_id = uuid.uuid4()
+            viewer_token = "viewer-session-token"
+            viewer_csrf = "viewer-csrf-token"
+            with self.pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO admins (id, handle, display_name, role)
+                    VALUES (%s, 'viewer', 'Viewer', 'viewer')
+                    """,
+                    (viewer_id,),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO admin_sessions
+                        (admin_id, token_hash, csrf_token, idle_expires_at, absolute_expires_at)
+                    VALUES (%s, %s, %s, now() + interval '1 hour', now() + interval '1 hour')
+                    """,
+                    (viewer_id, auth.hash_token(viewer_token), viewer_csrf),
+                )
+
+            viewer_client = self.app.test_client()
+            viewer_client.set_cookie("admin_session", viewer_token)
+            forbidden = viewer_client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(png), "avatar.png")},
+                headers={
+                    "Origin": ORIGIN,
+                    "X-CSRF-Token": viewer_csrf,
+                },
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(forbidden.status_code, 403, forbidden.get_json())
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (work_slug,))
+                conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
+
+    def test_upload_strips_metadata_and_generates_responsive_variants(self) -> None:
+        _authenticator, csrf = self._register()
+        exif = Image.Exif()
+        exif[0x013B] = "ITES Private Author"
+        jpeg = image_bytes("JPEG", size=(1600, 900), exif=exif)
+        digest = hashlib.sha256(jpeg).hexdigest()
+        try:
+            response = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(jpeg), "private-photo.jpg")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(response.status_code, 200, response.get_json())
+            result = response.get_json()["data"]
+            self.assertEqual((result["width"], result["height"]), (1600, 900))
+            self.assertEqual(set(result["variants"]), {"sm", "md"})
+            self.assertIn("1280w", result["srcset"])
+            self.assertIn("480w", result["srcset"])
+            with Image.open(Path(self.app.instance_path) / "uploads" / result["filename"]) as image:
+                self.assertEqual(image.format, "WEBP")
+                self.assertNotIn("exif", image.info)
+                self.assertEqual(dict(image.getexif()), {})
+            with self.pool.connection() as conn:
+                row = conn.execute(
+                    """
+                    SELECT source_mime, source_bytes, original_name, variants
+                    FROM media WHERE sha256 = %s
+                    """,
+                    (digest,),
+                ).fetchone()
+            self.assertEqual(row["source_mime"], "image/jpeg")
+            self.assertEqual(row["source_bytes"], len(jpeg))
+            self.assertEqual(row["original_name"], "private-photo.jpg")
+            self.assertEqual(set(row["variants"]), {"sm", "md"})
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
+
+    def test_orphan_media_cleanup_previews_then_deletes(self) -> None:
+        _authenticator, csrf = self._register()
+        png = image_bytes("PNG", size=(520, 320), color=(220, 90, 40))
+        digest = hashlib.sha256(png).hexdigest()
+        try:
+            response = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(png), "orphan.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(response.status_code, 200, response.get_json())
+            result = response.get_json()["data"]
+            with self.pool.connection() as conn:
+                conn.execute(
+                    """
+                    UPDATE media SET created_at = now() - interval '2 days'
+                    WHERE sha256 = %s
+                    """,
+                    (digest,),
+                )
+            with self.app.app_context():
+                preview = media.cleanup_orphans(grace_hours=24, dry_run=True)
+                self.assertGreaterEqual(preview["removed"], 1)
+                self.assertTrue(
+                    (Path(self.app.instance_path) / "uploads" / result["filename"]).is_file()
+                )
+                deleted = media.cleanup_orphans(grace_hours=24, dry_run=False)
+                self.assertGreaterEqual(deleted["removed"], 1)
+            self.assertFalse(
+                (Path(self.app.instance_path) / "uploads" / result["filename"]).exists()
+            )
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
 
     def test_upload_write_failure_is_reported(self) -> None:
         _authenticator, csrf = self._register()
-        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+        png = image_bytes("PNG")
         with mock.patch("pathlib.Path.mkdir", side_effect=PermissionError("read-only")):
             response = self.client.post(
                 "/api/admin/uploads",

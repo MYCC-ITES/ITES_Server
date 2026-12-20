@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.routing import PathConverter, ValidationError
 
-from . import auth, content_repo, db
+from . import auth, content_repo, db, media, notifications
 from .admin_api import admin_bp
 from .api import api_bp
 from .auth import admin_cli
@@ -108,6 +108,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         SESSION_COOKIE_SECURE=secure_cookie,
         ADMIN_COOKIE_NAME=os.environ.get("ADMIN_COOKIE_NAME", "")
         or ("__Host-admin_session" if secure_cookie else "admin_session"),
+        SMTP_HOST=os.environ.get("SMTP_HOST", ""),
+        SMTP_PORT=int(os.environ.get("SMTP_PORT", "0") or 0),
+        SMTP_SECURITY=os.environ.get("SMTP_SECURITY", "starttls"),
+        SMTP_USERNAME=os.environ.get("SMTP_USERNAME", ""),
+        SMTP_PASSWORD=os.environ.get("SMTP_PASSWORD", ""),
+        SMTP_FROM=os.environ.get("SMTP_FROM", ""),
+        SMTP_TIMEOUT=int(os.environ.get("SMTP_TIMEOUT", "10") or 10),
+        CONTACT_NOTIFY_TO=os.environ.get("CONTACT_NOTIFY_TO", ""),
     )
     if test_config:
         app.config.update(test_config)
@@ -130,7 +138,9 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.logger.info("instance path: %s", instance_dir)
 
     db.init_app(app)
+    notifications.init_app(app)
     app.cli.add_command(admin_cli)
+    media.register_cli(app)
 
     app.url_map.converters["staticpath"] = StaticPathConverter
 
@@ -185,9 +195,11 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.get("/uploads/<path:filename>")
     def uploads(filename: str):
-        return send_from_directory(
-            str(Path(app.instance_path) / "uploads"), filename, max_age=604800
+        response = send_from_directory(
+            str(Path(app.instance_path) / "uploads"), filename, max_age=31536000
         )
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
     @app.get("/robots.txt")
     def robots():
