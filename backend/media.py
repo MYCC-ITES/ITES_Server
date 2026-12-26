@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import os
 import re
@@ -401,6 +402,50 @@ def referenced_media(conn) -> set[str]:
     ).fetchall()
     referenced.update(str(row["filename"]) for row in rows if row["filename"])
     return referenced
+
+
+def lock_media_references(conn, *payloads: Any) -> None:
+    """Lock all managed media rows referenced by content updates.
+
+    Content stores media URLs as text, so there is no foreign key to serialize
+    writers against ``delete_media``. Acquiring ``FOR SHARE`` on every
+    referenced media row closes that gap: deletion takes ``FOR UPDATE`` on the
+    same row. If deletion wins, the row is gone here and the content save is
+    rejected instead of committing a dangling URL.
+    """
+    filenames: set[str] = set()
+    for payload in payloads:
+        if payload is None:
+            continue
+        text = json.dumps(payload, ensure_ascii=False, default=str)
+        filenames.update(name for name in _REFERENCE_RE.findall(text) if is_content_addressed(name))
+    if not filenames:
+        return
+    requested = sorted(filenames)
+    rows = conn.execute(
+        """
+        SELECT id, filename, variants
+        FROM media
+        WHERE filename = ANY(%s)
+           OR EXISTS (
+               SELECT 1
+               FROM jsonb_each(variants) AS variant
+               WHERE variant.value->>'filename' = ANY(%s)
+           )
+        ORDER BY id
+        FOR SHARE
+        """,
+        (requested, requested),
+    ).fetchall()
+    found: set[str] = set()
+    for row in rows:
+        found.update(media_filenames(row))
+    if filenames - found:
+        raise MediaError(
+            "media_missing",
+            "引用的图片已被删除，请重新上传后再保存",
+            409,
+        )
 
 
 def remove_media_files(row) -> tuple[list[str], list[str], int]:

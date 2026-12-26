@@ -1399,6 +1399,8 @@ def _content_audit(action: str, entity: str, entity_id: str) -> None:
 def _content_error(exc: Exception):
     if isinstance(exc, UniqueViolation):
         return fail("slug_exists", "slug 已存在", 409)
+    if isinstance(exc, media.MediaError):
+        return _fail_from(auth.AuthError(exc.code, exc.message, exc.status))
     if isinstance(exc, auth.AuthError):
         return _fail_from(exc)
     current_app.logger.exception("content operation failed")
@@ -1834,7 +1836,12 @@ def admin_hero_update(page_key: str):
         selected: dict | None = None
         if media_id is not None:
             row = conn.execute(
-                f"SELECT {repo.MEDIA_COLUMNS} FROM media m WHERE m.id = %s",
+                """
+                SELECT m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
+                       m.sha256, m.source_mime, m.source_bytes, m.variants, m.created_at
+                FROM media m
+                WHERE m.id = %s
+                """,
                 (media_id,),
             ).fetchone()
             if row is None:

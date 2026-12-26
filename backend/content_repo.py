@@ -14,10 +14,6 @@ from . import content, db, media
 HERO_PAGE_KEYS = ("home", "news", "works", "about", "team")
 DEFAULT_HERO_MASK_WIDTH = 68
 DEFAULT_HERO_ZOOM = 116
-MEDIA_COLUMNS = """
-    m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
-    m.sha256, m.source_mime, m.source_bytes, m.variants, m.created_at
-"""
 
 # 固定列清单：查询中只通过 psycopg.sql.SQL() 组合，绝不接收用户输入。
 WORK_COLUMNS = """
@@ -622,6 +618,7 @@ def _bump_content_version(conn) -> None:
 def create_work(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str, Any]:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             INSERT INTO works
@@ -661,6 +658,7 @@ def update_work(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             UPDATE works SET
@@ -706,6 +704,7 @@ def save_work_draft(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             UPDATE works SET
@@ -752,6 +751,7 @@ def publish_work(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             UPDATE works SET
@@ -887,6 +887,7 @@ def _news_draft_data(payload: dict[str, Any]) -> dict[str, Any]:
 def create_news(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str, Any]:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             INSERT INTO news
@@ -925,6 +926,7 @@ def update_news(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             UPDATE news SET
@@ -969,6 +971,7 @@ def save_news_draft(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             UPDATE news SET
@@ -1015,6 +1018,7 @@ def publish_news(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             UPDATE news SET
@@ -1162,6 +1166,7 @@ def _team_draft_data(payload: dict[str, Any]) -> dict[str, Any]:
 def create_team(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str, Any]:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             INSERT INTO team_members
@@ -1196,6 +1201,7 @@ def update_team(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             UPDATE team_members SET
@@ -1237,6 +1243,7 @@ def save_team_draft(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             UPDATE team_members SET
@@ -1283,6 +1290,7 @@ def publish_team(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, payload)
         row = conn.execute(
             """
             UPDATE team_members SET
@@ -1420,6 +1428,7 @@ def update_page(
     """Publish page data directly (legacy/admin convenience path)."""
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, data)
         row = conn.execute(
             """
             UPDATE pages SET
@@ -1442,6 +1451,7 @@ def save_page_draft(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, data)
         row = conn.execute(
             """
             UPDATE pages SET
@@ -1462,6 +1472,7 @@ def publish_page(
 ) -> dict[str, Any] | None:
     conn = db.get_db()
     with conn.transaction():
+        media.lock_media_references(conn, data)
         row = conn.execute(
             """
             UPDATE pages SET
@@ -1506,9 +1517,10 @@ def hero_payloads() -> dict[str, dict[str, Any]]:
     rows = (
         db.get_db()
         .execute(
-            f"""
+            """
             SELECT h.page_key, h.media_id, h.position_x, h.position_y, h.mask_width, h.zoom,
-                   {MEDIA_COLUMNS}
+                   m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
+                   m.sha256, m.source_mime, m.source_bytes, m.variants, m.created_at
             FROM page_heroes h
             LEFT JOIN media m ON m.id = h.media_id
             """
@@ -1549,8 +1561,9 @@ def hero_payloads() -> dict[str, dict[str, Any]]:
 def admin_gallery_payload(limit: int) -> dict[str, Any]:
     conn = db.get_db()
     rows = conn.execute(
-        f"""
-        SELECT {MEDIA_COLUMNS}
+        """
+        SELECT m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
+               m.sha256, m.source_mime, m.source_bytes, m.variants, m.created_at
         FROM media m
         ORDER BY m.created_at DESC, m.id DESC
         """

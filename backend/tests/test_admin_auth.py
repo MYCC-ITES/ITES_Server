@@ -1544,6 +1544,79 @@ class AdminAuthTestCase(unittest.TestCase):
                     missing_ok=True
                 )
 
+    def test_content_save_rejects_deleted_media_reference(self) -> None:
+        _authenticator, csrf = self._register()
+        raw = image_bytes("PNG", size=(500, 320), color=(90, 120, 200))
+        digest = hashlib.sha256(raw).hexdigest()
+        work_slug = "test-media-reference-lock"
+        stale_slug = "test-media-reference-stale"
+        uploaded = None
+        created_id = None
+        try:
+            response = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(raw), "reference-lock.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(response.status_code, 200, response.get_json())
+            uploaded = response.get_json()["data"]
+
+            draft = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(
+                    work_slug,
+                    status="draft",
+                    cover_image=uploaded["variants"]["sm"],
+                ),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(draft.status_code, 201, draft.get_json())
+            work_data = draft.get_json()["data"]
+            created_id = work_data["id"]
+
+            protected = self.client.delete(
+                f"/api/admin/gallery/{uploaded['id']}",
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(protected.status_code, 409, protected.get_json())
+            self.assertEqual(protected.get_json()["error"]["code"], "media_in_use")
+
+            deleted_work = self.client.delete(
+                f"/api/admin/works/{created_id}",
+                json={"version": work_data["version"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(deleted_work.status_code, 200, deleted_work.get_json())
+            created_id = None
+
+            deleted_media = self.client.delete(
+                f"/api/admin/gallery/{uploaded['id']}",
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(deleted_media.status_code, 200, deleted_media.get_json())
+
+            stale = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(
+                    stale_slug,
+                    status="draft",
+                    cover_image=uploaded["url"],
+                ),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(stale.status_code, 409, stale.get_json())
+            self.assertEqual(stale.get_json()["error"]["code"], "media_missing")
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = ANY(%s)", ([work_slug, stale_slug],))
+                conn.execute("DELETE FROM page_heroes")
+                conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
+            if uploaded is not None:
+                (Path(self.app.instance_path) / "uploads" / uploaded["filename"]).unlink(
+                    missing_ok=True
+                )
+
     def test_upload_strips_metadata_and_generates_responsive_variants(self) -> None:
         _authenticator, csrf = self._register()
         exif = Image.Exif()
