@@ -18,7 +18,8 @@ DEFAULT_HERO_ZOOM = 116
 # 固定列清单：查询中只通过 psycopg.sql.SQL() 组合，绝不接收用户输入。
 WORK_COLUMNS = """
     w.id, w.slug, w.title, w.summary, w.year, w.featured, w.cover, w.cover_image,
-    w.accent, w.body, w.meta, w.results, w.status, w.sort_order, w.version,
+    w.gallery, w.plan, w.plans, w.accent, w.body, w.meta, w.results, w.status,
+    w.sort_order, w.version,
     w.published_at, w.deleted_at, w.created_at, w.updated_at,
     COALESCE((
         SELECT array_agg(t.name::text ORDER BY t.name)
@@ -63,6 +64,14 @@ def _iso(value: Any) -> Any:
 
 
 def _work_row(row) -> dict[str, Any]:
+    legacy_plan = row["plan"] if isinstance(row["plan"], dict) else {}
+    plans = (
+        [entry for entry in row["plans"] if isinstance(entry, dict)]
+        if isinstance(row["plans"], list)
+        else []
+    )
+    if not plans and legacy_plan:
+        plans = [legacy_plan]
     return {
         "id": row["id"],
         "slug": row["slug"],
@@ -73,6 +82,9 @@ def _work_row(row) -> dict[str, Any]:
         "featured": bool(row["featured"]),
         "cover": row["cover"],
         "cover_image": row["cover_image"] or "",
+        "gallery": row["gallery"] if isinstance(row["gallery"], list) else [],
+        "plan": plans[0] if plans else legacy_plan,
+        "plans": plans,
         "accent": row["accent"],
         "body": row["body"],
         "meta": row["meta"],
@@ -174,6 +186,56 @@ def _srcset_for(url: str) -> str:
     if not url:
         return ""
     return media.srcset_map(db.get_db(), [url]).get(url, "")
+
+
+def _gallery_with_srcsets(gallery: Any) -> list[dict[str, Any]]:
+    if not isinstance(gallery, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for entry in gallery:
+        if not isinstance(entry, dict):
+            continue
+        url = str(entry.get("url") or "").strip()
+        if not url:
+            continue
+        items.append(
+            {
+                "url": url,
+                "alt": str(entry.get("alt") or "").strip(),
+                "caption": str(entry.get("caption") or "").strip(),
+                "srcset": "",
+            }
+        )
+    mapping = media.srcset_map(db.get_db(), [item["url"] for item in items])
+    for item in items:
+        item["srcset"] = mapping.get(item["url"], "")
+    return items
+
+
+def _public_plan(plan: Any) -> dict[str, Any]:
+    if not isinstance(plan, dict):
+        return {}
+    url = str(plan.get("url") or "").strip()
+    filename = str(plan.get("filename") or "").strip()
+    if not url or not filename:
+        return {}
+    return {
+        "title": str(plan.get("title") or "项目计划书").strip(),
+        "description": str(plan.get("description") or "").strip(),
+        "url": url,
+        "filename": filename,
+        "original_name": str(plan.get("original_name") or filename).strip(),
+        "mime": "application/pdf",
+        "bytes": max(0, int(plan.get("bytes") or 0)),
+        "download_url": f"/api/work-files/{filename}",
+    }
+
+
+def _public_plans(plans: Any) -> list[dict[str, Any]]:
+    if not isinstance(plans, list):
+        return []
+    result = [_public_plan(entry) for entry in plans]
+    return [entry for entry in result if entry]
 
 
 def work_summary(work: dict[str, Any]) -> dict[str, Any]:
@@ -279,6 +341,7 @@ def work_detail(slug: str) -> dict[str, Any] | None:
         scored.append((score, other))
     scored.sort(key=lambda pair: pair[0], reverse=True)
     related = [work_summary(other) for _, other in scored[:2]]
+    plans = _public_plans(current.get("plans", []))
     return {
         "slug": current["slug"],
         "title": current["title"],
@@ -289,6 +352,9 @@ def work_detail(slug: str) -> dict[str, Any] | None:
         "cover": current["cover"],
         "cover_image": current.get("cover_image", ""),
         "cover_image_srcset": current.get("cover_image_srcset", ""),
+        "gallery": _gallery_with_srcsets(current.get("gallery", [])),
+        "plan": plans[0] if plans else {},
+        "plans": plans,
         "accent": current["accent"],
         "meta": current["meta"],
         "body": current["body"],
@@ -430,6 +496,7 @@ def _work_detail_from(item: dict[str, Any]) -> dict[str, Any]:
         score = len(set(other["tags"]) & set(item["tags"]))
         scored.append((score, other))
     scored.sort(key=lambda pair: pair[0], reverse=True)
+    plans = _public_plans(item.get("plans", []))
     return {
         "slug": item["slug"],
         "title": item["title"],
@@ -441,6 +508,9 @@ def _work_detail_from(item: dict[str, Any]) -> dict[str, Any]:
         "cover_image": item.get("cover_image", ""),
         "cover_image_srcset": item.get("cover_image_srcset")
         or _srcset_for(item.get("cover_image", "")),
+        "gallery": _gallery_with_srcsets(item.get("gallery", [])),
+        "plan": plans[0] if plans else {},
+        "plans": plans,
         "accent": item["accent"],
         "meta": item["meta"],
         "body": item["body"],
@@ -582,6 +652,9 @@ def _set_work_tags(conn, work_id: int, tags: list[str]) -> None:
 
 
 def _work_draft_data(payload: dict[str, Any]) -> dict[str, Any]:
+    plans = payload.get("plans", [])
+    if not isinstance(plans, list):
+        plans = []
     return {
         "slug": payload["slug"],
         "title": payload["title"],
@@ -590,6 +663,9 @@ def _work_draft_data(payload: dict[str, Any]) -> dict[str, Any]:
         "featured": bool(payload.get("featured", False)),
         "cover": payload.get("cover", "grid"),
         "cover_image": payload.get("cover_image", ""),
+        "gallery": payload.get("gallery", []),
+        "plan": plans[0] if plans else payload.get("plan", {}),
+        "plans": plans,
         "accent": payload.get("accent", "pink"),
         "body": payload.get("body", []),
         "meta": payload.get("meta", []),
@@ -622,9 +698,9 @@ def create_work(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str
         row = conn.execute(
             """
             INSERT INTO works
-                (slug, title, summary, year, featured, cover, cover_image, accent,
-                 body, meta, results, status, sort_order, published_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                (slug, title, summary, year, featured, cover, cover_image, gallery, plan, plans,
+                 accent, body, meta, results, status, sort_order, published_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                     CASE WHEN %s = 'published' THEN now() END)
             RETURNING id
             """,
@@ -636,6 +712,9 @@ def create_work(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str
                 bool(payload.get("featured", False)),
                 payload.get("cover", "grid"),
                 payload.get("cover_image", ""),
+                Jsonb(payload.get("gallery", [])),
+                Jsonb(payload.get("plan", {})),
+                Jsonb(payload.get("plans", [])),
                 payload.get("accent", "pink"),
                 Jsonb(payload.get("body", [])),
                 Jsonb(payload.get("meta", [])),
@@ -663,7 +742,8 @@ def update_work(
             """
             UPDATE works SET
                 slug = %s, title = %s, summary = %s, year = %s, featured = %s,
-                cover = %s, cover_image = %s, accent = %s, body = %s, meta = %s, results = %s,
+                cover = %s, cover_image = %s, gallery = %s, plan = %s, plans = %s,
+                accent = %s, body = %s, meta = %s, results = %s,
                 status = %s, sort_order = %s,
                 published_at = CASE WHEN %s = 'published' THEN COALESCE(published_at, now()) ELSE published_at END,
                 draft_data = NULL, draft_updated_at = NULL,
@@ -679,6 +759,9 @@ def update_work(
                 bool(payload.get("featured", False)),
                 payload.get("cover", "grid"),
                 payload.get("cover_image", ""),
+                Jsonb(payload.get("gallery", [])),
+                Jsonb(payload.get("plan", {})),
+                Jsonb(payload.get("plans", [])),
                 payload.get("accent", "pink"),
                 Jsonb(payload.get("body", [])),
                 Jsonb(payload.get("meta", [])),
@@ -756,7 +839,8 @@ def publish_work(
             """
             UPDATE works SET
                 slug = %s, title = %s, summary = %s, year = %s, featured = %s,
-                cover = %s, cover_image = %s, accent = %s, body = %s, meta = %s, results = %s,
+                cover = %s, cover_image = %s, gallery = %s, plan = %s, plans = %s,
+                accent = %s, body = %s, meta = %s, results = %s,
                 status = 'published', sort_order = %s,
                 published_at = COALESCE(published_at, now()),
                 draft_data = NULL, draft_updated_at = NULL,
@@ -772,6 +856,9 @@ def publish_work(
                 bool(payload.get("featured", False)),
                 payload.get("cover", "grid"),
                 payload.get("cover_image", ""),
+                Jsonb(payload.get("gallery", [])),
+                Jsonb(payload.get("plan", {})),
+                Jsonb(payload.get("plans", [])),
                 payload.get("accent", "pink"),
                 Jsonb(payload.get("body", [])),
                 Jsonb(payload.get("meta", [])),
@@ -1520,9 +1607,9 @@ def hero_payloads() -> dict[str, dict[str, Any]]:
             """
             SELECT h.page_key, h.media_id, h.position_x, h.position_y, h.mask_width, h.zoom,
                    m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
-                   m.sha256, m.source_mime, m.source_bytes, m.variants, m.created_at
+                   m.sha256, m.source_mime, m.source_bytes, m.variants, m.kind, m.created_at
             FROM page_heroes h
-            LEFT JOIN media m ON m.id = h.media_id
+            LEFT JOIN media m ON m.id = h.media_id AND m.kind = 'image'
             """
         )
         .fetchall()
@@ -1563,8 +1650,9 @@ def admin_gallery_payload(limit: int) -> dict[str, Any]:
     rows = conn.execute(
         """
         SELECT m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
-               m.sha256, m.source_mime, m.source_bytes, m.variants, m.created_at
+               m.sha256, m.source_mime, m.source_bytes, m.variants, m.kind, m.created_at
         FROM media m
+        WHERE m.kind = 'image'
         ORDER BY m.created_at DESC, m.id DESC
         """
     ).fetchall()

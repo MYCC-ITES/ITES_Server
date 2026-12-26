@@ -259,6 +259,9 @@ class AdminAuthTestCase(unittest.TestCase):
             "featured": False,
             "cover": "grid",
             "cover_image": "",
+            "gallery": [],
+            "plan": {},
+            "plans": [],
             "accent": "teal",
             "body": [],
             "meta": [],
@@ -823,6 +826,9 @@ class AdminAuthTestCase(unittest.TestCase):
             "featured": False,
             "cover": "grid",
             "cover_image": "",
+            "gallery": [],
+            "plan": {},
+            "plans": [],
             "accent": "teal",
             "body": [],
             "meta": [],
@@ -1264,6 +1270,183 @@ class AdminAuthTestCase(unittest.TestCase):
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = %s", (work_slug,))
                 conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
+
+    def test_work_gallery_and_plan_upload_publish_download(self) -> None:
+        _authenticator, csrf = self._register()
+        image_raw = image_bytes("PNG", size=(520, 320), color=(80, 150, 210))
+        pdf_raw = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+        pdf_raw_2 = b"%PDF-1.5\n2 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+        image_digest = hashlib.sha256(image_raw).hexdigest()
+        pdf_digest = hashlib.sha256(pdf_raw).hexdigest()
+        pdf_digest_2 = hashlib.sha256(pdf_raw_2).hexdigest()
+        slug = "test-http-work-gallery-plan"
+        try:
+            image_upload = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(image_raw), "gallery.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(image_upload.status_code, 200, image_upload.get_json())
+            image = image_upload.get_json()["data"]
+
+            invalid_plan = self.client.post(
+                "/api/admin/work-plan",
+                data={"file": (io.BytesIO(b"not a pdf"), "plan.txt")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(invalid_plan.status_code, 400)
+            self.assertEqual(invalid_plan.get_json()["error"]["code"], "invalid_file")
+
+            plan_upload = self.client.post(
+                "/api/admin/work-plan",
+                data={"file": (io.BytesIO(pdf_raw), "项目计划书.pdf")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(plan_upload.status_code, 200, plan_upload.get_json())
+            plan_file = plan_upload.get_json()["data"]
+            self.assertEqual(plan_file["kind"], "document")
+            self.assertEqual(plan_file["mime"], "application/pdf")
+            self.assertTrue(plan_file["url"].endswith(f"{pdf_digest}.pdf"))
+            self.assertEqual(
+                plan_file["download_url"],
+                f"/api/work-files/{pdf_digest}.pdf",
+            )
+
+            duplicate = self.client.post(
+                "/api/admin/work-plan",
+                data={"file": (io.BytesIO(pdf_raw), "计划书副本.pdf")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(duplicate.status_code, 200, duplicate.get_json())
+            self.assertTrue(duplicate.get_json()["data"]["deduplicated"])
+
+            plan_upload_2 = self.client.post(
+                "/api/admin/work-plan",
+                data={"file": (io.BytesIO(pdf_raw_2), "项目实施计划.pdf")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(plan_upload_2.status_code, 200, plan_upload_2.get_json())
+            plan_file_2 = plan_upload_2.get_json()["data"]
+            self.assertTrue(plan_file_2["url"].endswith(f"{pdf_digest_2}.pdf"))
+
+            first_plan = {
+                "url": plan_file["url"],
+                "filename": plan_file["filename"],
+                "original_name": plan_file["original_name"],
+                "mime": plan_file["mime"],
+                "bytes": plan_file["bytes"],
+                "title": "项目总体计划书",
+                "description": "包含项目背景、技术路线、成员分工与实施进度。",
+            }
+            second_plan = {
+                "url": plan_file_2["url"],
+                "filename": plan_file_2["filename"],
+                "original_name": plan_file_2["original_name"],
+                "mime": plan_file_2["mime"],
+                "bytes": plan_file_2["bytes"],
+                "title": "项目实施计划",
+                "description": "包含阶段目标、人员安排与验收节点。",
+            }
+
+            too_many = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(
+                    slug,
+                    gallery=[
+                        {"url": image["url"], "alt": f"图 {index}", "caption": ""}
+                        for index in range(13)
+                    ],
+                ),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(too_many.status_code, 400)
+
+            unsafe = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(
+                    slug,
+                    gallery=[{"url": "javascript:alert(1)", "alt": "", "caption": ""}],
+                ),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(unsafe.status_code, 400)
+
+            too_many_plans = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(slug, plans=[first_plan] * 13),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(too_many_plans.status_code, 400)
+
+            payload = self._work_payload(
+                slug,
+                gallery=[
+                    {
+                        "url": image["url"],
+                        "alt": "智能车在实验室赛道中调试",
+                        "caption": "实验室调试现场",
+                    }
+                ],
+                plan=first_plan,
+                plans=[first_plan, second_plan],
+            )
+            created = self.client.post(
+                "/api/admin/works",
+                json=payload,
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(created.status_code, 201, created.get_json())
+            work = created.get_json()["data"]
+            self.assertEqual(work["gallery"][0]["url"], image["url"])
+            self.assertEqual(work["plan"]["url"], plan_file["url"])
+            self.assertEqual(len(work["plans"]), 2)
+            self.assertEqual(work["plans"][1]["title"], "项目实施计划")
+            self.assertEqual(self.client.get(f"/api/works/{slug}").status_code, 404)
+
+            published = self.client.put(
+                f"/api/admin/works/{work['id']}",
+                json={**payload, "action": "publish", "version": work["version"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(published.status_code, 200, published.get_json())
+
+            public = self.client.get(f"/api/works/{slug}")
+            self.assertEqual(public.status_code, 200, public.get_json())
+            public_data = public.get_json()["data"]
+            self.assertEqual(public_data["gallery"][0]["caption"], "实验室调试现场")
+            self.assertIn("480w", public_data["gallery"][0]["srcset"])
+            self.assertEqual(public_data["plan"]["title"], "项目总体计划书")
+            self.assertEqual(public_data["plans"][0]["download_url"], plan_file["download_url"])
+            self.assertEqual(len(public_data["plans"]), 2)
+            self.assertEqual(public_data["plans"][1]["title"], "项目实施计划")
+            self.assertEqual(public_data["plans"][1]["download_url"], plan_file_2["download_url"])
+
+            for plan, expected_raw in ((plan_file, pdf_raw), (plan_file_2, pdf_raw_2)):
+                download = self.client.get(plan["download_url"])
+                self.assertEqual(download.status_code, 200)
+                self.assertEqual(download.mimetype, "application/pdf")
+                self.assertEqual(download.data, expected_raw)
+                self.assertIn("attachment", download.headers["Content-Disposition"].lower())
+                download.close()
+
+            protected = self.client.delete(
+                f"/api/admin/gallery/{image['id']}",
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(protected.status_code, 409)
+            self.assertEqual(protected.get_json()["error"]["code"], "media_in_use")
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+                conn.execute(
+                    "DELETE FROM media WHERE sha256 = ANY(%s)",
+                    ([image_digest, pdf_digest, pdf_digest_2],),
+                )
 
     def test_gallery_limit_hero_switching_and_delete_protection(self) -> None:
         _authenticator, csrf = self._register()

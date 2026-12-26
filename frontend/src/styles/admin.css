@@ -974,6 +974,371 @@ body[data-editor='true'] .editor-bottom-bar {
   grid-template-columns: 1fr;
 }
 
+.work-media-editor {
+  display: grid;
+  gap: 22px;
+  margin-top: 38px;
+  padding-top: 30px;
+  border-top: 3px solid var(--line);
+}
+
+.work-media-panel {
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+  background: var(--paper-2);
+  border: var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.work-media-panel-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.work-media-panel-head .eyebrow {
+  margin-bottom: 4px;
+}
+
+.work-media-panel-head h3 {
+  margin: 0 0 4px;
+  font-size: 20px;
+}
+
+.work-media-panel-head h3 span {
+  display: inline-grid;
+  min-width: 24px;
+  min-height: 24px;
+  place-items: center;
+  padding: 2px 7px;
+  color: var(--ink);
+  background: var(--memphis-yellow);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  font-family: var(--font-body);
+  font-size: 11px;
+}
+
+.work-media-panel-head .admin-muted {
+  max-width: 54em;
+  margin: 0;
+  font-size: 12px;
+}
+
+.work-admin-upload-button,
+.work-plan-upload-field {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  color: var(--ink);
+  background: var(--memphis-yellow);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.work-admin-upload-button:hover,
+.work-plan-upload-field:hover {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--line);
+}
+
+.work-admin-upload-button:focus-within,
+.work-plan-upload-field:focus-within {
+  outline: 3px solid var(--memphis-pink);
+  outline-offset: 2px;
+}
+
+.work-admin-upload-button.is-disabled,
+.work-admin-upload-button.is-busy {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.work-admin-upload-button input,
+.work-plan-upload-field input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.work-gallery-admin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.work-gallery-admin-item {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
+}
+
+.work-gallery-admin-thumb {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 4 / 3;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.work-gallery-admin-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.work-gallery-admin-thumb span {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  color: #111111;
+  background: var(--memphis-yellow);
+  border: 2px solid #111111;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 900;
+}
+
+.work-gallery-admin-fields {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.work-gallery-admin-fields label,
+.work-plan-admin-fields label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.work-gallery-admin-fields input,
+.work-plan-admin-fields input,
+.work-plan-admin-fields textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.work-plan-admin-fields textarea {
+  min-height: 86px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.work-gallery-admin-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  padding-top: 10px;
+  border-top: 2px dashed var(--line);
+}
+
+.work-gallery-admin-actions button {
+  min-width: 36px;
+  min-height: 34px;
+  padding: 4px 9px;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.work-gallery-admin-actions button:hover:not(:disabled) {
+  background: var(--memphis-yellow);
+}
+
+.work-gallery-admin-actions button.danger {
+  color: var(--error);
+}
+
+.work-gallery-admin-actions button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.work-media-panel .page-list-empty {
+  margin: 0;
+}
+
+.work-media-panel-status {
+  min-height: 18px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.work-media-panel-status[data-tone='ok'] {
+  color: var(--success);
+}
+
+.work-media-panel-status[data-tone='error'] {
+  color: var(--error);
+}
+
+.work-plan-upload-field {
+  width: fit-content;
+  background: var(--paper);
+}
+
+.work-plan-admin-list {
+  display: grid;
+  gap: 14px;
+}
+
+.work-plan-admin-item {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.work-plan-admin-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px;
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.work-plan-admin-badge {
+  display: grid;
+  width: 48px;
+  height: 56px;
+  place-content: center;
+  gap: 2px;
+  color: #111111;
+  background: var(--memphis-pink);
+  border: 2px solid #111111;
+  border-radius: var(--radius);
+  box-shadow: 2px 2px 0 #111111;
+  text-align: center;
+  transform: rotate(-2deg);
+}
+
+.work-plan-admin-badge strong {
+  font-family: var(--font-display);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.work-plan-admin-badge span {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+}
+
+.work-plan-admin-file {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.work-plan-admin-file strong {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-plan-admin-file span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-plan-admin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.work-plan-admin-actions > button {
+  min-width: 36px;
+  min-height: 34px;
+  padding: 4px 9px;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.work-plan-admin-actions > button:hover:not(:disabled) {
+  background: var(--memphis-yellow);
+}
+
+.work-plan-admin-actions > button.danger {
+  color: var(--error);
+}
+
+.work-plan-admin-actions > button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.work-plan-admin-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 12px;
+}
+
 .editor-doc {
   min-height: 420px;
   margin-top: 26px;
@@ -2745,5 +3110,44 @@ body.editor-image-dragging {
 
   .hero-studio-copy p:last-child {
     display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .work-gallery-admin-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .work-media-panel {
+    padding: 14px;
+  }
+
+  .work-media-panel-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .work-admin-upload-button,
+  .work-plan-upload-field {
+    width: 100%;
+  }
+
+  .work-gallery-admin-item {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+
+  .work-plan-admin-card {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .work-plan-admin-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+
+  .work-plan-admin-fields {
+    grid-template-columns: 1fr;
   }
 }
