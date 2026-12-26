@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="360" viewBox="0 0 1400 360" role="img" aria-labelledby="title desc">
+  <title id="title">信息技术探索者社 ITES 项目横幅</title>
+  <desc id="desc">孟菲斯风格的项目门户横幅，包含社团名称、口号和官网域名。</desc>
+  <defs>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.4" fill="#111111" opacity="0.16"/>
+    </pattern>
+    <clipPath id="frame">
+      <rect x="8" y="8" width="1384" height="344" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <rect width="1400" height="360" fill="#fff9ee"/>
+  <g clip-path="url(#frame)">
+    <rect x="8" y="8" width="1384" height="344" fill="#fff9ee"/>
+    <rect x="8" y="8" width="1384" height="344" fill="url(#dots)"/>
+
+    <circle cx="1115" cy="145" r="112" fill="#ff71ce" stroke="#111111" stroke-width="8"/>
+    <circle cx="1115" cy="145" r="48" fill="#fff9ee" stroke="#111111" stroke-width="8"/>
+    <polygon points="980,292 1155,292 1085,140" fill="#86ccca" stroke="#111111" stroke-width="8"/>
+    <rect x="1110" y="180" width="170" height="126" rx="10" fill="#ffce5c" stroke="#111111" stroke-width="8" transform="rotate(-7 1195 243)"/>
+    <path d="M1000 305 Q1040 260 1080 305 T1160 305 T1240 305 T1320 305" fill="none" stroke="#6a7bb4" stroke-width="16" stroke-linecap="round"/>
+    <path d="M1275 66 l28 28 -28 28 -28 -28 z" fill="#6a7bb4" stroke="#111111" stroke-width="7"/>
+    <circle cx="935" cy="82" r="12" fill="#111111"/>
+    <circle cx="971" cy="82" r="12" fill="#111111"/>
+    <circle cx="1007" cy="82" r="12" fill="#111111"/>
+    <circle cx="935" cy="118" r="12" fill="#111111"/>
+    <circle cx="971" cy="118" r="12" fill="#111111"/>
+    <circle cx="1007" cy="118" r="12" fill="#111111"/>
+
+    <rect x="62" y="58" width="255" height="38" rx="8" fill="#86ccca" stroke="#111111" stroke-width="5"/>
+    <text x="82" y="84" fill="#111111" font-size="17" font-weight="800" font-family="Archivo, PingFang SC, Microsoft YaHei, sans-serif" letter-spacing="2">MYCC · AI COLLEGE · EST. 2023</text>
+
+    <text x="62" y="176" fill="#111111" font-size="66" font-weight="900" font-family="Archivo Black, PingFang SC, Microsoft YaHei, sans-serif">信息技术探索者社</text>
+    <rect x="70" y="208" width="448" height="58" rx="8" fill="#ff71ce" stroke="#111111" stroke-width="6" transform="rotate(-1.4 294 237)"/>
+    <text x="94" y="250" fill="#111111" font-size="40" font-weight="900" font-family="Archivo Black, PingFang SC, Microsoft YaHei, sans-serif" letter-spacing="2">创新无限 · 育才报国</text>
+
+    <text x="64" y="310" fill="#5a544b" font-size="21" font-weight="700" font-family="Archivo, PingFang SC, Microsoft YaHei, sans-serif">校园社团门户 · 项目作品 · 竞赛成长 · 内容运营</text>
+
+    <rect x="888" y="28" width="245" height="44" rx="8" fill="#ffce5c" stroke="#111111" stroke-width="5" transform="rotate(1 1010 50)"/>
+    <text x="1010" y="57" text-anchor="middle" fill="#111111" font-size="18" font-weight="900" font-family="Archivo, PingFang SC, Microsoft YaHei, sans-serif" letter-spacing="1">www.mycc-ites.top</text>
+  </g>
+
+  <rect x="8" y="8" width="1384" height="344" rx="14" fill="none" stroke="#111111" stroke-width="7"/>
+</svg>
