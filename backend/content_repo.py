@@ -11,6 +11,14 @@ from psycopg.types.json import Jsonb
 
 from . import content, db, media
 
+HERO_PAGE_KEYS = ("home", "news", "works", "about", "team")
+DEFAULT_HERO_MASK_WIDTH = 68
+DEFAULT_HERO_ZOOM = 116
+MEDIA_COLUMNS = """
+    m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
+    m.sha256, m.source_mime, m.source_bytes, m.variants, m.created_at
+"""
+
 # 固定列清单：查询中只通过 psycopg.sql.SQL() 组合，绝不接收用户输入。
 WORK_COLUMNS = """
     w.id, w.slug, w.title, w.summary, w.year, w.featured, w.cover, w.cover_image,
@@ -1489,3 +1497,96 @@ def discard_page_draft(
             return None
         _revision(conn, "page", key, row["data"], "discard_draft", actor_id)
     return _page_row(row)
+
+
+# ---------- gallery and page heroes ----------
+
+
+def hero_payloads() -> dict[str, dict[str, Any]]:
+    rows = (
+        db.get_db()
+        .execute(
+            f"""
+            SELECT h.page_key, h.media_id, h.position_x, h.position_y, h.mask_width, h.zoom,
+                   {MEDIA_COLUMNS}
+            FROM page_heroes h
+            LEFT JOIN media m ON m.id = h.media_id
+            """
+        )
+        .fetchall()
+    )
+    result: dict[str, dict[str, Any]] = {
+        key: {
+            "media_id": None,
+            "position_x": 50,
+            "position_y": 45,
+            "mask_width": DEFAULT_HERO_MASK_WIDTH,
+            "zoom": DEFAULT_HERO_ZOOM,
+        }
+        for key in HERO_PAGE_KEYS
+    }
+    for row in rows:
+        config = result[row["page_key"]]
+        config.update(
+            {
+                "position_x": int(row["position_x"]),
+                "position_y": int(row["position_y"]),
+                "mask_width": int(row["mask_width"]),
+                "zoom": int(row["zoom"]),
+            }
+        )
+        if row["media_id"] is not None and row["filename"]:
+            payload = media.media_payload(row)
+            payload["alt"] = row["original_name"] or "页面背景图"
+            payload["position_x"] = int(row["position_x"])
+            payload["position_y"] = int(row["position_y"])
+            payload["mask_width"] = int(row["mask_width"])
+            payload["zoom"] = int(row["zoom"])
+            result[row["page_key"]] = payload
+    return result
+
+
+def admin_gallery_payload(limit: int) -> dict[str, Any]:
+    conn = db.get_db()
+    rows = conn.execute(
+        f"""
+        SELECT {MEDIA_COLUMNS}
+        FROM media m
+        ORDER BY m.created_at DESC, m.id DESC
+        """
+    ).fetchall()
+    content_refs = media.content_referenced_media(conn)
+    usage_rows = conn.execute(
+        """
+        SELECT page_key, media_id
+        FROM page_heroes
+        WHERE media_id IS NOT NULL
+        ORDER BY page_key
+        """
+    ).fetchall()
+    usage: dict[int, list[str]] = {}
+    for row in usage_rows:
+        usage.setdefault(int(row["media_id"]), []).append(str(row["page_key"]))
+
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        item = media.media_payload(row)
+        filenames = media.media_filenames(row)
+        used_pages = usage.get(int(row["id"]), [])
+        used_by_content = any(filename in content_refs for filename in filenames)
+        item.update(
+            {
+                "created_at": _iso(row["created_at"]),
+                "used_by_content": used_by_content,
+                "used_pages": used_pages,
+                "in_use": used_by_content or bool(used_pages),
+            }
+        )
+        item.pop("deduplicated", None)
+        items.append(item)
+    return {
+        "items": items,
+        "heroes": hero_payloads(),
+        "limit": limit,
+        "count": len(items),
+    }

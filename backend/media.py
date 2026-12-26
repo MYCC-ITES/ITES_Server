@@ -15,6 +15,7 @@ from typing import Any
 import click
 from flask import current_app
 from PIL import Image, ImageOps, UnidentifiedImageError
+from psycopg.errors import ForeignKeyViolation
 
 from . import db
 
@@ -30,6 +31,7 @@ SOURCE_FORMATS = {
     "PNG": ("image/png", "png"),
     "WEBP": ("image/webp", "webp"),
 }
+GALLERY_LOCK_KEY = 0x47414C4C  # 'GALL'
 _REFERENCE_RE = re.compile(r"/uploads/([A-Za-z0-9._-]+)")
 _CONTENT_ADDRESSED_RE = re.compile(r"^[0-9a-f]{64}(?:-(?:sm|md))?\.webp$")
 _CLEANUP_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
@@ -75,8 +77,8 @@ def _encode_webp(image: Image.Image, quality: int) -> bytes:
         buffer,
         format="WEBP",
         quality=quality,
-        method=6,
-        optimize=True,
+        method=4,
+        optimize=False,
     )
     return buffer.getvalue()
 
@@ -188,6 +190,8 @@ def _media_payload(row, *, deduplicated: bool) -> dict[str, Any]:
     stored_variants = row["variants"] if isinstance(row["variants"], dict) else {}
     variants: dict[str, str] = {}
     srcset: list[tuple[int, str]] = []
+    primary_width = int(row["width"] or 0)
+    primary_height = int(row["height"] or 0)
     for key in ("sm", "md"):
         item = stored_variants.get(key)
         if not isinstance(item, dict) or not item.get("filename"):
@@ -198,7 +202,8 @@ def _media_payload(row, *, deduplicated: bool) -> dict[str, Any]:
         if width > 0:
             srcset.append((width, url))
     primary_url = f"/uploads/{row['filename']}"
-    srcset.append((int(row["width"]), primary_url))
+    if primary_width > 0:
+        srcset.append((primary_width, primary_url))
     srcset.sort(key=lambda item: item[0])
     return {
         "id": row["id"],
@@ -206,8 +211,8 @@ def _media_payload(row, *, deduplicated: bool) -> dict[str, Any]:
         "filename": row["filename"],
         "mime": row["mime"],
         "bytes": row["bytes"],
-        "width": row["width"],
-        "height": row["height"],
+        "width": primary_width or None,
+        "height": primary_height or None,
         "sha256": row["sha256"],
         "original_name": row.get("original_name", ""),
         "source_mime": row.get("source_mime", ""),
@@ -216,6 +221,19 @@ def _media_payload(row, *, deduplicated: bool) -> dict[str, Any]:
         "srcset": ", ".join(f"{url} {width}w" for width, url in srcset),
         "deduplicated": deduplicated,
     }
+
+
+def media_payload(row, *, deduplicated: bool = False) -> dict[str, Any]:
+    return _media_payload(row, deduplicated=deduplicated)
+
+
+def media_filenames(row) -> list[str]:
+    filenames = [str(row["filename"])]
+    variants = row["variants"] if isinstance(row["variants"], dict) else {}
+    for item in variants.values():
+        if isinstance(item, dict) and item.get("filename"):
+            filenames.append(str(item["filename"]))
+    return list(dict.fromkeys(filenames))
 
 
 def srcset_map(conn, urls) -> dict[str, str]:
@@ -252,7 +270,7 @@ def srcset_map(conn, urls) -> dict[str, str]:
     return result
 
 
-def save_upload(upload) -> dict[str, Any]:
+def save_upload(upload, *, max_items: int | None = None) -> dict[str, Any]:
     raw = upload.stream.read(MAX_SOURCE_BYTES + 1)
     if len(raw) > MAX_SOURCE_BYTES:
         raise MediaError("file_too_large", "图片不能超过 2MB", 413)
@@ -275,6 +293,8 @@ def save_upload(upload) -> dict[str, Any]:
     lock_key = int.from_bytes(bytes.fromhex(processed["digest"][:16]), "big", signed=True)
     try:
         with conn.transaction():
+            if max_items is not None:
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (GALLERY_LOCK_KEY,))
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
             existing = conn.execute(
                 """
@@ -288,6 +308,15 @@ def save_upload(upload) -> dict[str, Any]:
             if existing is not None:
                 _ensure_files(directory, processed)
                 return _media_payload(existing, deduplicated=True)
+
+            if max_items is not None:
+                count = conn.execute("SELECT count(*) AS n FROM media").fetchone()["n"]
+                if int(count) >= max_items:
+                    raise MediaError(
+                        "gallery_limit_reached",
+                        f"图库最多保存 {max_items} 张图片，请先删除不用的图片",
+                        409,
+                    )
 
             written.extend(_ensure_files(directory, processed))
             row = conn.execute(
@@ -331,22 +360,25 @@ def save_upload(upload) -> dict[str, Any]:
     return _media_payload(row, deduplicated=False)
 
 
-def _referenced_media(conn) -> set[str]:
+def content_referenced_media(conn) -> set[str]:
     rows = conn.execute(
         """
         SELECT
             COALESCE(cover_image, '') || COALESCE(body::text, '') ||
             COALESCE(draft_data::text, '') AS content
         FROM works
+        WHERE deleted_at IS NULL
         UNION ALL
         SELECT
             COALESCE(image, '') || COALESCE(body::text, '') ||
             COALESCE(draft_data::text, '')
         FROM news
+        WHERE deleted_at IS NULL
         UNION ALL
         SELECT
             COALESCE(avatar_url, '') || COALESCE(draft_data::text, '')
         FROM team_members
+        WHERE deleted_at IS NULL
         UNION ALL
         SELECT COALESCE(data::text, '') || COALESCE(draft_data::text, '')
         FROM pages
@@ -358,9 +390,86 @@ def _referenced_media(conn) -> set[str]:
     return referenced
 
 
+def referenced_media(conn) -> set[str]:
+    referenced = content_referenced_media(conn)
+    rows = conn.execute(
+        """
+        SELECT m.filename
+        FROM page_heroes h
+        JOIN media m ON m.id = h.media_id
+        """
+    ).fetchall()
+    referenced.update(str(row["filename"]) for row in rows if row["filename"])
+    return referenced
+
+
+def remove_media_files(row) -> tuple[list[str], list[str], int]:
+    directory = (Path(current_app.instance_path) / "uploads").resolve()
+    removed: list[str] = []
+    failed: list[str] = []
+    freed_bytes = 0
+    for filename in media_filenames(row):
+        if not _is_cleanup_filename(filename):
+            failed.append(filename)
+            continue
+        target = (directory / filename).resolve()
+        if target.parent != directory:
+            failed.append(filename)
+            continue
+        try:
+            size = target.stat().st_size if target.is_file() else 0
+            target.unlink(missing_ok=True)
+            removed.append(filename)
+            freed_bytes += size
+        except OSError:
+            logger.exception("failed to remove media file %s", target)
+            failed.append(filename)
+    return removed, failed, freed_bytes
+
+
+def delete_media(media_id: int) -> dict[str, Any] | None:
+    conn = db.get_db()
+    try:
+        with conn.transaction():
+            row = conn.execute(
+                """
+                SELECT id, filename, variants
+                FROM media
+                WHERE id = %s
+                FOR UPDATE
+                """,
+                (media_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            referenced = referenced_media(conn)
+            if any(filename in referenced for filename in media_filenames(row)):
+                raise MediaError(
+                    "media_in_use",
+                    "该图片正在被正文、封面或页面背景使用，请先解除引用",
+                    409,
+                )
+            conn.execute("DELETE FROM media WHERE id = %s", (media_id,))
+    except ForeignKeyViolation as exc:
+        raise MediaError(
+            "media_in_use",
+            "该图片正在被页面背景使用，请先解除引用",
+            409,
+        ) from exc
+    except MediaError:
+        raise
+    removed, failed, freed_bytes = remove_media_files(row)
+    return {
+        "deleted": media_id,
+        "files": removed,
+        "failed_files": failed,
+        "freed_bytes": freed_bytes,
+    }
+
+
 def cleanup_orphans(*, grace_hours: int = 24, dry_run: bool = True) -> dict[str, Any]:
     conn = db.get_db()
-    referenced = _referenced_media(conn)
+    referenced = referenced_media(conn)
     rows = conn.execute(
         """
         SELECT id, filename, bytes, sha256, variants, created_at
@@ -377,12 +486,7 @@ def cleanup_orphans(*, grace_hours: int = 24, dry_run: bool = True) -> dict[str,
     skipped = 0
 
     for row in rows:
-        filenames = [row["filename"]]
-        variants = row["variants"] if isinstance(row["variants"], dict) else {}
-        for item in variants.values():
-            if isinstance(item, dict) and item.get("filename"):
-                filenames.append(str(item["filename"]))
-        unique_filenames = list(dict.fromkeys(filenames))
+        unique_filenames = media_filenames(row)
         if any(filename in referenced for filename in unique_filenames):
             continue
         if not all(_is_cleanup_filename(filename) for filename in unique_filenames):

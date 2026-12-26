@@ -1661,20 +1661,267 @@ def admin_news_delete(news_id: int):
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_upload_image():
-    retry_after = ratelimit.consume(f"upload:{g.admin['id']}", 20, 60)
+    retry_after = ratelimit.consume(f"upload:{g.admin['id']}", 60, 60)
     if retry_after:
-        response, status = fail("rate_limited", "上传过于频繁，请稍后再试", 429)
+        response, status = fail(
+            "rate_limited",
+            f"上传过于频繁，请在 {retry_after} 秒后重试",
+            429,
+        )
         response.headers["Retry-After"] = str(retry_after)
         return response, status
     upload = request.files.get("file")
     if upload is None or not upload.filename:
         return fail("invalid_file", "请选择要上传的图片", 400)
     try:
-        result = media.save_upload(upload)
+        result = media.save_upload(
+            upload,
+            max_items=int(current_app.config.get("GALLERY_LIMIT", 24)),
+        )
     except media.MediaError as exc:
         return _fail_from(auth.AuthError(exc.code, exc.message, exc.status))
     _content_audit("content.upload", "media", str(result["id"]))
     return ok(result)
+
+
+# ---------- gallery and page heroes ----------
+
+
+@admin_bp.get("/gallery")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_gallery():
+    limit = int(current_app.config.get("GALLERY_LIMIT", 24))
+    return ok(repo.admin_gallery_payload(limit))
+
+
+@admin_bp.delete("/gallery/<int:media_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_gallery_delete(media_id: int):
+    try:
+        result = media.delete_media(media_id)
+    except media.MediaError as exc:
+        return _fail_from(auth.AuthError(exc.code, exc.message, exc.status))
+    if result is None:
+        return fail("not_found", "图片不存在", 404)
+    _content_audit("gallery.delete", "media", str(media_id))
+    return ok(result)
+
+
+@admin_bp.patch("/gallery/<int:media_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_gallery_rename(media_id: int):
+    try:
+        payload = _body()
+        raw_name = payload.get("original_name")
+        if not isinstance(raw_name, str):
+            raise auth.AuthError("validation_error", "图片名称必须是字符串", 400)
+        name = raw_name.strip()
+        if not name:
+            raise auth.AuthError("validation_error", "图片名称不能为空", 400)
+        if len(name) > 120:
+            raise auth.AuthError("validation_error", "图片名称不能超过 120 个字符", 400)
+        if "/" in name or "\\" in name or re.search(r"[\x00-\x1f\x7f]", name):
+            raise auth.AuthError(
+                "validation_error",
+                "图片名称不能包含路径分隔符或控制字符",
+                400,
+            )
+        conn = db.get_db()
+        row = conn.execute(
+            """
+            UPDATE media
+            SET original_name = %s
+            WHERE id = %s
+            RETURNING id, original_name
+            """,
+            (name, media_id),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return fail("not_found", "图片不存在", 404)
+        auth.audit(
+            conn,
+            "gallery.rename",
+            actor_admin_id=uuid.UUID(g.admin["id"]),
+            entity="media",
+            entity_id=str(media_id),
+            detail={"original_name": name},
+            ip=auth.client_ip() or None,
+            ua=auth.user_agent() or None,
+        )
+        conn.commit()
+        return ok({"id": row["id"], "original_name": row["original_name"]})
+    except Exception as exc:
+        db.get_db().rollback()
+        return _content_error(exc)
+
+
+@admin_bp.put("/heroes/<page_key>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_hero_update(page_key: str):
+    if page_key not in repo.HERO_PAGE_KEYS:
+        return fail("not_found", "页面背景槽位不存在", 404)
+
+    try:
+        payload = _body()
+
+        def parse_range(field: str, label: str, minimum: int, maximum: int) -> int | None:
+            raw = payload.get(field)
+            if raw in (None, ""):
+                return None
+            if isinstance(raw, bool):
+                raise auth.AuthError(
+                    "validation_error",
+                    f"{label}必须是 {minimum}-{maximum} 的整数",
+                    400,
+                )
+            try:
+                value = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise auth.AuthError(
+                    "validation_error",
+                    f"{label}必须是 {minimum}-{maximum} 的整数",
+                    400,
+                ) from exc
+            if not minimum <= value <= maximum:
+                raise auth.AuthError(
+                    "validation_error",
+                    f"{label}必须在 {minimum}-{maximum} 之间",
+                    400,
+                )
+            return value
+
+        raw_media_id = payload.get("media_id")
+        conn = db.get_db()
+        if raw_media_id is None or raw_media_id == "":
+            media_id: int | None = None
+        else:
+            if isinstance(raw_media_id, bool):
+                raise auth.AuthError("validation_error", "media_id 必须是整数", 400)
+            try:
+                media_id = int(raw_media_id)
+            except (TypeError, ValueError) as exc:
+                raise auth.AuthError("validation_error", "media_id 必须是整数", 400) from exc
+            if media_id <= 0:
+                raise auth.AuthError("validation_error", "media_id 必须是正整数", 400)
+
+        requested_x = parse_range("position_x", "水平位置", 0, 100)
+        requested_y = parse_range("position_y", "垂直位置", 0, 100)
+        requested_mask = parse_range("mask_width", "渐变范围", 25, 95)
+        requested_zoom = parse_range("zoom", "图片缩放", 105, 220)
+
+        existing = conn.execute(
+            """
+            SELECT media_id, position_x, position_y, mask_width, zoom
+            FROM page_heroes
+            WHERE page_key = %s
+            """,
+            (page_key,),
+        ).fetchone()
+        same_target = existing is not None and (
+            (media_id is None and existing["media_id"] is None)
+            or (
+                media_id is not None
+                and existing["media_id"] is not None
+                and int(existing["media_id"]) == media_id
+            )
+        )
+
+        selected: dict | None = None
+        if media_id is not None:
+            row = conn.execute(
+                f"SELECT {repo.MEDIA_COLUMNS} FROM media m WHERE m.id = %s",
+                (media_id,),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return fail("not_found", "图库中不存在这张图片", 404)
+
+        position_x = (
+            requested_x
+            if requested_x is not None
+            else (int(existing["position_x"]) if same_target else 50)
+        )
+        position_y = (
+            requested_y
+            if requested_y is not None
+            else (int(existing["position_y"]) if same_target else 45)
+        )
+        mask_width = (
+            requested_mask
+            if requested_mask is not None
+            else (int(existing["mask_width"]) if same_target else repo.DEFAULT_HERO_MASK_WIDTH)
+        )
+        zoom = (
+            requested_zoom
+            if requested_zoom is not None
+            else (int(existing["zoom"]) if same_target else repo.DEFAULT_HERO_ZOOM)
+        )
+
+        conn.execute(
+            """
+            INSERT INTO page_heroes (
+                page_key, media_id, position_x, position_y, mask_width, zoom, updated_by, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, now())
+            ON CONFLICT (page_key) DO UPDATE SET
+                media_id = EXCLUDED.media_id,
+                position_x = EXCLUDED.position_x,
+                position_y = EXCLUDED.position_y,
+                mask_width = EXCLUDED.mask_width,
+                zoom = EXCLUDED.zoom,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = now()
+            """,
+            (
+                page_key,
+                media_id,
+                position_x,
+                position_y,
+                mask_width,
+                zoom,
+                uuid.UUID(g.admin["id"]),
+            ),
+        )
+        if media_id is not None:
+            selected = media.media_payload(row)
+            selected["alt"] = row["original_name"] or "页面背景图"
+            selected["position_x"] = position_x
+            selected["position_y"] = position_y
+            selected["mask_width"] = mask_width
+            selected["zoom"] = zoom
+
+        auth.audit(
+            conn,
+            "page_hero.update",
+            actor_admin_id=uuid.UUID(g.admin["id"]),
+            entity="page_hero",
+            entity_id=page_key,
+            detail={
+                "media_id": media_id,
+                "position_x": position_x,
+                "position_y": position_y,
+                "mask_width": mask_width,
+                "zoom": zoom,
+            },
+            ip=auth.client_ip() or None,
+            ua=auth.user_agent() or None,
+        )
+        conn.commit()
+    except Exception as exc:
+        db.get_db().rollback()
+        return _content_error(exc)
+    return ok(
+        {
+            "page_key": page_key,
+            "hero": selected,
+            "heroes": repo.hero_payloads(),
+        }
+    )
 
 
 @admin_bp.get("/team")

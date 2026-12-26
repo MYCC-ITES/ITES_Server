@@ -1,3 +1,10 @@
+import {
+  cacheHeroSettings,
+  heroImageLayout,
+  heroMaskStops,
+  normalizeMaskWidth,
+  normalizeZoom,
+} from '../hero-media.js';
 import { escapeHtml, richTextTooLarge, sanitizeFragment } from '../ui.js';
 import {
   pageLabel,
@@ -14,6 +21,9 @@ const state = {
   publicBaseUrl: '',
   bindToken: '',
   contentKind: 'works',
+  gallerySort: 'uploaded-desc',
+  heroEditorKey: 'home',
+  heroPreviewTheme: 'light',
   editor: null,
   docRange: null,
   selectedImage: null,
@@ -31,6 +41,7 @@ const state = {
 
 let closeActiveModal = null;
 let editorToolbarObserver = null;
+let heroDrag = null;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -41,6 +52,59 @@ const CONTENT_LABELS = {
   team: { list: '团队', one: '成员' },
   pages: { list: '页面', one: '页面' },
 };
+
+const HERO_PAGE_LABELS = {
+  home: {
+    label: '主页',
+    path: '/',
+    defaultImage: '/media/activity-2026-07.jpg',
+    eyebrow: 'EST. 2023 · 人工智能学院 · 信息技术探索者社',
+    title: '创新无限，育才报国',
+    titleLines: ['创新无限', '育才报国'],
+    lead: '信息技术探索者社成立于 2023 年 9 月，以「创新无限·育才报国」为定位，带学生从基础培训走向嵌入式、智能汽车、人工智能与物联网的真实项目。',
+  },
+  news: {
+    label: '最新消息页',
+    path: '/news',
+    defaultImage: '/media/welcome-2026-09.jpg',
+    eyebrow: 'LATEST NEWS',
+    title: '社团正在发生什么',
+    lead: '2026 迎新会、2025 年度总结、技能培训、嵌入式选题评估与科博会参观。所有消息都保留完整正文与相关链接。',
+  },
+  works: {
+    label: '优秀作品页',
+    path: '/works',
+    defaultImage: '/media/activity-2026-07.jpg',
+    eyebrow: 'SELECTED WORK',
+    title: '做出来，再讲清楚',
+    lead: '从嵌入式竞赛到高通边缘智能，5 个项目覆盖边缘 AI、物联网、精密制造与智能零售。每个项目都保留了背景、做法与结果。',
+  },
+  about: {
+    label: '关于我们页',
+    path: '/about',
+    defaultImage: '/media/activity-2026-07-02.jpg',
+    eyebrow: 'ABOUT ITES',
+    title: '从培训，到赛场，再到真实项目',
+    lead: '人工智能学院信息技术探索者社成立于 2023 年 9 月，以「创新无限·育才报国」为定位，围绕嵌入式系统、智能汽车、人工智能与物联网开展培训、竞赛和项目实践。',
+  },
+  team: {
+    label: '核心成员页',
+    path: '/team',
+    defaultImage: '/media/activity-2026-07.jpg',
+    eyebrow: 'THE PEOPLE',
+    title: '一起把事做完的人',
+    lead: '6 位核心成员与 1 位指导教师，覆盖嵌入式、硬件、AI、前端与项目管理。不同专业的人凑在一起，把一个问题拆成可以交付的步骤。',
+  },
+};
+
+const GALLERY_SORT_OPTIONS = [
+  ['uploaded-desc', '上传时间：最新优先'],
+  ['uploaded-asc', '上传时间：最早优先'],
+  ['size-desc', '文件大小：从大到小'],
+  ['size-asc', '文件大小：从小到大'],
+  ['name-asc', '文件名称：A → Z'],
+  ['name-desc', '文件名称：Z → A'],
+];
 
 const STATUS_LABELS = {
   draft: '草稿',
@@ -530,6 +594,9 @@ async function renderRoute() {
       } else {
         await renderMessages();
       }
+    } else if (parts[0] === 'gallery') {
+      setActiveNav('gallery');
+      await renderGallery();
     } else if (parts[0] === 'admins') {
       setActiveNav('admins');
       if (parts[2] === 'credentials') {
@@ -652,6 +719,1171 @@ async function renderOverview() {
       }
     </div>
   `;
+}
+
+function formatBytes(value) {
+  const bytes = Math.max(0, Number(value) || 0);
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function clampPosition(value, fallback) {
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return fallback;
+  }
+  return Math.min(100, Math.max(0, Math.round(number)));
+}
+
+function heroPosition(hero) {
+  return {
+    x: clampPosition(hero?.position_x, 50),
+    y: clampPosition(hero?.position_y, 45),
+    maskWidth: normalizeMaskWidth(hero?.mask_width),
+    zoom: normalizeZoom(hero?.zoom),
+  };
+}
+
+function heroPreviewHtml(hero, key) {
+  const conf = HERO_PAGE_LABELS[key];
+  const media = hero?.url ? hero : { url: conf.defaultImage, alt: `${conf.label}默认背景` };
+  const position = heroPosition(hero);
+  const srcset = media.srcset
+    ? ` srcset="${escapeHtml(media.srcset)}" sizes="(max-width: 820px) 100vw, 240px"`
+    : '';
+  return `<img src="${escapeHtml(media.url)}"${srcset} alt="${escapeHtml(media.alt || `${conf.label}背景图`)}" loading="lazy" style="object-position:${position.x}% ${position.y}%" />`;
+}
+
+function studioImageLayout(surface, image, position) {
+  return heroImageLayout({
+    containerWidth: surface?.clientWidth || 0,
+    containerHeight: surface?.clientHeight || 0,
+    imageWidth: image?.naturalWidth || Number(image?.dataset.imageWidth) || 0,
+    imageHeight: image?.naturalHeight || Number(image?.dataset.imageHeight) || 0,
+    positionX: position.x,
+    positionY: position.y,
+    zoom: position.zoom,
+  });
+}
+
+function syncStudioLayout() {
+  const stage = $('[data-hero-studio-stage]');
+  if (!stage) {
+    return;
+  }
+  const stageWidth = stage.clientWidth;
+  const viewportWidth = Math.max(320, window.innerWidth || 1440);
+  const layoutWidth = Math.max(320, document.documentElement.clientWidth || viewportWidth);
+  if (!stageWidth) {
+    return;
+  }
+  const key = stage.dataset.heroStudioStage || 'home';
+  const isHome = key === 'home';
+  const scale = stageWidth / layoutWidth;
+  const heroHeight = isHome
+    ? Math.min(680, Math.max(560, viewportWidth * 0.46))
+    : Math.min(560, Math.max(440, viewportWidth * 0.4));
+  const containerWidth = Math.min(layoutWidth - 48, 1200);
+  const containerLeft = Math.max(24, (layoutWidth - containerWidth) / 2);
+  const copyWidth = Math.min(
+    containerWidth,
+    isHome
+      ? Math.min(680, Math.max(480, viewportWidth * 0.48))
+      : Math.min(640, Math.max(460, viewportWidth * 0.46)),
+  );
+  const titleSize = isHome
+    ? Math.min(72, Math.max(40, viewportWidth * 0.06))
+    : Math.min(70.4, Math.max(38.4, viewportWidth * 0.05));
+  const leadSize = isHome ? 18 : Math.min(18.4, Math.max(16, viewportWidth * 0.0135));
+  const titleGap = isHome ? 24 : 20;
+
+  stage.style.setProperty('--studio-hero-aspect', (layoutWidth / heroHeight).toFixed(4));
+  stage.style.setProperty('--studio-copy-left', `${(containerLeft * scale).toFixed(2)}px`);
+  stage.style.setProperty('--studio-copy-width', `${(copyWidth * scale).toFixed(2)}px`);
+  stage.style.setProperty('--studio-title-size', `${Math.max(20, titleSize * scale).toFixed(2)}px`);
+  stage.style.setProperty('--studio-lead-size', `${Math.max(10, leadSize * scale).toFixed(2)}px`);
+  stage.style.setProperty('--studio-eyebrow-size', `${Math.max(9, 13 * scale).toFixed(2)}px`);
+  stage.style.setProperty('--studio-title-gap', `${Math.max(8, titleGap * scale).toFixed(2)}px`);
+  stage.style.setProperty('--studio-eyebrow-gap', `${Math.max(8, 16 * scale).toFixed(2)}px`);
+  const surface = stage.querySelector('[data-hero-drag-surface]');
+  if (surface) {
+    applyStudioPosition(
+      surface,
+      surface.dataset.positionX,
+      surface.dataset.positionY,
+      surface.dataset.maskWidth,
+      surface.dataset.zoom,
+    );
+  }
+}
+
+function applyStudioPosition(surface, x, y, maskWidth, zoom) {
+  const currentMask = normalizeMaskWidth(surface?.dataset.maskWidth);
+  const currentZoom = normalizeZoom(surface?.dataset.zoom);
+  const position = {
+    x: clampPosition(x, 50),
+    y: clampPosition(y, 45),
+    maskWidth: normalizeMaskWidth(maskWidth, currentMask),
+    zoom: normalizeZoom(zoom, currentZoom),
+  };
+  if (surface) {
+    surface.dataset.positionX = String(position.x);
+    surface.dataset.positionY = String(position.y);
+    surface.dataset.maskWidth = String(position.maskWidth);
+    surface.dataset.zoom = String(position.zoom);
+    const image = surface.querySelector('[data-hero-studio-image]');
+    if (image) {
+      const layout = studioImageLayout(surface, image, position);
+      if (layout) {
+        image.style.setProperty('--studio-image-width', `${layout.widthPct.toFixed(2)}%`);
+        image.style.setProperty('--studio-image-height', `${layout.heightPct.toFixed(2)}%`);
+        image.style.setProperty('--studio-image-left', `${layout.leftPct.toFixed(2)}%`);
+        image.style.setProperty('--studio-image-top', `${layout.topPct.toFixed(2)}%`);
+      } else {
+        image.style.removeProperty('--studio-image-width');
+        image.style.removeProperty('--studio-image-height');
+        image.style.removeProperty('--studio-image-left');
+        image.style.removeProperty('--studio-image-top');
+      }
+    }
+    const stage = surface.closest('.hero-studio-stage');
+    const mask = stage?.querySelector('.hero-studio-mask');
+    if (mask) {
+      const stops = heroMaskStops(position.maskWidth);
+      mask.style.setProperty('--studio-mask-solid-stop', `${stops.solid.toFixed(2)}%`);
+      mask.style.setProperty('--studio-mask-strong-stop', `${stops.strong.toFixed(2)}%`);
+      mask.style.setProperty('--studio-mask-soft-stop', `${stops.soft.toFixed(2)}%`);
+      mask.style.setProperty('--studio-mask-faint-stop', `${stops.faint.toFixed(2)}%`);
+      mask.style.setProperty('--studio-mask-end', `${stops.end.toFixed(2)}%`);
+    }
+    const handle = stage?.querySelector('[data-hero-mask-handle]');
+    if (handle) {
+      handle.style.left = `${position.maskWidth}%`;
+      handle.setAttribute('aria-valuenow', String(position.maskWidth));
+      handle.setAttribute('aria-valuetext', `渐变范围 ${position.maskWidth}%`);
+    }
+    const readout = surface
+      .closest('.hero-studio-preview')
+      ?.querySelector('[data-hero-position-readout]');
+    if (readout) {
+      readout.textContent = `水平 ${position.x}% · 垂直 ${position.y}% · 渐变 ${position.maskWidth}% · 缩放 ${position.zoom}%`;
+    }
+    const zoomInput = surface
+      .closest('.hero-studio-preview')
+      ?.querySelector('[data-hero-zoom-input]');
+    if (zoomInput) {
+      zoomInput.value = String(position.zoom);
+    }
+    const zoomReadout = surface
+      .closest('.hero-studio-preview')
+      ?.querySelector('[data-hero-zoom-readout]');
+    if (zoomReadout) {
+      zoomReadout.textContent = `${position.zoom}%`;
+    }
+  }
+  return position;
+}
+
+async function persistStudioPosition(
+  key,
+  mediaId,
+  x,
+  y,
+  maskWidth,
+  zoom,
+  { announce = true } = {},
+) {
+  if (!key) {
+    return null;
+  }
+  const normalizedMediaId = Number(mediaId);
+  const payloadMediaId =
+    Number.isFinite(normalizedMediaId) && normalizedMediaId > 0 ? normalizedMediaId : null;
+  try {
+    const result = await mutate(`/heroes/${encodeURIComponent(key)}`, 'PUT', {
+      media_id: payloadMediaId,
+      position_x: clampPosition(x, 50),
+      position_y: clampPosition(y, 45),
+      mask_width: normalizeMaskWidth(maskWidth),
+      zoom: normalizeZoom(zoom),
+    });
+    cacheHeroSettings(result.heroes || {});
+    if (announce) {
+      setStatus(
+        '[data-view-status]',
+        `已保存${HERO_PAGE_LABELS[key]?.label || key}的背景构图。`,
+        'ok',
+      );
+    }
+    return result;
+  } catch (error) {
+    setStatus('[data-view-status]', error.message, 'error');
+    throw error;
+  }
+}
+
+async function applyHeroSelection(key, mediaId) {
+  try {
+    const result = await mutate(`/heroes/${encodeURIComponent(key)}`, 'PUT', {
+      media_id: mediaId,
+    });
+    cacheHeroSettings(result.heroes || {});
+    await renderGallery();
+    setStatus('[data-view-status]', `已更新${HERO_PAGE_LABELS[key]?.label || key}的背景图。`, 'ok');
+  } catch (error) {
+    setStatus('[data-view-status]', error.message, 'error');
+  }
+}
+
+function startHeroDrag(event) {
+  if (event.button !== 0) {
+    return;
+  }
+  const surface = event.target.closest('[data-hero-drag-surface]');
+  const image = surface?.querySelector('[data-hero-studio-image]');
+  const rect = surface?.getBoundingClientRect();
+  if (!surface || !image || !rect?.width || !rect?.height) {
+    return;
+  }
+  const mediaId = Number(surface.dataset.mediaId || 0) || null;
+  const startX = clampPosition(surface.dataset.positionX, 50);
+  const startY = clampPosition(surface.dataset.positionY, 45);
+  const zoom = normalizeZoom(surface.dataset.zoom);
+  const layout = studioImageLayout(surface, image, {
+    x: startX,
+    y: startY,
+    zoom,
+  });
+  heroDrag = {
+    mode: 'image',
+    surface,
+    pointerId: event.pointerId,
+    startClientX: event.clientX,
+    startClientY: event.clientY,
+    startX,
+    startY,
+    maskWidth: normalizeMaskWidth(surface.dataset.maskWidth),
+    zoom,
+    spanX: layout ? Math.max(0, ((layout.widthPct - 100) / 100) * rect.width) : 0,
+    spanY: layout ? Math.max(0, ((layout.heightPct - 100) / 100) * rect.height) : 0,
+    width: rect.width,
+    height: rect.height,
+    key: surface.dataset.heroDragSurface,
+    mediaId,
+    x: startX,
+    y: startY,
+    moved: false,
+  };
+  surface.classList.add('is-dragging');
+  surface.setPointerCapture?.(event.pointerId);
+  event.preventDefault();
+}
+
+function moveHeroDrag(event) {
+  if (!heroDrag || event.pointerId !== heroDrag.pointerId) {
+    return;
+  }
+  if (heroDrag.mode === 'mask') {
+    const delta = ((event.clientX - heroDrag.startClientX) / heroDrag.width) * 100;
+    if (Math.abs(delta) > 0.5) {
+      heroDrag.moved = true;
+    }
+    const position = applyStudioPosition(
+      heroDrag.surface,
+      heroDrag.surface.dataset.positionX,
+      heroDrag.surface.dataset.positionY,
+      heroDrag.startMask + delta,
+      heroDrag.zoom,
+    );
+    heroDrag.maskWidth = position.maskWidth;
+    return;
+  }
+  const deltaX =
+    heroDrag.spanX > 0.01 ? ((event.clientX - heroDrag.startClientX) / heroDrag.spanX) * 100 : 0;
+  const deltaY =
+    heroDrag.spanY > 0.01 ? ((event.clientY - heroDrag.startClientY) / heroDrag.spanY) * 100 : 0;
+  if (Math.abs(deltaX) + Math.abs(deltaY) > 0.2) {
+    heroDrag.moved = true;
+  }
+  const position = applyStudioPosition(
+    heroDrag.surface,
+    heroDrag.startX - deltaX,
+    heroDrag.startY - deltaY,
+    heroDrag.maskWidth,
+    heroDrag.zoom,
+  );
+  heroDrag.x = position.x;
+  heroDrag.y = position.y;
+  heroDrag.zoom = position.zoom;
+}
+
+function endHeroDrag(event) {
+  if (!heroDrag || (event.pointerId !== undefined && event.pointerId !== heroDrag.pointerId)) {
+    return;
+  }
+  const drag = heroDrag;
+  heroDrag = null;
+  const captureTarget = drag.handle || drag.surface;
+  captureTarget?.classList.remove('is-dragging');
+  try {
+    captureTarget?.releasePointerCapture?.(drag.pointerId);
+  } catch {
+    // Pointer capture may already have been released by the browser.
+  }
+  if (drag.moved) {
+    persistStudioPosition(
+      drag.key,
+      drag.mediaId,
+      drag.surface.dataset.positionX,
+      drag.surface.dataset.positionY,
+      drag.surface.dataset.maskWidth,
+      drag.surface.dataset.zoom,
+    ).catch(() => {});
+  }
+}
+
+function startHeroMaskDrag(event) {
+  if (event.button !== 0) {
+    return;
+  }
+  const handle = event.target.closest('[data-hero-mask-handle]');
+  const stage = handle?.closest('.hero-studio-stage');
+  const surface = stage?.querySelector('[data-hero-drag-surface]');
+  const rect = stage?.getBoundingClientRect();
+  if (!handle || !surface || !rect?.width) {
+    return;
+  }
+  const mediaId = Number(surface.dataset.mediaId || 0) || null;
+  const startMask = normalizeMaskWidth(surface.dataset.maskWidth);
+  heroDrag = {
+    mode: 'mask',
+    handle,
+    surface,
+    pointerId: event.pointerId,
+    startClientX: event.clientX,
+    startMask,
+    maskWidth: startMask,
+    zoom: normalizeZoom(surface.dataset.zoom),
+    width: rect.width,
+    key: surface.dataset.heroDragSurface,
+    mediaId,
+    moved: false,
+  };
+  handle.classList.add('is-dragging');
+  handle.setPointerCapture?.(event.pointerId);
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function handleHeroStudioKeydown(event) {
+  const surface = event.target.closest('[data-hero-drag-surface]');
+  if (!surface || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+    return;
+  }
+  event.preventDefault();
+  const step = event.shiftKey ? 5 : 2;
+  let x = clampPosition(surface.dataset.positionX, 50);
+  let y = clampPosition(surface.dataset.positionY, 45);
+  if (event.key === 'ArrowLeft') {
+    x -= step;
+  } else if (event.key === 'ArrowRight') {
+    x += step;
+  } else if (event.key === 'ArrowUp') {
+    y -= step;
+  } else if (event.key === 'ArrowDown') {
+    y += step;
+  }
+  applyStudioPosition(surface, x, y, surface.dataset.maskWidth, surface.dataset.zoom);
+  surface.dataset.positionDirty = '1';
+}
+
+function handleHeroStudioKeyup(event) {
+  const surface = event.target.closest('[data-hero-drag-surface]');
+  if (
+    !surface ||
+    !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) ||
+    surface.dataset.positionDirty !== '1'
+  ) {
+    return;
+  }
+  surface.dataset.positionDirty = '0';
+  const mediaId = Number(surface.dataset.mediaId || 0) || null;
+  persistStudioPosition(
+    surface.dataset.heroDragSurface,
+    mediaId,
+    surface.dataset.positionX,
+    surface.dataset.positionY,
+    surface.dataset.maskWidth,
+    surface.dataset.zoom,
+  ).catch(() => {});
+}
+
+function handleHeroMaskKeydown(event) {
+  const handle = event.target.closest('[data-hero-mask-handle]');
+  if (!handle || !['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    return;
+  }
+  const stage = handle.closest('.hero-studio-stage');
+  const surface = stage?.querySelector('[data-hero-drag-surface]');
+  if (!surface) {
+    return;
+  }
+  event.preventDefault();
+  const step = event.shiftKey ? 5 : 2;
+  const current = normalizeMaskWidth(surface.dataset.maskWidth);
+  const next = normalizeMaskWidth(current + (event.key === 'ArrowRight' ? step : -step));
+  applyStudioPosition(
+    surface,
+    surface.dataset.positionX,
+    surface.dataset.positionY,
+    next,
+    surface.dataset.zoom,
+  );
+  handle.dataset.maskDirty = '1';
+}
+
+function handleHeroMaskKeyup(event) {
+  const handle = event.target.closest('[data-hero-mask-handle]');
+  if (
+    !handle ||
+    !['ArrowLeft', 'ArrowRight'].includes(event.key) ||
+    handle.dataset.maskDirty !== '1'
+  ) {
+    return;
+  }
+  handle.dataset.maskDirty = '0';
+  const stage = handle.closest('.hero-studio-stage');
+  const surface = stage?.querySelector('[data-hero-drag-surface]');
+  if (!surface) {
+    return;
+  }
+  const mediaId = Number(surface.dataset.mediaId || 0) || null;
+  persistStudioPosition(
+    surface.dataset.heroDragSurface,
+    mediaId,
+    surface.dataset.positionX,
+    surface.dataset.positionY,
+    surface.dataset.maskWidth,
+    surface.dataset.zoom,
+  ).catch(() => {});
+}
+
+function bindHeroStudio() {
+  const surface = $('[data-hero-drag-surface]');
+  if (!surface) {
+    return;
+  }
+  surface.addEventListener('pointerdown', startHeroDrag);
+  surface.addEventListener('keydown', handleHeroStudioKeydown);
+  surface.addEventListener('keyup', handleHeroStudioKeyup);
+  const handle = $('[data-hero-mask-handle]');
+  if (handle) {
+    handle.addEventListener('pointerdown', startHeroMaskDrag);
+    handle.addEventListener('keydown', handleHeroMaskKeydown);
+    handle.addEventListener('keyup', handleHeroMaskKeyup);
+  }
+  const image = surface.querySelector('[data-hero-studio-image]');
+  image?.addEventListener('load', () => {
+    if (!surface.isConnected) {
+      return;
+    }
+    applyStudioPosition(
+      surface,
+      surface.dataset.positionX,
+      surface.dataset.positionY,
+      surface.dataset.maskWidth,
+      surface.dataset.zoom,
+    );
+  });
+  syncStudioLayout();
+}
+
+function sortGalleryItems(items, sort) {
+  const sorted = [...items];
+  const compareText = (left, right) =>
+    String(left || '').localeCompare(String(right || ''), 'zh-CN', {
+      numeric: true,
+      sensitivity: 'base',
+    });
+  sorted.sort((left, right) => {
+    let result;
+    if (sort === 'size-desc' || sort === 'size-asc') {
+      result = (Number(left.bytes) || 0) - (Number(right.bytes) || 0);
+      if (sort === 'size-desc') {
+        result = -result;
+      }
+    } else if (sort === 'name-asc' || sort === 'name-desc') {
+      result = compareText(
+        left.original_name || left.filename,
+        right.original_name || right.filename,
+      );
+      if (sort === 'name-desc') {
+        result = -result;
+      }
+    } else {
+      result = compareText(left.created_at, right.created_at);
+      if (sort !== 'uploaded-asc') {
+        result = -result;
+      }
+    }
+    return result || Number(right.id) - Number(left.id);
+  });
+  return sorted;
+}
+
+async function renderGallery() {
+  setHeader('图库与页面背景', 'MEDIA LIBRARY');
+  const data = await request('/gallery');
+  const items = Array.isArray(data.items) ? data.items : [];
+  const heroes = data.heroes || {};
+  const limit = Number(data.limit) || 24;
+  const remaining = Math.max(0, limit - items.length);
+  const sortedItems = sortGalleryItems(items, state.gallerySort);
+  const sortOptions = GALLERY_SORT_OPTIONS.map(
+    ([value, label]) =>
+      `<option value="${value}"${state.gallerySort === value ? ' selected' : ''}>${escapeHtml(label)}</option>`,
+  ).join('');
+
+  if (!HERO_PAGE_LABELS[state.heroEditorKey]) {
+    state.heroEditorKey = 'home';
+  }
+  const studioKey = state.heroEditorKey;
+  const studioConf = HERO_PAGE_LABELS[studioKey];
+  const studioHero = heroes[studioKey] || null;
+  const studioPosition = heroPosition(studioHero);
+  const studioStops = heroMaskStops(studioPosition.maskWidth);
+  const studioHasHero = Boolean(studioHero?.url);
+  const studioMediaId = studioHero?.id ? String(studioHero.id) : '';
+
+  const studioTabs = Object.entries(HERO_PAGE_LABELS)
+    .map(([key, conf]) => {
+      const hero = heroes[key];
+      const active = key === studioKey;
+      return `
+        <button
+          class="hero-studio-tab${active ? ' is-active' : ''}"
+          type="button"
+          role="tab"
+          aria-selected="${active}"
+          data-hero-studio-tab="${key}"
+        >
+          ${heroPreviewHtml(hero, key)}
+          <span>
+            <strong>${escapeHtml(conf.label)}</strong>
+            <small>${hero?.url ? '图库背景' : '默认背景'}</small>
+          </span>
+        </button>
+      `;
+    })
+    .join('');
+
+  const defaultPicker = `
+    <button
+      class="hero-picker-item${studioHasHero ? '' : ' is-active'}"
+      type="button"
+      data-hero-pick=""
+      title="使用站点默认背景"
+    >
+      <img src="${escapeHtml(studioConf.defaultImage)}" alt="" loading="lazy" />
+      <span>使用默认图</span>
+    </button>
+  `;
+  const galleryPicker = sortedItems
+    .map((item) => {
+      const active = studioHasHero && String(studioHero.id) === String(item.id);
+      const srcset = item.srcset ? ` srcset="${escapeHtml(item.srcset)}" sizes="160px"` : '';
+      return `
+        <button
+          class="hero-picker-item${active ? ' is-active' : ''}"
+          type="button"
+          data-hero-pick="${item.id}"
+          title="${escapeHtml(item.original_name || item.filename)}"
+        >
+          <img src="${escapeHtml(item.url)}"${srcset} alt="" loading="lazy" />
+          <span>${escapeHtml(item.original_name || item.filename)}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  const stageImage = studioHero?.url || studioConf.defaultImage;
+  const stageSrcset = studioHero?.srcset
+    ? ` srcset="${escapeHtml(studioHero.srcset)}" sizes="(max-width: 1080px) 100vw, 70vw"`
+    : '';
+  const studioCurrentLabel = studioHasHero
+    ? `当前背景：${escapeHtml(studioHero.original_name || studioHero.filename)}`
+    : '当前使用站点默认图';
+  const studioTitle = Array.isArray(studioConf.titleLines)
+    ? studioConf.titleLines
+        .map((line, index) =>
+          index === 1
+            ? `<span class="hero-studio-highlight">${escapeHtml(line)}</span>`
+            : `<span>${escapeHtml(line)}</span>`,
+        )
+        .join('')
+    : escapeHtml(studioConf.title);
+
+  const galleryCards = sortedItems
+    .map((item) => {
+      const usage = [];
+      if (item.used_by_content) {
+        usage.push('正文 / 封面');
+      }
+      for (const key of item.used_pages || []) {
+        usage.push(HERO_PAGE_LABELS[key]?.label || key);
+      }
+      const usageBadge = usage.length
+        ? `<span class="admin-badge" data-tone="warn">使用中：${escapeHtml(usage.join('、'))}</span>`
+        : '<span class="admin-badge" data-tone="muted">未使用</span>';
+      const srcset = item.srcset
+        ? ` srcset="${escapeHtml(item.srcset)}" sizes="(max-width: 640px) 50vw, 220px"`
+        : '';
+      const dimensions = item.width && item.height ? `${item.width}×${item.height}` : '尺寸未知';
+      return `
+        <article class="gallery-item">
+          <div class="gallery-thumb">
+            <img src="${escapeHtml(item.url)}"${srcset} alt="${escapeHtml(item.original_name || '图库图片')}" loading="lazy" />
+          </div>
+          <div class="gallery-item-body">
+            <div class="gallery-item-title" title="${escapeHtml(item.original_name || item.filename)}">${escapeHtml(item.original_name || item.filename)}</div>
+            <div class="admin-muted">${dimensions} · ${formatBytes(item.bytes)}</div>
+            <div class="gallery-item-usage">${usageBadge}</div>
+            <form class="gallery-rename-form" data-gallery-rename-form="${item.id}" hidden>
+              <input
+                type="text"
+                name="original_name"
+                maxlength="120"
+                value="${escapeHtml(item.original_name || item.filename)}"
+                aria-label="图片名称"
+                required
+              />
+              <div class="gallery-rename-actions">
+                <button class="btn btn-primary btn-sm" type="submit">保存</button>
+                <button class="btn btn-ghost btn-sm" type="button" data-gallery-rename-cancel>取消</button>
+              </div>
+            </form>
+          </div>
+          <div class="gallery-item-actions">
+            <button class="btn btn-ghost btn-sm" type="button" data-gallery-rename="${item.id}">改名</button>
+            <button
+              class="btn btn-ghost btn-sm"
+              type="button"
+              data-gallery-delete="${item.id}"
+              ${item.in_use ? 'disabled title="正在被内容或页面背景使用，请先解除引用"' : ''}
+            >删除</button>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  $('[data-view-root]').innerHTML = `
+    <section class="admin-card hero-studio-card">
+      <div class="admin-list-head">
+        <div>
+          <p class="eyebrow">VISUAL HERO EDITOR</p>
+          <h2>整体页面背景配置</h2>
+          <p class="admin-muted">先选择页面，再在左侧大图预览中直接拖动背景图调整构图，拖动粉色竖线调整左侧渐变范围；放大图片可获得更大的拖动范围。预览会按当前窗口宽度模拟公开页抬头比例，右侧可点击缩略图切换背景图。方向键可微调，按住 Shift 每次移动 5%。</p>
+        </div>
+        <span class="admin-badge" data-tone="ok">图库 ${items.length} / ${limit}</span>
+      </div>
+      <div class="hero-studio-tabs" role="tablist" aria-label="选择要配置的页面">${studioTabs}</div>
+      <div class="hero-studio-grid">
+        <div class="hero-studio-preview">
+          <div
+            class="hero-studio-stage"
+            data-hero-studio-stage="${studioKey}"
+            data-preview-theme="${state.heroPreviewTheme}"
+          >
+            <div
+              class="hero-studio-backdrop is-draggable"
+              data-hero-drag-surface="${studioKey}"
+              data-media-id="${studioMediaId}"
+              data-position-x="${studioPosition.x}"
+              data-position-y="${studioPosition.y}"
+              data-mask-width="${studioPosition.maskWidth}"
+              data-zoom="${studioPosition.zoom}"
+              tabindex="0"
+              role="group"
+              aria-label="拖动或使用方向键调整背景图位置"
+            >
+              <img
+                data-hero-studio-image
+                src="${escapeHtml(stageImage)}"
+                ${stageSrcset}
+                alt=""
+                data-image-width="${studioHero?.width || ''}"
+                data-image-height="${studioHero?.height || ''}"
+                draggable="false"
+              />
+            </div>
+            <div
+              class="hero-studio-mask"
+              aria-hidden="true"
+              style="--studio-mask-solid-stop:${studioStops.solid.toFixed(2)}%;--studio-mask-strong-stop:${studioStops.strong.toFixed(2)}%;--studio-mask-soft-stop:${studioStops.soft.toFixed(2)}%;--studio-mask-faint-stop:${studioStops.faint.toFixed(2)}%;--studio-mask-end:${studioStops.end.toFixed(2)}%"
+            ></div>
+            <div class="hero-studio-copy" aria-hidden="true">
+              <p class="eyebrow">${escapeHtml(studioConf.eyebrow)}</p>
+              <h3>${studioTitle}</h3>
+              <p>${escapeHtml(studioConf.lead)}</p>
+            </div>
+            <div
+              class="hero-studio-mask-handle"
+              data-hero-mask-handle
+              role="slider"
+              tabindex="0"
+              aria-label="调整左侧渐变范围"
+              aria-orientation="horizontal"
+              aria-valuemin="25"
+              aria-valuemax="95"
+              aria-valuenow="${studioPosition.maskWidth}"
+              aria-valuetext="渐变范围 ${studioPosition.maskWidth}%"
+              title="拖动调整左侧渐变范围"
+              style="left:${studioPosition.maskWidth}%"
+            ></div>
+            <span class="hero-studio-hint">拖动图片调整构图 · 拖动竖线调整渐变</span>
+          </div>
+          <div class="hero-studio-toolbar">
+            <div class="hero-studio-meta">
+              <span class="admin-badge" data-tone="${studioHasHero ? 'ok' : 'muted'}">${studioHasHero ? '图库背景' : '默认背景'}</span>
+              <span class="hero-studio-current">${studioCurrentLabel}</span>
+              <span class="hero-studio-readout" data-hero-position-readout>水平 ${studioPosition.x}% · 垂直 ${studioPosition.y}% · 渐变 ${studioPosition.maskWidth}% · 缩放 ${studioPosition.zoom}%</span>
+            </div>
+            <label class="hero-studio-zoom">
+              <span>图片缩放</span>
+              <input
+                type="range"
+                min="105"
+                max="220"
+                step="1"
+                value="${studioPosition.zoom}"
+                data-hero-zoom-input
+                aria-label="图片缩放，放大后可拖动更大范围"
+              />
+              <output data-hero-zoom-readout>${studioPosition.zoom}%</output>
+            </label>
+            <div class="admin-actions">
+              <button class="btn btn-ghost btn-sm" type="button" data-hero-preview-theme>预览：${state.heroPreviewTheme === 'dark' ? '深色' : '浅色'}</button>
+              <a class="btn btn-secondary btn-sm" href="${escapeHtml(studioConf.path)}" target="_blank" rel="noopener">打开页面</a>
+              <button class="btn btn-secondary btn-sm" type="button" data-hero-position-save>保存构图</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-hero-position-reset>恢复默认</button>
+            </div>
+          </div>
+        </div>
+        <aside class="hero-studio-picker" aria-label="选择背景图片">
+          <div>
+            <h3>选择背景图</h3>
+            <p class="admin-muted">${
+              studioHasHero
+                ? '点击其它缩略图可直接替换当前页面背景。'
+                : '当前使用默认图，可点击图库图片替换；默认图也可以调整构图和渐变范围。'
+            }</p>
+          </div>
+          <div class="hero-studio-picker-grid">${defaultPicker}${galleryPicker}</div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="admin-card">
+      <div class="admin-list-head">
+        <div>
+          <h2>图库</h2>
+          <p class="admin-muted">最多保存 ${limit} 张图片，当前还可新增 ${remaining} 张。支持 PNG / JPEG / WebP，单张不超过 2MB；上传后自动转 WebP、去重并生成响应式变体。</p>
+        </div>
+        <label class="gallery-sort-label">
+          排序方式
+          <select data-gallery-sort>${sortOptions}</select>
+        </label>
+      </div>
+      <form class="gallery-upload-form" data-gallery-upload>
+        <input type="file" name="files" accept="image/png,image/jpeg,image/webp" multiple data-gallery-file-input />
+        <button class="btn btn-primary btn-sm" type="submit" ${remaining === 0 ? 'disabled' : ''}>上传到图库</button>
+      </form>
+      <progress class="gallery-upload-progress" data-gallery-upload-progress max="1" value="0" hidden></progress>
+      <p class="gallery-upload-status" data-gallery-upload-status role="status"></p>
+      <p class="admin-muted gallery-upload-hint">正文、封面和页面背景共用这份媒体库；正在使用的图片需要先解除引用才能删除。</p>
+      <div class="gallery-grid">${galleryCards || '<p class="admin-empty">图库还是空的，先上传几张社团活动或项目照片。</p>'}</div>
+    </section>
+  `;
+  bindHeroStudio();
+}
+
+const GALLERY_MAX_BYTES = 2 * 1024 * 1024;
+const GALLERY_MAX_PIXELS = 24_000_000;
+
+async function detectGalleryFormat(file) {
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  if (
+    header.length >= 8 &&
+    header[0] === 0x89 &&
+    header[1] === 0x50 &&
+    header[2] === 0x4e &&
+    header[3] === 0x47 &&
+    header[4] === 0x0d &&
+    header[5] === 0x0a &&
+    header[6] === 0x1a &&
+    header[7] === 0x0a
+  ) {
+    return 'png';
+  }
+  if (header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+    return 'jpeg';
+  }
+  if (
+    header.length >= 12 &&
+    header[0] === 0x52 &&
+    header[1] === 0x49 &&
+    header[2] === 0x46 &&
+    header[3] === 0x46 &&
+    header[8] === 0x57 &&
+    header[9] === 0x45 &&
+    header[10] === 0x42 &&
+    header[11] === 0x50
+  ) {
+    return 'webp';
+  }
+  return '';
+}
+
+function loadGalleryImageFromUrl(url, release) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      resolve({
+        image,
+        url,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+        release,
+      });
+    };
+    image.onerror = () => {
+      release();
+      reject(new Error('图片无法解码或已损坏'));
+    };
+    image.src = url;
+  });
+}
+
+function readGalleryFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('图片无法读取'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function loadGalleryImage(file) {
+  try {
+    const url = URL.createObjectURL(file);
+    return await loadGalleryImageFromUrl(url, () => URL.revokeObjectURL(url));
+  } catch {
+    const dataUrl = await readGalleryFileAsDataUrl(file);
+    return loadGalleryImageFromUrl(dataUrl, () => {});
+  }
+}
+
+async function inspectGalleryFile(file) {
+  if (!file || !file.size) {
+    return { kind: 'invalid', reason: '文件为空' };
+  }
+  const format = await detectGalleryFormat(file).catch(() => '');
+  if (!format) {
+    return { kind: 'invalid', reason: '格式不支持，仅支持 PNG / JPEG / WebP' };
+  }
+  try {
+    const loaded = await loadGalleryImage(file);
+    const { width, height } = loaded;
+    loaded.release();
+    if (!width || !height) {
+      return { kind: 'invalid', reason: '图片尺寸无效' };
+    }
+    const oversized = file.size > GALLERY_MAX_BYTES;
+    if (!oversized && width * height > GALLERY_MAX_PIXELS) {
+      return { kind: 'invalid', reason: '像素超过 2400 万' };
+    }
+    return {
+      kind: oversized ? 'oversize' : 'ok',
+      width,
+      height,
+      format,
+    };
+  } catch (error) {
+    return { kind: 'invalid', reason: error.message || '图片无法解码或已损坏' };
+  }
+}
+
+function canvasToBlob(canvas, type, quality) {
+  return new Promise((resolve) => {
+    canvas.toBlob(resolve, type, quality);
+  });
+}
+
+async function compressGalleryFile(file) {
+  const loaded = await loadGalleryImage(file);
+  try {
+    const scale = Math.min(1, 1920 / Math.max(loaded.width, loaded.height));
+    let width = Math.max(1, Math.round(loaded.width * scale));
+    let height = Math.max(1, Math.round(loaded.height * scale));
+    let quality = 0.86;
+
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      if (!context) {
+        return null;
+      }
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(loaded.image, 0, 0, width, height);
+
+      let blob = await canvasToBlob(canvas, 'image/webp', quality);
+      if (!blob || blob.type !== 'image/webp') {
+        context.globalCompositeOperation = 'destination-over';
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, width, height);
+        blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+      }
+      if (!blob) {
+        return null;
+      }
+      if (blob.size <= GALLERY_MAX_BYTES) {
+        return blob;
+      }
+
+      if (quality > 0.58) {
+        quality = Math.max(0.54, quality - 0.08);
+      } else {
+        width = Math.max(1, Math.round(width * 0.82));
+        height = Math.max(1, Math.round(height * 0.82));
+        quality = 0.76;
+      }
+    }
+    return null;
+  } finally {
+    loaded.release();
+  }
+}
+
+function summarizeMessages(messages, max = 3) {
+  if (!messages.length) {
+    return '';
+  }
+  const shown = messages.slice(0, max).join('；');
+  return messages.length > max ? `${shown}；另有 ${messages.length - max} 项` : shown;
+}
+
+async function uploadGalleryFiles(form) {
+  const input = form.querySelector('[data-gallery-file-input]');
+  const files = Array.from(input?.files || []);
+  if (!files.length) {
+    setStatus('[data-view-status]', '请先选择要上传的图片。', 'error');
+    return;
+  }
+
+  const button = form.querySelector('button[type="submit"]');
+  const progress = $('[data-gallery-upload-progress]');
+  const uploadStatus = $('[data-gallery-upload-status]');
+  const sortSelect = $('[data-gallery-sort]');
+  const originalLabel = button?.textContent || '上传到图库';
+  input.disabled = true;
+  if (sortSelect) {
+    sortSelect.disabled = true;
+  }
+  if (button) {
+    button.disabled = true;
+    button.textContent = '上传中…';
+  }
+  if (progress) {
+    progress.hidden = false;
+    progress.max = files.length;
+    progress.value = 0;
+  }
+
+  let uploaded = 0;
+  let compressed = 0;
+  let skippedOversize = 0;
+  const failures = [];
+  const invalidFiles = [];
+  try {
+    const inspections = [];
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      const progressText = `正在检查 ${index + 1} / ${files.length}：${file.name}`;
+      if (uploadStatus) {
+        uploadStatus.dataset.tone = '';
+        uploadStatus.textContent = progressText;
+      }
+      setStatus('[data-view-status]', progressText);
+      const inspection = await inspectGalleryFile(file);
+      inspections.push(inspection);
+      if (inspection.kind === 'invalid') {
+        invalidFiles.push({ file, reason: inspection.reason });
+      }
+      if (progress) {
+        progress.value = index + 1;
+      }
+    }
+
+    const oversized = files
+      .map((file, index) => ({ file, inspection: inspections[index] }))
+      .filter((item) => item.inspection.kind === 'oversize');
+    let compressOversized = false;
+    if (oversized.length) {
+      const oversizedNames = summarizeMessages(
+        oversized.map((item) => `${item.file.name}（${formatBytes(item.file.size)}）`),
+      );
+      if (uploadStatus) {
+        uploadStatus.dataset.tone = '';
+        uploadStatus.textContent = `检测到 ${oversized.length} 张超过 2MB 的图片，等待选择处理方式…`;
+      }
+      compressOversized = await confirmDialog({
+        eyebrow: 'OVERSIZE IMAGES',
+        title: `发现 ${oversized.length} 张超过 2MB 的图片`,
+        message: `${oversizedNames}。选择“压缩并上传”会自动降低分辨率并压缩到 2MB 以下；选择“跳过超限图”将只上传其余合规图片。`,
+        confirmLabel: '压缩并上传',
+        cancelLabel: '跳过超限图',
+      });
+      if (!compressOversized) {
+        skippedOversize = oversized.length;
+      }
+    }
+
+    if (progress) {
+      progress.value = 0;
+      progress.max = files.length;
+    }
+    let limitReachedAt = -1;
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      const inspection = inspections[index];
+      if (inspection.kind === 'invalid') {
+        if (progress) {
+          progress.value = index + 1;
+        }
+        continue;
+      }
+      if (inspection.kind === 'oversize' && !compressOversized) {
+        if (progress) {
+          progress.value = index + 1;
+        }
+        continue;
+      }
+
+      const actionText =
+        inspection.kind === 'oversize'
+          ? `正在压缩并上传 ${index + 1} / ${files.length}：${file.name}`
+          : `正在上传 ${index + 1} / ${files.length}：${file.name}`;
+      if (uploadStatus) {
+        uploadStatus.dataset.tone = '';
+        uploadStatus.textContent = actionText;
+      }
+      setStatus('[data-view-status]', actionText);
+      try {
+        let uploadFile = file;
+        let didCompress = false;
+        if (inspection.kind === 'oversize') {
+          const blob = await compressGalleryFile(file);
+          if (!blob) {
+            throw new Error('自动压缩后仍超过 2MB');
+          }
+          const extension = blob.type === 'image/webp' ? '.webp' : '.jpg';
+          const baseName = file.name.replace(/\.[^.]+$/, '') || 'image';
+          uploadFile = new File([blob], `${baseName}${extension}`, {
+            type: blob.type,
+            lastModified: Date.now(),
+          });
+          didCompress = true;
+        }
+        await uploadMediaFile(uploadFile);
+        uploaded += 1;
+        if (didCompress) {
+          compressed += 1;
+        }
+      } catch (error) {
+        failures.push(`${file.name}（${error.message}）`);
+        if (error.code === 'gallery_limit_reached') {
+          limitReachedAt = index;
+          break;
+        }
+      }
+      if (progress) {
+        progress.value = index + 1;
+      }
+    }
+
+    if (limitReachedAt >= 0) {
+      for (let index = limitReachedAt + 1; index < files.length; index += 1) {
+        const inspection = inspections[index];
+        if (inspection.kind === 'invalid') {
+          continue;
+        }
+        if (inspection.kind === 'oversize' && !compressOversized) {
+          continue;
+        }
+        failures.push(`${files[index].name}（图库已达上限）`);
+      }
+    }
+
+    const summaryParts = [
+      `成功 ${uploaded} 张${compressed ? `（其中自动压缩 ${compressed} 张）` : ''}`,
+    ];
+    if (skippedOversize) {
+      summaryParts.push(`按选择跳过超限 ${skippedOversize} 张`);
+    }
+    if (invalidFiles.length) {
+      summaryParts.push(
+        `不合规不予上传 ${invalidFiles.length} 张：${summarizeMessages(
+          invalidFiles.map((item) => `${item.file.name}（${item.reason}）`),
+        )}`,
+      );
+    }
+    if (failures.length) {
+      summaryParts.push(`失败 ${failures.length} 张：${summarizeMessages(failures)}`);
+    }
+    const summary = `批量处理完成：${summaryParts.join('；')}`;
+    const hasError = invalidFiles.length > 0 || failures.length > 0;
+    await renderGallery();
+    const finalStatus = $('[data-gallery-upload-status]');
+    if (finalStatus) {
+      finalStatus.textContent = summary;
+      finalStatus.dataset.tone = hasError ? 'error' : skippedOversize ? '' : 'ok';
+    }
+    setStatus('[data-view-status]', summary, hasError ? 'error' : skippedOversize ? '' : 'ok');
+  } catch (error) {
+    if (uploaded) {
+      await renderGallery();
+      const finalStatus = $('[data-gallery-upload-status]');
+      if (finalStatus) {
+        finalStatus.textContent = `已上传 ${uploaded} 张，后续处理中断：${error.message}`;
+        finalStatus.dataset.tone = 'error';
+      }
+    }
+    setStatus('[data-view-status]', error.message, 'error');
+  } finally {
+    if (input?.isConnected) {
+      input.disabled = false;
+      input.value = '';
+    }
+    if (button?.isConnected) {
+      button.disabled = false;
+      button.textContent = originalLabel;
+    }
+    if (sortSelect?.isConnected) {
+      sortSelect.disabled = false;
+    }
+  }
 }
 
 async function renderContentList(kind) {
@@ -1329,7 +2561,7 @@ function editorFields(kind, item) {
           label: '封面图片',
           name: 'cover_image',
           value: item.cover_image || '',
-          help: 'PNG / JPEG / WebP，小于 2MB；上传后自动转为 WebP 并清理元数据。未设置时使用默认几何封面。',
+          help: '用于作品卡片与详情页顶部主视觉；PNG / JPEG / WebP，小于 2MB；未设置时使用对应几何封面与渐变蒙版。',
         })}
       </div>
     `;
@@ -2128,6 +3360,126 @@ async function renderCredentials(adminId) {
 }
 
 async function handleViewClick(event) {
+  const previewThemeButton = event.target.closest('[data-hero-preview-theme]');
+  if (previewThemeButton) {
+    state.heroPreviewTheme = state.heroPreviewTheme === 'dark' ? 'light' : 'dark';
+    const stage = $('[data-hero-studio-stage]');
+    if (stage) {
+      stage.dataset.previewTheme = state.heroPreviewTheme;
+    }
+    previewThemeButton.textContent = `预览：${state.heroPreviewTheme === 'dark' ? '深色' : '浅色'}`;
+    return;
+  }
+
+  const studioTab = event.target.closest('[data-hero-studio-tab]');
+  if (studioTab) {
+    state.heroEditorKey = studioTab.dataset.heroStudioTab || 'home';
+    await renderGallery();
+    return;
+  }
+
+  const heroPick = event.target.closest('[data-hero-pick]');
+  if (heroPick) {
+    const mediaId = heroPick.dataset.heroPick ? Number(heroPick.dataset.heroPick) : null;
+    await applyHeroSelection(state.heroEditorKey, mediaId);
+    return;
+  }
+
+  const saveHeroPositionButton = event.target.closest('[data-hero-position-save]');
+  if (saveHeroPositionButton) {
+    const surface = $('[data-hero-drag-surface]');
+    const mediaId = Number(surface?.dataset.mediaId || 0) || null;
+    if (surface) {
+      saveHeroPositionButton.disabled = true;
+      try {
+        await persistStudioPosition(
+          surface.dataset.heroDragSurface,
+          mediaId,
+          surface.dataset.positionX,
+          surface.dataset.positionY,
+          surface.dataset.maskWidth,
+          surface.dataset.zoom,
+        );
+      } catch {
+        // persistStudioPosition has already shown the error.
+      } finally {
+        if (saveHeroPositionButton.isConnected) {
+          saveHeroPositionButton.disabled = false;
+        }
+      }
+    }
+    return;
+  }
+
+  const resetHeroPosition = event.target.closest('[data-hero-position-reset]');
+  if (resetHeroPosition) {
+    const surface = $('[data-hero-drag-surface]');
+    const mediaId = Number(surface?.dataset.mediaId || 0) || null;
+    if (surface) {
+      resetHeroPosition.disabled = true;
+      applyStudioPosition(surface, 50, 45, 68, 116);
+      try {
+        await persistStudioPosition(surface.dataset.heroDragSurface, mediaId, 50, 45, 68, 116);
+      } catch {
+        // persistStudioPosition has already shown the error.
+      } finally {
+        if (resetHeroPosition.isConnected) {
+          resetHeroPosition.disabled = false;
+        }
+      }
+    }
+    return;
+  }
+
+  const galleryRename = event.target.closest('[data-gallery-rename]');
+  if (galleryRename) {
+    const item = galleryRename.closest('.gallery-item');
+    const form = item?.querySelector('[data-gallery-rename-form]');
+    if (form) {
+      form.hidden = false;
+      galleryRename.hidden = true;
+      const input = form.querySelector('input[name="original_name"]');
+      input?.focus();
+      input?.select();
+    }
+    return;
+  }
+
+  const renameCancel = event.target.closest('[data-gallery-rename-cancel]');
+  if (renameCancel) {
+    const item = renameCancel.closest('.gallery-item');
+    const form = item?.querySelector('[data-gallery-rename-form]');
+    const renameButton = item?.querySelector('[data-gallery-rename]');
+    if (form) {
+      form.hidden = true;
+    }
+    if (renameButton) {
+      renameButton.hidden = false;
+    }
+    return;
+  }
+
+  const galleryDelete = event.target.closest('[data-gallery-delete]');
+  if (galleryDelete) {
+    const confirmed = await confirmDialog({
+      eyebrow: 'DELETE MEDIA',
+      title: '从图库删除这张图片？',
+      message: '删除后无法恢复；如果图片仍被正文、封面或页面背景使用，系统会阻止删除。',
+      confirmLabel: '删除',
+    });
+    if (!confirmed) {
+      return;
+    }
+    try {
+      await mutate(`/gallery/${encodeURIComponent(galleryDelete.dataset.galleryDelete)}`, 'DELETE');
+      await renderGallery();
+      setStatus('[data-view-status]', '已从图库删除图片。', 'ok');
+    } catch (error) {
+      setStatus('[data-view-status]', error.message, 'error');
+    }
+    return;
+  }
+
   const formatButton = event.target.closest('[data-format-command]');
   if (formatButton) {
     runFormatCommand(formatButton.dataset.formatCommand);
@@ -3601,7 +4953,7 @@ function setImageBusy(busy) {
     });
 }
 
-async function uploadImage(file) {
+async function uploadMediaFile(file) {
   const form = new FormData();
   form.append('file', file);
   const response = await fetch('/api/admin/uploads', {
@@ -3618,9 +4970,15 @@ async function uploadImage(file) {
   }
   if (!response.ok || !payload?.ok) {
     const message = payload?.error?.message || `上传失败（${response.status}）`;
-    throw new Error(message);
+    const error = new Error(message);
+    error.code = payload?.error?.code || 'upload_failed';
+    throw error;
   }
-  return payload.data.url;
+  return payload.data;
+}
+
+async function uploadImage(file) {
+  return (await uploadMediaFile(file)).url;
 }
 
 function setImageFieldValue(field, url) {
@@ -3642,6 +5000,32 @@ function setImageFieldValue(field, url) {
 }
 
 function handleViewChange(event) {
+  const zoomInput = event.target.closest('[data-hero-zoom-input]');
+  if (zoomInput) {
+    const surface = $('[data-hero-drag-surface]');
+    if (surface) {
+      const mediaId = Number(surface.dataset.mediaId || 0) || null;
+      persistStudioPosition(
+        surface.dataset.heroDragSurface,
+        mediaId,
+        surface.dataset.positionX,
+        surface.dataset.positionY,
+        surface.dataset.maskWidth,
+        surface.dataset.zoom,
+      ).catch(() => {});
+    }
+    return;
+  }
+
+  const gallerySort = event.target.closest('[data-gallery-sort]');
+  if (gallerySort) {
+    state.gallerySort = gallerySort.value;
+    renderGallery().catch((error) => {
+      setStatus('[data-view-status]', error.message, 'error');
+    });
+    return;
+  }
+
   const messageCheck = event.target.closest('[data-message-select]');
   if (messageCheck) {
     const messageId = Number(messageCheck.dataset.messageSelect);
@@ -3730,6 +5114,20 @@ function handleViewChange(event) {
 
 function handleViewInput(event) {
   const target = event.target;
+  const zoomInput = target.closest('[data-hero-zoom-input]');
+  if (zoomInput) {
+    const surface = $('[data-hero-drag-surface]');
+    if (surface) {
+      applyStudioPosition(
+        surface,
+        surface.dataset.positionX,
+        surface.dataset.positionY,
+        surface.dataset.maskWidth,
+        zoomInput.value,
+      );
+    }
+    return;
+  }
   if (target.closest('[data-editor-doc]')) {
     // 输入时只做轻量标记，正文解析推迟到保存/预览或主动操作时执行。
     markEditorDirty();
@@ -3793,6 +5191,10 @@ function wireEvents() {
   );
   window.addEventListener('scroll', updateImageOverlay, { passive: true });
   window.addEventListener('resize', updateImageOverlay);
+  window.addEventListener('resize', syncStudioLayout);
+  window.addEventListener('pointermove', moveHeroDrag);
+  window.addEventListener('pointerup', endHeroDrag);
+  window.addEventListener('pointercancel', endHeroDrag);
   $('[data-view-root]')?.addEventListener('dragstart', (event) => {
     if (event.target.closest('img')) {
       event.preventDefault();
@@ -3836,6 +5238,41 @@ function wireEvents() {
     }
   });
   $('[data-view-root]')?.addEventListener('submit', async (event) => {
+    const galleryRenameForm = event.target.closest('[data-gallery-rename-form]');
+    if (galleryRenameForm) {
+      event.preventDefault();
+      const input = galleryRenameForm.querySelector('input[name="original_name"]');
+      const name = input?.value.trim() || '';
+      if (!name) {
+        setStatus('[data-view-status]', '图片名称不能为空。', 'error');
+        return;
+      }
+      const submit = galleryRenameForm.querySelector('button[type="submit"]');
+      if (submit) {
+        submit.disabled = true;
+      }
+      try {
+        await mutate(
+          `/gallery/${encodeURIComponent(galleryRenameForm.dataset.galleryRenameForm)}`,
+          'PATCH',
+          { original_name: name },
+        );
+        await renderGallery();
+        setStatus('[data-view-status]', '图片名称已更新。', 'ok');
+      } catch (error) {
+        if (submit?.isConnected) {
+          submit.disabled = false;
+        }
+        setStatus('[data-view-status]', error.message, 'error');
+      }
+      return;
+    }
+    const galleryForm = event.target.closest('[data-gallery-upload]');
+    if (galleryForm) {
+      event.preventDefault();
+      await uploadGalleryFiles(galleryForm);
+      return;
+    }
     const messageSearch = event.target.closest('[data-message-search]');
     if (messageSearch) {
       event.preventDefault();

@@ -1,10 +1,13 @@
 import { api } from '../api.js';
 import { enhanceCodeBlocks } from '../code-blocks.js';
+import { localImageUrl } from '../hero-media.js';
 import {
+  coverArt,
   escapeHtml,
   getQuery,
   renderDetailError,
   renderSections,
+  sanitizeHtml,
   setPageMeta,
   slugFromPath,
   workCard,
@@ -13,6 +16,66 @@ import {
 const contentEl = document.querySelector('[data-work-content]');
 const slug = slugFromPath('works');
 const previewToken = getQuery('preview');
+const WORK_ACCENTS = new Set(['pink', 'teal', 'yellow', 'purple']);
+
+function firstBodyImage(body = []) {
+  for (const section of body) {
+    if (!section?.html) {
+      continue;
+    }
+    const template = document.createElement('template');
+    template.innerHTML = sanitizeHtml(section.html);
+    const image = template.content.querySelector('img[src]');
+    const url = localImageUrl(image?.getAttribute('src'));
+    if (url) {
+      return url;
+    }
+  }
+  return '';
+}
+
+function workHeroArt(work) {
+  return `<div class="work-hero-art-frame">${coverArt(work.cover || 'grid')}</div>`;
+}
+
+function heroMarkup(work) {
+  const coverImage = localImageUrl(work.cover_image);
+  const heroImage = coverImage || firstBodyImage(work.body || []);
+  const srcset =
+    coverImage && heroImage === coverImage && typeof work.cover_image_srcset === 'string'
+      ? work.cover_image_srcset.trim()
+      : '';
+  const mode = heroImage ? 'photo' : 'art';
+  const accent = WORK_ACCENTS.has(work.accent) ? work.accent : 'pink';
+
+  const visual = heroImage
+    ? `<div class="work-hero-visual work-hero-visual--photo">
+        <img
+          class="work-hero-image"
+          src="${escapeHtml(heroImage)}"
+          ${srcset ? `srcset="${escapeHtml(srcset)}" sizes="(max-width: 960px) 100vw, 68vw"` : ''}
+          alt="${escapeHtml(work.title)}项目展示图"
+          decoding="async"
+          fetchpriority="high"
+        />
+      </div>`
+    : `<div class="work-hero-visual work-hero-visual--art" aria-hidden="true">${workHeroArt(work)}</div>`;
+
+  return `<section class="detail-hero work-hero work-hero--${mode} work-hero--${accent}" aria-labelledby="work-title">
+    <div class="container work-hero-inner">
+      <div class="work-hero-copy">
+        <a class="back-link" href="/works">← 返回作品列表</a>
+        <p class="eyebrow">CASE STUDY · ${escapeHtml(work.year)}</p>
+        <h1 id="work-title">${escapeHtml(work.title)}</h1>
+        <p class="detail-summary">${escapeHtml(work.summary)}</p>
+        <div class="detail-meta-row">
+          ${(work.tags || []).map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}
+        </div>
+      </div>
+    </div>
+    ${visual}
+  </section>`;
+}
 
 function render(work) {
   setPageMeta({
@@ -30,17 +93,7 @@ function render(work) {
   }
 
   contentEl.innerHTML = `
-    <section class="detail-hero" aria-labelledby="work-title">
-      <div class="container">
-        <a class="back-link" href="/works">← 返回作品列表</a>
-        <p class="eyebrow">CASE STUDY · ${escapeHtml(work.year)}</p>
-        <h1 id="work-title">${escapeHtml(work.title)}</h1>
-        <p class="detail-summary">${escapeHtml(work.summary)}</p>
-        <div class="detail-meta-row">
-          ${(work.tags || []).map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}
-        </div>
-      </div>
-    </section>
+    ${heroMarkup(work)}
 
     <section class="section" aria-label="项目详情">
       <div class="container detail-layout">
@@ -84,6 +137,26 @@ function render(work) {
     }
   `;
   enhanceCodeBlocks(contentEl.querySelector('.prose'));
+
+  const heroImage = contentEl.querySelector('.work-hero-image');
+  if (heroImage) {
+    heroImage.addEventListener(
+      'error',
+      () => {
+        const hero = heroImage.closest('.work-hero');
+        const visual = heroImage.closest('.work-hero-visual');
+        if (!hero || !visual) {
+          return;
+        }
+        hero.classList.remove('work-hero--photo');
+        hero.classList.add('work-hero--art');
+        visual.className = 'work-hero-visual work-hero-visual--art';
+        visual.setAttribute('aria-hidden', 'true');
+        visual.innerHTML = workHeroArt(work);
+      },
+      { once: true },
+    );
+  }
 }
 
 async function load() {

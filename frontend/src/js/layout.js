@@ -1,7 +1,9 @@
 import { getTheme, initTheme, toggleTheme, updateThemeControls } from './theme.js';
+import { initPageHeroSettings } from './hero-media.js';
 import './scrollbar.js';
 
 initTheme();
+initPageHeroSettings();
 
 const header = document.querySelector('[data-site-header]');
 const menuToggle = document.querySelector('[data-menu-toggle]');

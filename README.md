@@ -19,6 +19,7 @@
 - 独立管理台（Passkey-only）：一次性绑定链接、多管理员、会话与审计日志
 - 管理台内容管理：作品 / 消息 / 团队使用独立工作草稿，保存草稿不会下架线上版本；支持显式发布/下架、排序与版本冲突检测；页面按区块可视化编辑，支持列表增删排序与站点信息同步
 - 媒体处理管线：校验并解码 PNG / JPEG / WebP，自动纠正方向、重编码为 WebP、移除 EXIF、按 SHA-256 去重，生成 480/1280px 响应式变体并入库 `media`
+- 图库与页面主视觉：管理台可上传并管理有限数量的图片，支持按时间/大小/名称排序、显示名称修改与批量导入前预检；超过 2MB 可选择自动压缩或跳过，不合规文件直接拒绝；整体可视化工作台可切换主页、消息、作品、关于与成员页，通过缩略图点选背景，直接拖动大预览或使用方向键调整构图，放大图片后可获得更大的移动范围，并可拖动预览中的竖线调整左侧文字渐变范围；首屏默认图直接写入 HTML 并预加载，自定义选择优先从本地缓存恢复
 - 品牌规范页：按钮、开关、徽标、chip、表单控件状态展示
 - 深色模式、移动端汉堡菜单、作品/消息筛选、404 页面
 - 内容整理自社团公开资料（原始 `docs/实验室资料` 未随仓库提供；设计资料见 `docs/设计资料`），当前为**资料整理版**，页脚标注「资料整理版 · 2026」
@@ -249,6 +250,7 @@ sudo ites init development   # 开发：Flask 5000 + Vite 5173、localhost、HTT
 - 跨环境执行 `init --force` 时会忽略旧 profile 的 `ITES_*` 值，避免 dev/prod 数据库、端口、RP ID 串用
 - 生产初始化后继续执行 `sudo ites nginx`、`sudo ites update`（或 `restart`）、`sudo ites doctor`
 - `deploy` 只同步已有 `frontend/dist`；全新 clone 需先构建，`update` / `restart` 会自动构建
+- 站点根支持 `/www/wwwroot/<域名>` 等独立生产目录托管；部署模式按实际路径自动判定，路径为 `frontend/dist` 时用 `inplace`，其它独立目录用 `copy`
 
 ### 命令
 
@@ -309,9 +311,10 @@ sudo chmod 600 /etc/ites/ites.conf
 | `ITES_ROOT` | 项目根目录 |
 | `ITES_USER` | 构建/运行身份（默认项目目录属主，本机为 `www`） |
 | `ITES_SITE` / `ITES_WEB_ROOT` | 站点域名与站点根 |
-| `ITES_DEPLOY_MODE` | `copy` 或 `inplace` |
+| `ITES_DEPLOY_MODE` | `copy` 或 `inplace`；实际模式以 `ITES_WEB_ROOT` 是否指向 `frontend/dist` 为准，配置冲突时自动纠正并提示 |
 | `ITES_ADMIN_HOST` / `ITES_ADMIN_PORT` | 管理台域名与回源端口；未设置时从 `.env` 的 `ADMIN_BASE_URL` / `WEBAUTHN_ORIGINS` 推导 |
 | `ITES_WEBAUTHN_RP_ID` / `ITES_WEBAUTHN_ORIGINS` / `ITES_ADMIN_BASE_URL` | 管理台鉴权配置；显式设置时同步到 `.env` |
+| `ITES_GALLERY_LIMIT` | 图库最多保存的图片数量，默认 `24`，同步为 `.env` 的 `GALLERY_LIMIT` |
 | `ITES_BT_PROJECT` | 宝塔 Python 项目名（默认自动探测，本机为 `backend`） |
 | `ITES_NVM_DIR` / `ITES_NODE_BIN` | 非登录用户找不到 node 时指定 |
 | `ITES_BACKUP_DIR` / `ITES_BACKUP_KEEP` | 数据库备份目录与保留份数 |
@@ -348,6 +351,7 @@ sudo ites nginx
 | `PUBLIC_BASE_URL` | 空 | 主站根地址，用于生成草稿预览链接；`ites` 默认按 `ITES_PUBLIC_HOST` 或 `.env` 现有值推导 |
 | `SESSION_IDLE_MINUTES` | `30` | 会话空闲超时 |
 | `SESSION_ABSOLUTE_HOURS` | `12` | 会话绝对超时 |
+| `GALLERY_LIMIT` | `24` | 图库最多保存的图片数量；由 `ITES_GALLERY_LIMIT` 或 `.env` 值同步 |
 | `SMTP_HOST` | 空 | SMTP 服务器；为空时禁用留言邮件通知，留言仍正常入库 |
 | `SMTP_PORT` / `SMTP_SECURITY` | `0` / `starttls` | 端口为 0 时按安全模式取 587/465/25；安全模式支持 `starttls`、`ssl`、`none` |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` | 空 | SMTP 认证与发件人；未设置 `SMTP_FROM` 时使用用户名 |
@@ -380,6 +384,7 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 |------|------|------|
 | GET | `/api/health` | 健康检查 |
 | GET | `/api/site` | 站点名、域名、导航、社团信息；配置 `ADMIN_BASE_URL` 时附带 `admin_url`，供页头隐藏入口跳转 |
+| GET | `/api/heroes` | 五个核心页面的背景配置；未选择图库图片时返回默认背景的焦点位置、渐变范围与缩放比例 |
 | GET | `/api/home` | 首页聚合数据 |
 | GET | `/api/about` | 关于页内容 |
 | GET | `/api/achievements` | 历史成绩 |
@@ -403,6 +408,10 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 | GET/PATCH | `/api/admin/messages/<id>` | 留言详情 / 更新已读、未读、归档状态 |
 | PATCH | `/api/admin/messages/bulk` | 批量更新最多 100 条留言的 `read` / `archived` 状态 |
 | POST | `/api/admin/uploads` | 校验并重编码图片，返回 WebP 主地址、尺寸、哈希、响应式变体与 `srcset` |
+| GET | `/api/admin/gallery` | 图库列表、使用情况、数量上限与页面背景选择状态（owner / editor） |
+| PATCH | `/api/admin/gallery/<id>` | 修改图库图片的显示名称，最长 120 字符（owner / editor） |
+| DELETE | `/api/admin/gallery/<id>` | 删除未被正文、封面或页面背景引用的图库图片（owner / editor） |
+| PUT | `/api/admin/heroes/<page>` | 为 `home/news/works/about/team` 选择背景并保存 `position_x`、`position_y`、`mask_width`、`zoom`；`media_id: null` 使用默认背景并保存其构图（owner / editor） |
 | GET/POST | `/api/admin/works` | 作品列表 / 新建 |
 | GET/PUT/DELETE | `/api/admin/works/<id>` | 作品详情 / `action: draft / publish / archive` / 软删除 |
 | DELETE | `/api/admin/works/<id>/draft` | 丢弃作品工作草稿，恢复为当前线上版本 |
@@ -458,6 +467,8 @@ Flask CLI 安装 `python-dotenv` 后会自动读取项目根目录 `.env`；guni
 - 登录/注册接口始终校验 Origin
 - 管理台 nginx 仅监听 `127.0.0.1:8080`，由 Cloudflare Tunnel 回源，公网无法直连
 - 管理员角色：owner / editor / viewer；审计日志记录登录、绑定、登出、会话吊销等操作
+- 图库：正文、封面与页面背景共用 `media`；默认上限 24 张，单张不超过 2MB。被正文、封面或页面背景引用的图片禁止删除，`cleanup-media` 也会将其视为有效引用
+- 页面背景：管理台“图库与背景”顶部为整体可视化配置工作台，可切换五个核心页面，右侧缩略图直接选择图库图片或恢复默认，左侧大预览按公开页抬头的真实宽高比、居中容器与文字比例缩放，并支持浅色/深色预览切换；可直接拖动图片调整构图（跟手移动、方向键微调、Shift 加速、恢复默认），水平/垂直位置 0–100% 对应原图从一侧边缘到另一侧边缘的完整可展示范围，通过 105%–220% 缩放滑块进一步放大图片，并拖动粉色竖线调整左侧文字渐变范围（25%–95%，方向键微调）；水平/垂直位置、渐变范围与缩放比例均持久化到 `page_heroes`，默认背景同样可调；默认照片直接写入 HTML 首屏并使用 `<link rel="preload">`，自定义选择及构图通过本地缓存优先显示并与 `/api/heroes` 同步
 - 内容编辑：作品/消息正文为富文本，服务端用 bleach 白名单清洗 HTML 与内联样式；编辑器提供字体、字号、行距、加粗、列表、对齐等格式工具。作品、消息和成员的工作草稿保存在独立 `draft_data`，保存或预览不会修改已发布列；只有显式“发布”才切换线上内容，“下架”只改变公开状态并保留工作草稿
 - 页面编辑：页面按区块可视化编辑；保存草稿只写 `draft_data`，不改变公开页面，发布后才写回 `data`；草稿可通过 10 分钟 Token 在主站预览
 - 网页预览：编辑器“保存并预览”会先保存工作草稿，再由管理 API 签发 10 分钟预览 Token，在主站对应详情页读取草稿；已发布内容的公开接口在预览期间继续返回旧线上版本，预览接口不缓存，Token 只读
@@ -486,6 +497,8 @@ CLI：
 - `media` 表记录原始 MIME/大小、输出尺寸、文件大小和变体信息；相同 SHA-256 的重复上传直接复用已有文件和数据库记录
 - 作品封面、消息封面、成员头像的公开 API 会附带响应式 `srcset`，前端在卡片与详情页直接使用
 - 上传文件保存在 `ITES_INSTANCE_PATH/uploads`，`ites backup` 会同时打包数据库与上传目录
+- 图库上限由 `GALLERY_LIMIT` 控制（默认 24），上传按 SHA-256 去重，重复上传不会占用新名额
+- 图库支持按上传时间、文件大小、文件名称升降序排列；批量上传会先校验真实文件头、可解码性与像素数，不合规文件不予上传。超过 2MB 的合规图片会弹出选择：自动缩到 1920px 内并压缩到 2MB 以下后上传，或跳过全部超限图片继续上传其余文件
 - 清理未被任何线上/草稿内容引用且超过宽限期的媒体：`flask --app backend cleanup-media --grace-hours 24` 默认只预演，追加 `--delete` 实际删除数据库记录、主文件和变体
 
 ## 内容来源与更新
