@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 from urllib.parse import quote
 
 from flask import Blueprint, current_app, g, jsonify, request
@@ -1260,6 +1261,8 @@ WORK_PUBLISH_FIELDS = frozenset(
         "featured",
         "cover",
         "cover_image",
+        "gallery",
+        "plan",
         "accent",
         "body",
         "meta",
@@ -1312,6 +1315,7 @@ def _require_publish_fields(payload: dict, fields: frozenset[str], label: str) -
 
 
 def _work_payload(payload: dict, *, forced_status: str | None = None) -> dict:
+    plans = _work_plans(payload)
     data = {
         "slug": _slug(payload),
         "title": _text(payload, "title", max_len=200),
@@ -1320,6 +1324,9 @@ def _work_payload(payload: dict, *, forced_status: str | None = None) -> dict:
         "featured": bool(payload.get("featured", False)),
         "cover": _text(payload, "cover", required=False, max_len=40) or "grid",
         "cover_image": _image_url(payload, "cover_image"),
+        "gallery": _work_gallery(payload),
+        "plan": plans[0] if plans else {},
+        "plans": plans,
         "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
         "body": _body_blocks(payload),
         "meta": _list(payload, "meta"),
@@ -1329,6 +1336,85 @@ def _work_payload(payload: dict, *, forced_status: str | None = None) -> dict:
         "sort_order": int(payload.get("sort_order", 0) or 0),
     }
     return data
+
+
+def _work_gallery(payload: dict) -> list[dict[str, str]]:
+    raw = payload.get("gallery", [])
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise auth.AuthError("validation_error", "gallery 必须是数组", 400)
+    if len(raw) > 12:
+        raise auth.AuthError("validation_error", "作品图片集最多 12 张", 400)
+    gallery: list[dict[str, str]] = []
+    for index, entry in enumerate(raw, start=1):
+        if not isinstance(entry, dict):
+            raise auth.AuthError("validation_error", f"第 {index} 张作品图片格式错误", 400)
+        url = _image_url(entry, "url")
+        if not url:
+            raise auth.AuthError("validation_error", f"第 {index} 张作品图片缺少地址", 400)
+        gallery.append(
+            {
+                "url": url,
+                "alt": _text(entry, "alt", required=False, max_len=300),
+                "caption": _text(entry, "caption", required=False, max_len=300),
+            }
+        )
+    return gallery
+
+
+def _work_plan_entry(raw: Any, index: int) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise auth.AuthError("validation_error", f"第 {index} 份项目计划书格式错误", 400)
+    url = _text(raw, "url", required=False, max_len=500)
+    if not url:
+        raise auth.AuthError("validation_error", f"第 {index} 份项目计划书缺少文件地址", 400)
+    if not re.fullmatch(r"/uploads/[0-9a-f]{64}\.pdf", url):
+        raise auth.AuthError(
+            "validation_error",
+            "项目计划书必须先通过上传接口保存为 PDF",
+            400,
+        )
+    filename = url.rsplit("/", 1)[-1]
+    try:
+        size = max(0, int(raw.get("bytes") or 0))
+    except (TypeError, ValueError) as exc:
+        raise auth.AuthError("validation_error", "项目计划书文件大小无效", 400) from exc
+    return {
+        "title": _text(raw, "title", required=False, max_len=120) or "项目计划书",
+        "description": _text(raw, "description", required=False, max_len=1000),
+        "url": url,
+        "filename": filename,
+        "original_name": _text(raw, "original_name", required=False, max_len=255) or filename,
+        "mime": "application/pdf",
+        "bytes": size,
+    }
+
+
+def _work_plans(payload: dict) -> list[dict[str, Any]]:
+    if "plans" in payload:
+        raw = payload.get("plans")
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise auth.AuthError("validation_error", "plans 必须是数组", 400)
+        entries = raw
+    else:
+        raw_plan = payload.get("plan")
+        if raw_plan in (None, {}, ""):
+            return []
+        entries = [raw_plan]
+    if len(entries) > 12:
+        raise auth.AuthError("validation_error", "项目计划书最多上传 12 份", 400)
+    plans: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for index, entry in enumerate(entries, start=1):
+        plan = _work_plan_entry(entry, index)
+        if plan["url"] in seen_urls:
+            continue
+        seen_urls.add(plan["url"])
+        plans.append(plan)
+    return plans
 
 
 def _news_payload(payload: dict, *, forced_status: str | None = None) -> dict:
@@ -1678,11 +1764,35 @@ def admin_upload_image():
     try:
         result = media.save_upload(
             upload,
-            max_items=int(current_app.config.get("GALLERY_LIMIT", 24)),
+            max_items=int(current_app.config.get("GALLERY_LIMIT", 100)),
         )
     except media.MediaError as exc:
         return _fail_from(auth.AuthError(exc.code, exc.message, exc.status))
     _content_audit("content.upload", "media", str(result["id"]))
+    return ok(result)
+
+
+@admin_bp.post("/work-plan")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_upload_work_plan():
+    retry_after = ratelimit.consume(f"upload-work-plan:{g.admin['id']}", 20, 60)
+    if retry_after:
+        response, status = fail(
+            "rate_limited",
+            f"上传过于频繁，请在 {retry_after} 秒后重试",
+            429,
+        )
+        response.headers["Retry-After"] = str(retry_after)
+        return response, status
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        return fail("invalid_file", "请选择要上传的 PDF 项目计划书", 400)
+    try:
+        result = media.save_document_upload(upload)
+    except media.MediaError as exc:
+        return _fail_from(auth.AuthError(exc.code, exc.message, exc.status))
+    _content_audit("content.upload.work_plan", "media", str(result["id"]))
     return ok(result)
 
 
@@ -1693,7 +1803,7 @@ def admin_upload_image():
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_gallery():
-    limit = int(current_app.config.get("GALLERY_LIMIT", 24))
+    limit = int(current_app.config.get("GALLERY_LIMIT", 100))
     return ok(repo.admin_gallery_payload(limit))
 
 
@@ -1838,9 +1948,9 @@ def admin_hero_update(page_key: str):
             row = conn.execute(
                 """
                 SELECT m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
-                       m.sha256, m.source_mime, m.source_bytes, m.variants, m.created_at
+                       m.sha256, m.source_mime, m.source_bytes, m.variants, m.kind, m.created_at
                 FROM media m
-                WHERE m.id = %s
+                WHERE m.id = %s AND m.kind = 'image'
                 """,
                 (media_id,),
             ).fetchone()

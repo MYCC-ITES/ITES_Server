@@ -188,6 +188,9 @@ class ApiTestCase(unittest.TestCase):
         self.assertIn("body", data)
         self.assertIn("related", data)
         self.assertIn("cover_image", data)
+        self.assertIn("gallery", data)
+        self.assertIn("plan", data)
+        self.assertIn("plans", data)
         self.assertIn("cover_image", payload["items"][0])
 
     def test_work_detail_404(self) -> None:

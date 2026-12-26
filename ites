@@ -899,7 +899,7 @@ sync_app_env() {
     cookie="${ITES_SESSION_COOKIE_SECURE:-$env_cookie}"
     [ -n "$cookie" ] || cookie="$SESSION_COOKIE_SECURE"
     gallery_limit="${ITES_GALLERY_LIMIT:-$env_gallery}"
-    [ -n "$gallery_limit" ] || gallery_limit=24
+    [ -n "$gallery_limit" ] || gallery_limit=100
     case "$gallery_limit" in
         ''|*[!0-9]*)
             echo "[ites] 错误：GALLERY_LIMIT 必须是正整数（当前: $gallery_limit）" >&2

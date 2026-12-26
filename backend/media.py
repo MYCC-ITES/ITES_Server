@@ -23,6 +23,7 @@ from . import db
 logger = logging.getLogger(__name__)
 
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
 MAX_SOURCE_PIXELS = 24_000_000
 PRIMARY_MAX_SIDE = 1920
 RESPONSIVE_SIDES = {"sm": 480, "md": 1280}
@@ -34,7 +35,7 @@ SOURCE_FORMATS = {
 }
 GALLERY_LOCK_KEY = 0x47414C4C  # 'GALL'
 _REFERENCE_RE = re.compile(r"/uploads/([A-Za-z0-9._-]+)")
-_CONTENT_ADDRESSED_RE = re.compile(r"^[0-9a-f]{64}(?:-(?:sm|md))?\.webp$")
+_CONTENT_ADDRESSED_RE = re.compile(r"^[0-9a-f]{64}(?:-(?:sm|md))?\.(?:webp|pdf)$")
 _CLEANUP_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
 
 Image.MAX_IMAGE_PIXELS = MAX_SOURCE_PIXELS
@@ -57,7 +58,11 @@ class MediaError(Exception):
 
 
 def _safe_original_name(value: str | None) -> str:
-    name = str(value or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    name = re.sub(
+        r"[\x00-\x1f\x7f]",
+        "",
+        str(value or "").replace("\\", "/").rsplit("/", 1)[-1],
+    ).strip()
     return name[:255] or "upload"
 
 
@@ -188,6 +193,7 @@ def _ensure_files(directory: Path, processed: dict[str, Any]) -> list[Path]:
 
 
 def _media_payload(row, *, deduplicated: bool) -> dict[str, Any]:
+    kind = row.get("kind") or "image"
     stored_variants = row["variants"] if isinstance(row["variants"], dict) else {}
     variants: dict[str, str] = {}
     srcset: list[tuple[int, str]] = []
@@ -206,8 +212,9 @@ def _media_payload(row, *, deduplicated: bool) -> dict[str, Any]:
     if primary_width > 0:
         srcset.append((primary_width, primary_url))
     srcset.sort(key=lambda item: item[0])
-    return {
+    payload = {
         "id": row["id"],
+        "kind": kind,
         "url": primary_url,
         "filename": row["filename"],
         "mime": row["mime"],
@@ -222,6 +229,9 @@ def _media_payload(row, *, deduplicated: bool) -> dict[str, Any]:
         "srcset": ", ".join(f"{url} {width}w" for width, url in srcset),
         "deduplicated": deduplicated,
     }
+    if kind == "document":
+        payload["download_url"] = f"/api/work-files/{row['filename']}"
+    return payload
 
 
 def media_payload(row, *, deduplicated: bool = False) -> dict[str, Any]:
@@ -300,18 +310,22 @@ def save_upload(upload, *, max_items: int | None = None) -> dict[str, Any]:
             existing = conn.execute(
                 """
                 SELECT id, filename, original_name, mime, bytes, width, height, sha256,
-                       source_mime, source_bytes, variants
+                       source_mime, source_bytes, variants, kind
                 FROM media
                 WHERE sha256 = %s
                 """,
                 (processed["digest"],),
             ).fetchone()
             if existing is not None:
-                _ensure_files(directory, processed)
+                if (existing.get("kind") or "image") != "image":
+                    raise MediaError("invalid_file", "该文件与已有文档冲突", 409)
+                written.extend(_ensure_files(directory, processed))
                 return _media_payload(existing, deduplicated=True)
 
             if max_items is not None:
-                count = conn.execute("SELECT count(*) AS n FROM media").fetchone()["n"]
+                count = conn.execute(
+                    "SELECT count(*) AS n FROM media WHERE kind = 'image'"
+                ).fetchone()["n"]
                 if int(count) >= max_items:
                     raise MediaError(
                         "gallery_limit_reached",
@@ -324,11 +338,11 @@ def save_upload(upload, *, max_items: int | None = None) -> dict[str, Any]:
                 """
                 INSERT INTO media (
                     filename, original_name, mime, bytes, width, height, sha256,
-                    variants, source_mime, source_bytes
+                    variants, source_mime, source_bytes, kind
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'image')
                 RETURNING id, filename, original_name, mime, bytes, width, height, sha256,
-                          source_mime, source_bytes, variants
+                          source_mime, source_bytes, variants, kind
                 """,
                 (
                     processed["filename"],
@@ -361,11 +375,106 @@ def save_upload(upload, *, max_items: int | None = None) -> dict[str, Any]:
     return _media_payload(row, deduplicated=False)
 
 
+def save_document_upload(upload) -> dict[str, Any]:
+    """Store a validated PDF plan document, deduplicated by SHA-256."""
+    raw = upload.stream.read(MAX_DOCUMENT_BYTES + 1)
+    if len(raw) > MAX_DOCUMENT_BYTES:
+        raise MediaError("file_too_large", "项目计划书不能超过 10MB", 413)
+    if not raw:
+        raise MediaError("invalid_file", "上传的文件为空", 400)
+    if not raw[:1024].lstrip().startswith(b"%PDF-") or b"%%EOF" not in raw[-4096:]:
+        raise MediaError("invalid_file", "仅支持有效的 PDF 项目计划书", 400)
+
+    digest = hashlib.sha256(raw).hexdigest()
+    filename = f"{digest}.pdf"
+    processed = {
+        "digest": digest,
+        "original_name": _safe_original_name(upload.filename),
+        "filename": filename,
+        "mime": "application/pdf",
+        "bytes": len(raw),
+        "files": {"primary": (filename, raw)},
+    }
+
+    directory = Path(current_app.instance_path) / "uploads"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        if not os.access(directory, os.W_OK):
+            raise PermissionError("upload directory is not writable")
+    except OSError as exc:
+        raise MediaError(
+            "upload_failed",
+            "文件写入失败，请检查上传目录权限",
+            500,
+        ) from exc
+
+    conn = db.get_db()
+    written: list[Path] = []
+    lock_key = int.from_bytes(bytes.fromhex(digest[:16]), "big", signed=True)
+    try:
+        with conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
+            existing = conn.execute(
+                """
+                SELECT id, filename, original_name, mime, bytes, width, height, sha256,
+                       source_mime, source_bytes, variants, kind
+                FROM media
+                WHERE sha256 = %s
+                """,
+                (digest,),
+            ).fetchone()
+            if existing is not None:
+                if (existing.get("kind") or "image") != "document":
+                    raise MediaError("invalid_file", "该文件与已有图片冲突", 409)
+                written.extend(_ensure_files(directory, processed))
+                return _media_payload(existing, deduplicated=True)
+
+            written.extend(_ensure_files(directory, processed))
+            row = conn.execute(
+                """
+                INSERT INTO media (
+                    filename, original_name, mime, bytes, width, height, sha256,
+                    variants, source_mime, source_bytes, kind
+                )
+                VALUES (%s, %s, %s, %s, NULL, NULL, %s, '{}'::jsonb,
+                        'application/pdf', %s, 'document')
+                RETURNING id, filename, original_name, mime, bytes, width, height, sha256,
+                          source_mime, source_bytes, variants, kind
+                """,
+                (
+                    filename,
+                    processed["original_name"],
+                    processed["mime"],
+                    processed["bytes"],
+                    digest,
+                    len(raw),
+                ),
+            ).fetchone()
+    except MediaError:
+        raise
+    except OSError as exc:
+        for path in written:
+            path.unlink(missing_ok=True)
+        current_app.logger.error("document upload failed while writing media: %s", exc)
+        raise MediaError(
+            "upload_failed",
+            "文件写入失败，请检查上传目录权限",
+            500,
+        ) from exc
+    except Exception:
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
+    return _media_payload(row, deduplicated=False)
+
+
 def content_referenced_media(conn) -> set[str]:
     rows = conn.execute(
         """
         SELECT
-            COALESCE(cover_image, '') || COALESCE(body::text, '') ||
+            COALESCE(cover_image, '') || COALESCE(gallery::text, '') ||
+            COALESCE(plan::text, '') || COALESCE(plans::text, '') ||
+            COALESCE(body::text, '') ||
             COALESCE(draft_data::text, '') AS content
         FROM works
         WHERE deleted_at IS NULL
@@ -443,7 +552,7 @@ def lock_media_references(conn, *payloads: Any) -> None:
     if filenames - found:
         raise MediaError(
             "media_missing",
-            "引用的图片已被删除，请重新上传后再保存",
+            "引用的媒体文件已被删除，请重新上传后再保存",
             409,
         )
 
@@ -491,14 +600,14 @@ def delete_media(media_id: int) -> dict[str, Any] | None:
             if any(filename in referenced for filename in media_filenames(row)):
                 raise MediaError(
                     "media_in_use",
-                    "该图片正在被正文、封面或页面背景使用，请先解除引用",
+                    "该文件正在被内容或页面背景使用，请先解除引用",
                     409,
                 )
             conn.execute("DELETE FROM media WHERE id = %s", (media_id,))
     except ForeignKeyViolation as exc:
         raise MediaError(
             "media_in_use",
-            "该图片正在被页面背景使用，请先解除引用",
+            "该文件正在被页面背景使用，请先解除引用",
             409,
         ) from exc
     except MediaError:

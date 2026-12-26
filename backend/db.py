@@ -157,13 +157,16 @@ def _work_id(conn: psycopg.Connection, slug: str) -> int | None:
 
 def _seed_works(conn: psycopg.Connection) -> None:
     for index, work in enumerate(content.WORKS):
+        plans = work.get("plans")
+        if not isinstance(plans, list):
+            plans = [work["plan"]] if isinstance(work.get("plan"), dict) and work["plan"] else []
         row = conn.execute(
             """
             INSERT INTO works (
-                slug, title, summary, year, featured, cover, accent,
+                slug, title, summary, year, featured, cover, gallery, plan, plans, accent,
                 body, meta, results, status, sort_order, published_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'published', %s, now())
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'published', %s, now())
             ON CONFLICT (slug) WHERE deleted_at IS NULL DO NOTHING
             RETURNING id
             """,
@@ -174,6 +177,9 @@ def _seed_works(conn: psycopg.Connection) -> None:
                 work["year"],
                 bool(work.get("featured", False)),
                 work.get("cover", "grid"),
+                _json(work.get("gallery", [])),
+                _json(work.get("plan", {})),
+                _json(plans),
                 work.get("accent", "pink"),
                 _json(work.get("body", [])),
                 _json(work.get("meta", [])),

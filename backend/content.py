@@ -882,7 +882,18 @@ def work_detail(slug: str) -> dict[str, Any] | None:
         scored.append((score, other))
     scored.sort(key=lambda pair: pair[0], reverse=True)
     related = [work_summary(other) for _, other in scored[:2]]
-    return {**work, "related": related}
+    plans = work.get("plans")
+    if not isinstance(plans, list):
+        plans = [work["plan"]] if isinstance(work.get("plan"), dict) and work["plan"] else []
+    return {
+        **work,
+        "cover_image": work.get("cover_image", ""),
+        "cover_image_srcset": "",
+        "gallery": work.get("gallery", []),
+        "plan": plans[0] if plans else work.get("plan", {}),
+        "plans": plans,
+        "related": related,
+    }
 
 
 def news_detail(slug: str) -> dict[str, Any] | None:

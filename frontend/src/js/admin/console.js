@@ -106,6 +106,9 @@ const GALLERY_SORT_OPTIONS = [
   ['name-desc', '文件名称：Z → A'],
 ];
 
+const WORK_GALLERY_LIMIT = 12;
+const WORK_PLANS_LIMIT = 12;
+
 const STATUS_LABELS = {
   draft: '草稿',
   published: '已发布',
@@ -1244,7 +1247,7 @@ async function renderGallery() {
   const data = await request('/gallery');
   const items = Array.isArray(data.items) ? data.items : [];
   const heroes = data.heroes || {};
-  const limit = Number(data.limit) || 24;
+  const limit = Number(data.limit) || 100;
   const remaining = Math.max(0, limit - items.length);
   const sortedItems = sortGalleryItems(items, state.gallerySort);
   const sortOptions = GALLERY_SORT_OPTIONS.map(
@@ -2551,6 +2554,428 @@ function imageUploadField({ label, name, value, help }) {
   `;
 }
 
+function workGalleryItemMarkup(item, index) {
+  const url = String(item?.url || '');
+  return `
+    <article
+      class="work-gallery-admin-item"
+      data-work-gallery-item
+      data-gallery-url="${escapeHtml(url)}"
+    >
+      <div class="work-gallery-admin-thumb">
+        <img src="${escapeHtml(url)}" alt="" loading="lazy" />
+        <span>${index + 1}</span>
+      </div>
+      <div class="work-gallery-admin-fields">
+        <label>
+          <span>图片替代文本</span>
+          <input
+            type="text"
+            maxlength="300"
+            data-work-gallery-alt
+            value="${escapeHtml(item?.alt || '')}"
+            placeholder="例如：智能小车在实验室赛道调试"
+          />
+        </label>
+        <label>
+          <span>图注（可选）</span>
+          <input
+            type="text"
+            maxlength="300"
+            data-work-gallery-caption
+            value="${escapeHtml(item?.caption || '')}"
+            placeholder="显示在图片下方"
+          />
+        </label>
+      </div>
+      <div class="work-gallery-admin-actions">
+        <button type="button" data-work-gallery-action="up" title="上移" aria-label="上移第 ${index + 1} 张图片">↑</button>
+        <button type="button" data-work-gallery-action="down" title="下移" aria-label="下移第 ${index + 1} 张图片">↓</button>
+        <button type="button" data-work-gallery-action="remove" class="danger" aria-label="移除第 ${index + 1} 张图片">移除</button>
+      </div>
+    </article>
+  `;
+}
+
+function workGalleryEditorHtml(item) {
+  const gallery = Array.isArray(item.gallery)
+    ? item.gallery.filter((entry) => entry && typeof entry.url === 'string' && entry.url)
+    : [];
+  return `
+    <section class="work-media-panel" data-work-gallery-editor>
+      <header class="work-media-panel-head">
+        <div>
+          <p class="eyebrow">PROJECT GALLERY</p>
+          <h3>作品图片集 <span data-work-gallery-count>${gallery.length}</span></h3>
+          <p class="admin-muted">最多 ${WORK_GALLERY_LIMIT} 张，展示在正文介绍末尾；支持 PNG / JPEG / WebP，超过 2MB 时可选择降分辨率上传或取消。</p>
+        </div>
+        <label class="work-admin-upload-button">
+          <span>+ 上传图片</span>
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            multiple
+            data-work-gallery-input
+          />
+        </label>
+      </header>
+      <div class="work-gallery-admin-grid" data-work-gallery-list>
+        ${gallery.map((entry, index) => workGalleryItemMarkup(entry, index)).join('')}
+      </div>
+      <p class="page-list-empty" data-work-gallery-empty ${gallery.length ? 'hidden' : ''}>
+        还没有作品图片，点击右上角上传；封面图可以单独保留，也可以在这里再次添加。
+      </p>
+      <p class="work-media-panel-status" data-work-gallery-status role="status"></p>
+    </section>
+  `;
+}
+
+function workPlanItemMarkup(plan, index) {
+  const url = typeof plan?.url === 'string' ? plan.url : '';
+  const filename = String(plan?.filename || '');
+  const originalName = String(plan?.original_name || filename);
+  const previewUrl = url.startsWith('/uploads/') || url.startsWith('/media/') ? url : '';
+  const title = String(plan?.title || '项目计划书');
+  return `
+    <article
+      class="work-plan-admin-item"
+      data-work-plan-item
+      data-plan-url="${escapeHtml(url)}"
+      data-plan-filename="${escapeHtml(filename)}"
+      data-plan-original-name="${escapeHtml(originalName)}"
+      data-plan-bytes="${escapeHtml(plan?.bytes || 0)}"
+    >
+      <div class="work-plan-admin-card">
+        <div class="work-plan-admin-badge" aria-hidden="true">
+          <strong>PDF</strong>
+          <span>${String(index + 1).padStart(2, '0')}</span>
+        </div>
+        <div class="work-plan-admin-file">
+          <strong>${escapeHtml(originalName)}</strong>
+          <span>${escapeHtml(filename)} · ${escapeHtml(formatBytes(plan?.bytes))}</span>
+        </div>
+        <div class="work-plan-admin-actions">
+          ${
+            previewUrl
+              ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(previewUrl)}" target="_blank" rel="noopener">预览</a>`
+              : ''
+          }
+          <button
+            type="button"
+            data-work-plan-action="up"
+            title="上移"
+            aria-label="上移第 ${index + 1} 份项目计划书"
+          >↑</button>
+          <button
+            type="button"
+            data-work-plan-action="down"
+            title="下移"
+            aria-label="下移第 ${index + 1} 份项目计划书"
+          >↓</button>
+          <button
+            type="button"
+            class="danger"
+            data-work-plan-action="remove"
+            aria-label="移除第 ${index + 1} 份项目计划书"
+          >移除</button>
+        </div>
+      </div>
+      <div class="work-plan-admin-fields">
+        <label>
+          <span>展示标题</span>
+          <input
+            type="text"
+            maxlength="120"
+            data-work-plan-title
+            value="${escapeHtml(title)}"
+            placeholder="项目计划书"
+          />
+        </label>
+        <label>
+          <span>文件说明（可选）</span>
+          <textarea
+            maxlength="1000"
+            data-work-plan-description
+            placeholder="说明这份文档包含哪些内容"
+          >${escapeHtml(plan?.description || '')}</textarea>
+        </label>
+      </div>
+    </article>
+  `;
+}
+
+function createWorkGalleryItem(item, index) {
+  const url = String(item?.url || '');
+  const article = document.createElement('article');
+  article.className = 'work-gallery-admin-item';
+  article.dataset.workGalleryItem = '';
+  article.dataset.galleryUrl = url;
+
+  const thumb = document.createElement('div');
+  thumb.className = 'work-gallery-admin-thumb';
+  const image = document.createElement('img');
+  image.src = url;
+  image.alt = '';
+  image.loading = 'lazy';
+  const number = document.createElement('span');
+  number.textContent = String(index + 1);
+  thumb.append(image, number);
+
+  const fields = document.createElement('div');
+  fields.className = 'work-gallery-admin-fields';
+  const createTextField = (labelText, dataKey, value, placeholder) => {
+    const label = document.createElement('label');
+    const caption = document.createElement('span');
+    caption.textContent = labelText;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = 300;
+    input.dataset[dataKey] = '';
+    input.value = String(value || '');
+    input.placeholder = placeholder;
+    label.append(caption, input);
+    return label;
+  };
+  fields.append(
+    createTextField('图片替代文本', 'workGalleryAlt', item?.alt, '例如：智能小车在实验室赛道调试'),
+    createTextField('图注（可选）', 'workGalleryCaption', item?.caption, '显示在图片下方'),
+  );
+
+  const actions = document.createElement('div');
+  actions.className = 'work-gallery-admin-actions';
+  const createAction = (action, text, title, label, danger = false) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.workGalleryAction = action;
+    button.title = title;
+    button.setAttribute('aria-label', label);
+    if (danger) {
+      button.className = 'danger';
+    }
+    button.textContent = text;
+    return button;
+  };
+  actions.append(
+    createAction('up', '↑', '上移', `上移第 ${index + 1} 张图片`),
+    createAction('down', '↓', '下移', `下移第 ${index + 1} 张图片`),
+    createAction('remove', '移除', '移除', `移除第 ${index + 1} 张图片`, true),
+  );
+
+  article.append(thumb, fields, actions);
+  return article;
+}
+
+function createWorkPlanItem(plan, index) {
+  const url = String(plan?.url || '');
+  const filename = String(plan?.filename || '');
+  const originalName = String(plan?.original_name || filename);
+  const previewUrl = url.startsWith('/uploads/') || url.startsWith('/media/') ? url : '';
+  const article = document.createElement('article');
+  article.className = 'work-plan-admin-item';
+  article.dataset.workPlanItem = '';
+  article.dataset.planUrl = url;
+  article.dataset.planFilename = filename;
+  article.dataset.planOriginalName = originalName;
+  article.dataset.planBytes = String(plan?.bytes || 0);
+
+  const card = document.createElement('div');
+  card.className = 'work-plan-admin-card';
+  const badge = document.createElement('div');
+  badge.className = 'work-plan-admin-badge';
+  badge.setAttribute('aria-hidden', 'true');
+  const badgeTitle = document.createElement('strong');
+  badgeTitle.textContent = 'PDF';
+  const badgeNumber = document.createElement('span');
+  badgeNumber.textContent = String(index + 1).padStart(2, '0');
+  badge.append(badgeTitle, badgeNumber);
+
+  const file = document.createElement('div');
+  file.className = 'work-plan-admin-file';
+  const fileName = document.createElement('strong');
+  fileName.textContent = originalName;
+  const fileMeta = document.createElement('span');
+  fileMeta.textContent = `${filename} · ${formatBytes(plan?.bytes)}`;
+  file.append(fileName, fileMeta);
+
+  const actions = document.createElement('div');
+  actions.className = 'work-plan-admin-actions';
+  if (previewUrl) {
+    const preview = document.createElement('a');
+    preview.className = 'btn btn-ghost btn-sm';
+    preview.href = previewUrl;
+    preview.target = '_blank';
+    preview.rel = 'noopener';
+    preview.textContent = '预览';
+    actions.append(preview);
+  }
+  const createAction = (action, text, title, label, danger = false) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.workPlanAction = action;
+    button.title = title;
+    button.setAttribute('aria-label', label);
+    if (danger) {
+      button.className = 'danger';
+    }
+    button.textContent = text;
+    return button;
+  };
+  actions.append(
+    createAction('up', '↑', '上移', `上移第 ${index + 1} 份项目计划书`),
+    createAction('down', '↓', '下移', `下移第 ${index + 1} 份项目计划书`),
+    createAction('remove', '移除', '移除', `移除第 ${index + 1} 份项目计划书`, true),
+  );
+  card.append(badge, file, actions);
+
+  const fields = document.createElement('div');
+  fields.className = 'work-plan-admin-fields';
+  const titleLabel = document.createElement('label');
+  const titleCaption = document.createElement('span');
+  titleCaption.textContent = '展示标题';
+  const titleInput = document.createElement('input');
+  titleInput.type = 'text';
+  titleInput.maxLength = 120;
+  titleInput.dataset.workPlanTitle = '';
+  titleInput.value = String(plan?.title || '项目计划书');
+  titleInput.placeholder = '项目计划书';
+  titleLabel.append(titleCaption, titleInput);
+
+  const descriptionLabel = document.createElement('label');
+  const descriptionCaption = document.createElement('span');
+  descriptionCaption.textContent = '文件说明（可选）';
+  const descriptionInput = document.createElement('textarea');
+  descriptionInput.maxLength = 1000;
+  descriptionInput.dataset.workPlanDescription = '';
+  descriptionInput.placeholder = '说明这份文档包含哪些内容';
+  descriptionInput.value = String(plan?.description || '');
+  descriptionLabel.append(descriptionCaption, descriptionInput);
+  fields.append(titleLabel, descriptionLabel);
+
+  article.append(card, fields);
+  return article;
+}
+
+function workPlansEditorHtml(item) {
+  const plans = Array.isArray(item.plans)
+    ? item.plans.filter((entry) => entry && typeof entry.url === 'string' && entry.url)
+    : item.plan && typeof item.plan === 'object' && item.plan.url
+      ? [item.plan]
+      : [];
+  return `
+    <section class="work-media-panel" data-work-plan-editor>
+      <header class="work-media-panel-head">
+        <div>
+          <p class="eyebrow">PROJECT DOCUMENTS</p>
+          <h3>项目计划书与文档 <span data-work-plan-count>${plans.length}</span></h3>
+          <p class="admin-muted">最多 ${WORK_PLANS_LIMIT} 份 PDF，展示在作品介绍最下方；可分别设置展示标题和说明。</p>
+        </div>
+        <label class="work-admin-upload-button">
+          <span>+ 添加 PDF</span>
+          <input
+            type="file"
+            accept="application/pdf,.pdf"
+            multiple
+            data-work-plan-input
+          />
+        </label>
+      </header>
+      <div class="work-plan-admin-list" data-work-plan-list>
+        ${plans.map((plan, index) => workPlanItemMarkup(plan, index)).join('')}
+      </div>
+      <p class="page-list-empty" data-work-plan-empty ${plans.length ? 'hidden' : ''}>
+        还没有项目计划书，点击右上角可一次选择多个 PDF。
+      </p>
+      <p class="work-media-panel-status" data-work-plan-status role="status"></p>
+      <p class="admin-muted">每份文件不超过 10MB；下载时由服务器强制作为附件返回，同一文件不会重复占用空间。</p>
+    </section>
+  `;
+}
+
+function workMediaEditorHtml(item) {
+  return `
+    <div class="work-media-editor" data-work-media-editor>
+      ${workGalleryEditorHtml(item)}
+      ${workPlansEditorHtml(item)}
+    </div>
+  `;
+}
+
+function updateWorkGalleryUi(busy = false) {
+  const editor = $('[data-work-gallery-editor]');
+  if (!editor) {
+    return;
+  }
+  const list = editor.querySelector('[data-work-gallery-list]');
+  const items = list ? $$('[data-work-gallery-item]', list) : [];
+  const count = editor.querySelector('[data-work-gallery-count]');
+  const empty = editor.querySelector('[data-work-gallery-empty]');
+  const input = editor.querySelector('[data-work-gallery-input]');
+  if (count) {
+    count.textContent = String(items.length);
+  }
+  if (empty) {
+    empty.hidden = items.length > 0;
+  }
+  if (input) {
+    input.disabled = busy || items.length >= WORK_GALLERY_LIMIT;
+    input
+      .closest('.work-admin-upload-button')
+      ?.classList.toggle('is-disabled', items.length >= WORK_GALLERY_LIMIT);
+  }
+  items.forEach((item, index) => {
+    const number = item.querySelector('.work-gallery-admin-thumb span');
+    if (number) {
+      number.textContent = String(index + 1);
+    }
+    const up = item.querySelector('[data-work-gallery-action="up"]');
+    const down = item.querySelector('[data-work-gallery-action="down"]');
+    if (up) {
+      up.disabled = index === 0;
+    }
+    if (down) {
+      down.disabled = index === items.length - 1;
+    }
+  });
+}
+
+function updateWorkPlanUi(busy = false) {
+  const editor = $('[data-work-plan-editor]');
+  if (!editor) {
+    return;
+  }
+  const list = editor.querySelector('[data-work-plan-list]');
+  const items = list ? $$('[data-work-plan-item]', list) : [];
+  const count = editor.querySelector('[data-work-plan-count]');
+  const empty = editor.querySelector('[data-work-plan-empty]');
+  const input = editor.querySelector('[data-work-plan-input]');
+  if (count) {
+    count.textContent = String(items.length);
+  }
+  if (empty) {
+    empty.hidden = items.length > 0;
+  }
+  if (input) {
+    input.disabled = busy || items.length >= WORK_PLANS_LIMIT;
+    input
+      .closest('.work-admin-upload-button')
+      ?.classList.toggle('is-disabled', items.length >= WORK_PLANS_LIMIT);
+  }
+  items.forEach((item, index) => {
+    const number = item.querySelector('.work-plan-admin-badge span');
+    if (number) {
+      number.textContent = String(index + 1).padStart(2, '0');
+    }
+    const up = item.querySelector('[data-work-plan-action="up"]');
+    const down = item.querySelector('[data-work-plan-action="down"]');
+    if (up) {
+      up.disabled = index === 0;
+    }
+    if (down) {
+      down.disabled = index === items.length - 1;
+    }
+  });
+}
+
 function editorFields(kind, item) {
   if (kind === 'works') {
     return `
@@ -2720,6 +3145,7 @@ async function renderEditor(kind, rawId) {
               `
             : ''
         }
+        ${kind === 'works' ? workMediaEditorHtml(item) : ''}
       </div>
     `;
 
@@ -2814,6 +3240,10 @@ async function renderEditor(kind, rawId) {
     </form>
   `;
   renderBodyDoc();
+  if (kind === 'works') {
+    updateWorkGalleryUi();
+    updateWorkPlanUi();
+  }
   observeEditorToolbar();
 }
 
@@ -2840,6 +3270,24 @@ function readForm(form) {
         ? { label: line, value: '' }
         : { label: line.slice(0, index).trim(), value: line.slice(index + 1).trim() };
     });
+    const gallery = $$('[data-work-gallery-item]', form)
+      .map((item) => ({
+        url: item.dataset.galleryUrl || '',
+        alt: item.querySelector('[data-work-gallery-alt]')?.value.trim() || '',
+        caption: item.querySelector('[data-work-gallery-caption]')?.value.trim() || '',
+      }))
+      .filter((item) => item.url);
+    const plans = $$('[data-work-plan-item]', form)
+      .map((item, index) => ({
+        url: item.dataset.planUrl || '',
+        filename: item.dataset.planFilename || '',
+        original_name: item.dataset.planOriginalName || item.dataset.planFilename || '',
+        bytes: Number(item.dataset.planBytes || 0),
+        title:
+          item.querySelector('[data-work-plan-title]')?.value.trim() || `项目计划书 ${index + 1}`,
+        description: item.querySelector('[data-work-plan-description]')?.value.trim() || '',
+      }))
+      .filter((item) => item.url && item.filename);
     return {
       slug: value('slug'),
       title: value('title'),
@@ -2848,6 +3296,9 @@ function readForm(form) {
       featured: Boolean(form.elements.featured?.checked),
       cover: value('cover') || 'grid',
       cover_image: value('cover_image'),
+      gallery,
+      plan: plans[0] || {},
+      plans,
       accent: value('accent') || 'pink',
       sort_order: number('sort_order'),
       tags: list('tags'),
@@ -3519,6 +3970,50 @@ async function handleViewClick(event) {
   const image = event.target.closest('[data-editor-doc] img');
   if (image) {
     selectEditorImage(image);
+    return;
+  }
+
+  const workGalleryAction = event.target.closest('[data-work-gallery-action]');
+  if (workGalleryAction) {
+    const item = workGalleryAction.closest('[data-work-gallery-item]');
+    const list = item?.parentElement;
+    if (!item || !list) {
+      return;
+    }
+    const action = workGalleryAction.dataset.workGalleryAction;
+    if (action === 'remove') {
+      item.remove();
+    } else if (action === 'up' && item.previousElementSibling) {
+      list.insertBefore(item, item.previousElementSibling);
+    } else if (action === 'down' && item.nextElementSibling) {
+      list.insertBefore(item.nextElementSibling, item);
+    } else {
+      return;
+    }
+    updateWorkGalleryUi();
+    markEditorDirty();
+    return;
+  }
+
+  const workPlanAction = event.target.closest('[data-work-plan-action]');
+  if (workPlanAction) {
+    const item = workPlanAction.closest('[data-work-plan-item]');
+    const list = item?.parentElement;
+    if (!item || !list) {
+      return;
+    }
+    const action = workPlanAction.dataset.workPlanAction;
+    if (action === 'remove') {
+      item.remove();
+    } else if (action === 'up' && item.previousElementSibling) {
+      list.insertBefore(item, item.previousElementSibling);
+    } else if (action === 'down' && item.nextElementSibling) {
+      list.insertBefore(item.nextElementSibling, item);
+    } else {
+      return;
+    }
+    updateWorkPlanUi();
+    markEditorDirty();
     return;
   }
 
@@ -4947,9 +5442,22 @@ function handleDocKeydown(event) {
 
 function setImageBusy(busy) {
   document
-    .querySelectorAll('[data-image-input], [data-save-action], [data-web-preview]')
+    .querySelectorAll(
+      '[data-image-input], [data-work-gallery-input], [data-work-plan-input], [data-save-action], [data-web-preview]',
+    )
     .forEach((element) => {
-      element.disabled = busy;
+      const galleryEditor = element.closest('[data-work-gallery-editor]');
+      const galleryCount = galleryEditor
+        ? galleryEditor.querySelectorAll('[data-work-gallery-item]').length
+        : 0;
+      const planEditor = element.closest('[data-work-plan-editor]');
+      const planCount = planEditor
+        ? planEditor.querySelectorAll('[data-work-plan-item]').length
+        : 0;
+      element.disabled =
+        busy ||
+        (element.matches('[data-work-gallery-input]') && galleryCount >= WORK_GALLERY_LIMIT) ||
+        (element.matches('[data-work-plan-input]') && planCount >= WORK_PLANS_LIMIT);
     });
 }
 
@@ -4981,6 +5489,29 @@ async function uploadImage(file) {
   return (await uploadMediaFile(file)).url;
 }
 
+async function uploadWorkPlanFile(file) {
+  const form = new FormData();
+  form.append('file', file);
+  const response = await fetch('/api/admin/work-plan', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json', 'X-CSRF-Token': state.csrf },
+    body: form,
+  });
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    // Fall through to the HTTP error.
+  }
+  if (!response.ok || !payload?.ok) {
+    const error = new Error(payload?.error?.message || `项目计划书上传失败（${response.status}）`);
+    error.code = payload?.error?.code || 'upload_failed';
+    throw error;
+  }
+  return payload.data;
+}
+
 function setImageFieldValue(field, url) {
   const input = field.querySelector('input[type="hidden"]');
   if (input) {
@@ -4999,7 +5530,232 @@ function setImageFieldValue(field, url) {
   markEditorDirty();
 }
 
-function handleViewChange(event) {
+async function handleViewChange(event) {
+  const workGalleryInput = event.target.closest('[data-work-gallery-input]');
+  if (workGalleryInput) {
+    const editor = workGalleryInput.closest('[data-work-gallery-editor]');
+    const list = editor?.querySelector('[data-work-gallery-list]');
+    const status = editor?.querySelector('[data-work-gallery-status]');
+    const files = Array.from(workGalleryInput.files || []);
+    workGalleryInput.value = '';
+    if (!editor || !list || !files.length) {
+      return;
+    }
+    let added = 0;
+    let compressed = 0;
+    let skippedOversize = 0;
+    const failures = [];
+    const invalidFiles = [];
+    setImageBusy(true);
+    editor.querySelector('.work-admin-upload-button')?.classList.add('is-busy');
+    try {
+      const remaining = Math.max(
+        0,
+        WORK_GALLERY_LIMIT - $$('[data-work-gallery-item]', list).length,
+      );
+      const candidates = files.slice(0, remaining);
+      files.slice(remaining).forEach((file) => {
+        failures.push(`${file.name}（已达到 ${WORK_GALLERY_LIMIT} 张上限）`);
+      });
+      if (!candidates.length) {
+        if (status) {
+          status.textContent = `作品图片集已达到 ${WORK_GALLERY_LIMIT} 张上限。`;
+          status.dataset.tone = 'error';
+        }
+        return;
+      }
+
+      const inspected = [];
+      for (let index = 0; index < candidates.length; index += 1) {
+        const file = candidates[index];
+        if (status) {
+          status.dataset.tone = '';
+          status.textContent = `正在检查 ${index + 1} / ${candidates.length}：${file.name}`;
+        }
+        const inspection = await inspectGalleryFile(file);
+        inspected.push({ file, inspection });
+        if (inspection.kind === 'invalid') {
+          invalidFiles.push({ file, reason: inspection.reason });
+        }
+      }
+
+      const oversized = inspected.filter((item) => item.inspection.kind === 'oversize');
+      let compressOversized = false;
+      if (oversized.length) {
+        if (status) {
+          status.dataset.tone = '';
+          status.textContent = `检测到 ${oversized.length} 张超过 2MB 的图片，等待选择处理方式…`;
+        }
+        compressOversized = await confirmDialog({
+          eyebrow: 'OVERSIZE IMAGES',
+          title: `发现 ${oversized.length} 张超过 2MB 的图片`,
+          message: `${summarizeMessages(
+            oversized.map((item) => `${item.file.name}（${formatBytes(item.file.size)}）`),
+          )}。选择“降分辨率并上传”会自动缩小尺寸并压缩到 2MB 以下；选择“取消上传超限图片”将只跳过这些超限图片，其余合规图片继续上传。`,
+          confirmLabel: '降分辨率并上传',
+          cancelLabel: '取消上传超限图片',
+        });
+        if (!compressOversized) {
+          skippedOversize = oversized.length;
+        }
+      }
+
+      for (let index = 0; index < inspected.length; index += 1) {
+        const { file, inspection } = inspected[index];
+        if (inspection.kind === 'invalid') {
+          continue;
+        }
+        if (inspection.kind === 'oversize' && !compressOversized) {
+          continue;
+        }
+        if (status) {
+          status.dataset.tone = '';
+          status.textContent =
+            inspection.kind === 'oversize'
+              ? `正在压缩并上传 ${index + 1} / ${inspected.length}：${file.name}`
+              : `正在上传 ${index + 1} / ${inspected.length}：${file.name}`;
+        }
+        try {
+          let uploadFile = file;
+          let didCompress = false;
+          if (inspection.kind === 'oversize') {
+            const blob = await compressGalleryFile(file);
+            if (!blob) {
+              throw new Error('自动压缩后仍超过 2MB');
+            }
+            const extension = blob.type === 'image/webp' ? '.webp' : '.jpg';
+            const baseName = file.name.replace(/\.[^.]+$/, '') || 'image';
+            uploadFile = new File([blob], `${baseName}${extension}`, {
+              type: blob.type,
+              lastModified: Date.now(),
+            });
+            didCompress = true;
+          }
+          const uploaded = await uploadMediaFile(uploadFile);
+          const currentCount = $$('[data-work-gallery-item]', list).length;
+          list.append(
+            createWorkGalleryItem({ url: uploaded.url, alt: '', caption: '' }, currentCount),
+          );
+          added += 1;
+          if (didCompress) {
+            compressed += 1;
+          }
+          updateWorkGalleryUi(true);
+        } catch (error) {
+          failures.push(`${file.name}（${error.message}）`);
+        }
+      }
+      if (added) {
+        markEditorDirty();
+      }
+      if (status) {
+        const summaryParts = [
+          `成功 ${added} 张${compressed ? `（其中自动压缩 ${compressed} 张）` : ''}`,
+        ];
+        if (skippedOversize) {
+          summaryParts.push(`已取消上传超限 ${skippedOversize} 张`);
+        }
+        if (invalidFiles.length) {
+          summaryParts.push(
+            `不合规不予上传 ${invalidFiles.length} 张：${summarizeMessages(
+              invalidFiles.map((item) => `${item.file.name}（${item.reason}）`),
+            )}`,
+          );
+        }
+        if (failures.length) {
+          summaryParts.push(`失败 ${failures.length} 张：${summarizeMessages(failures)}`);
+        }
+        status.textContent = `批量处理完成：${summaryParts.join('；')}`;
+        status.dataset.tone = invalidFiles.length || failures.length ? 'error' : 'ok';
+      }
+    } finally {
+      setImageBusy(false);
+      updateWorkGalleryUi();
+      editor.querySelector('.work-admin-upload-button')?.classList.remove('is-busy');
+    }
+    return;
+  }
+
+  const workPlanInput = event.target.closest('[data-work-plan-input]');
+  if (workPlanInput) {
+    const editor = workPlanInput.closest('[data-work-plan-editor]');
+    const list = editor?.querySelector('[data-work-plan-list]');
+    const status = editor?.querySelector('[data-work-plan-status]');
+    const files = Array.from(workPlanInput.files || []);
+    workPlanInput.value = '';
+    if (!editor || !list || !files.length) {
+      return;
+    }
+    let added = 0;
+    const failures = [];
+    setImageBusy(true);
+    editor.querySelector('.work-admin-upload-button')?.classList.add('is-busy');
+    try {
+      for (let index = 0; index < files.length; index += 1) {
+        const file = files[index];
+        const currentCount = $$('[data-work-plan-item]', list).length;
+        if (currentCount >= WORK_PLANS_LIMIT) {
+          failures.push(`已达到 ${WORK_PLANS_LIMIT} 份上限`);
+          break;
+        }
+        if (file.size > 10 * 1024 * 1024) {
+          failures.push(`${file.name}（超过 10MB）`);
+          continue;
+        }
+        if (status) {
+          status.dataset.tone = '';
+          status.textContent = `正在上传并校验 ${index + 1} / ${files.length}：${file.name}`;
+        }
+        try {
+          const uploaded = await uploadWorkPlanFile(file);
+          if (
+            $$('[data-work-plan-item]', list).some((item) => item.dataset.planUrl === uploaded.url)
+          ) {
+            failures.push(`${file.name}（列表中已存在）`);
+            continue;
+          }
+          const originalName = String(
+            uploaded.original_name || uploaded.filename || '项目计划书.pdf',
+          );
+          const defaultTitle =
+            originalName
+              .replace(/\.pdf$/i, '')
+              .trim()
+              .slice(0, 120) || `项目计划书 ${currentCount + 1}`;
+          list.append(
+            createWorkPlanItem(
+              {
+                ...uploaded,
+                title: defaultTitle,
+                description: '',
+              },
+              currentCount,
+            ),
+          );
+          added += 1;
+          updateWorkPlanUi(true);
+        } catch (error) {
+          failures.push(`${file.name}（${error.message}）`);
+        }
+      }
+      if (added) {
+        markEditorDirty();
+      }
+      if (status) {
+        const summary = added
+          ? `已添加 ${added} 份项目计划书${failures.length ? `；未上传：${summarizeMessages(failures)}` : ''}`
+          : `没有文件被添加：${summarizeMessages(failures)}`;
+        status.textContent = summary;
+        status.dataset.tone = failures.length ? 'error' : 'ok';
+      }
+    } finally {
+      setImageBusy(false);
+      updateWorkPlanUi();
+      editor.querySelector('.work-admin-upload-button')?.classList.remove('is-busy');
+    }
+    return;
+  }
+
   const zoomInput = event.target.closest('[data-hero-zoom-input]');
   if (zoomInput) {
     const surface = $('[data-hero-drag-surface]');

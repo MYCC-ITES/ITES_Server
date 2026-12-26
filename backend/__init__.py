@@ -99,13 +99,14 @@ def create_app(test_config: dict | None = None) -> Flask:
     if not admin_base_url and origins:
         admin_base_url = origins[0]
     public_base_url = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
-    gallery_limit = max(1, int(os.environ.get("GALLERY_LIMIT", "24") or 24))
+    gallery_limit = max(1, int(os.environ.get("GALLERY_LIMIT", "100") or 100))
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "dev-secret-change-me"),
         DATABASE_URL=os.environ.get("DATABASE_URL", ""),
         AUTO_MIGRATE=auto_migrate,
-        # 原始图片 2MB 上限由 media.py 校验；这里额外留出 multipart 请求开销。
-        MAX_CONTENT_LENGTH=2 * 1024 * 1024 + 64 * 1024,
+        # 原始图片 2MB、计划书 PDF 10MB 上限由 media.py 校验；
+        # 这里为 multipart 请求开销留出额外空间。
+        MAX_CONTENT_LENGTH=media.MAX_DOCUMENT_BYTES + 128 * 1024,
         WEBAUTHN_RP_ID=os.environ.get("WEBAUTHN_RP_ID", "mycc-ites.top"),
         WEBAUTHN_RP_NAME=os.environ.get("WEBAUTHN_RP_NAME", "ITES 管理台"),
         WEBAUTHN_ORIGINS=origins,
@@ -249,6 +250,32 @@ def create_app(test_config: dict | None = None) -> Flask:
             "public, max-age=31536000, immutable" if immutable else "public, max-age=3600"
         )
         return response
+
+    @app.get("/api/work-files/<filename>")
+    def work_file_download(filename: str):
+        if not re.fullmatch(r"[0-9a-f]{64}\.pdf", filename):
+            return _api_not_found()
+        row = (
+            db.get_db()
+            .execute(
+                """
+                SELECT original_name
+                FROM media
+                WHERE filename = %s AND kind = 'document'
+                """,
+                (filename,),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return _api_not_found()
+        return send_from_directory(
+            str(uploads_dir),
+            filename,
+            as_attachment=True,
+            download_name=row["original_name"] or filename,
+            max_age=0,
+        )
 
     @app.get("/robots.txt")
     def robots():
