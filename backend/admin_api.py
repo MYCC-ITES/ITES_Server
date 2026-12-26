@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 from urllib.parse import quote
 
 from flask import Blueprint, current_app, g, jsonify, request
@@ -1384,8 +1385,7 @@ def _work_plan_entry(raw: Any, index: int) -> dict[str, Any]:
         "description": _text(raw, "description", required=False, max_len=1000),
         "url": url,
         "filename": filename,
-        "original_name": _text(raw, "original_name", required=False, max_len=255)
-        or filename,
+        "original_name": _text(raw, "original_name", required=False, max_len=255) or filename,
         "mime": "application/pdf",
         "bytes": size,
     }

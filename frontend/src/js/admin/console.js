@@ -2704,6 +2704,157 @@ function workPlanItemMarkup(plan, index) {
   `;
 }
 
+function createWorkGalleryItem(item, index) {
+  const url = String(item?.url || '');
+  const article = document.createElement('article');
+  article.className = 'work-gallery-admin-item';
+  article.dataset.workGalleryItem = '';
+  article.dataset.galleryUrl = url;
+
+  const thumb = document.createElement('div');
+  thumb.className = 'work-gallery-admin-thumb';
+  const image = document.createElement('img');
+  image.src = url;
+  image.alt = '';
+  image.loading = 'lazy';
+  const number = document.createElement('span');
+  number.textContent = String(index + 1);
+  thumb.append(image, number);
+
+  const fields = document.createElement('div');
+  fields.className = 'work-gallery-admin-fields';
+  const createTextField = (labelText, dataKey, value, placeholder) => {
+    const label = document.createElement('label');
+    const caption = document.createElement('span');
+    caption.textContent = labelText;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = 300;
+    input.dataset[dataKey] = '';
+    input.value = String(value || '');
+    input.placeholder = placeholder;
+    label.append(caption, input);
+    return label;
+  };
+  fields.append(
+    createTextField('图片替代文本', 'workGalleryAlt', item?.alt, '例如：智能小车在实验室赛道调试'),
+    createTextField('图注（可选）', 'workGalleryCaption', item?.caption, '显示在图片下方'),
+  );
+
+  const actions = document.createElement('div');
+  actions.className = 'work-gallery-admin-actions';
+  const createAction = (action, text, title, label, danger = false) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.workGalleryAction = action;
+    button.title = title;
+    button.setAttribute('aria-label', label);
+    if (danger) {
+      button.className = 'danger';
+    }
+    button.textContent = text;
+    return button;
+  };
+  actions.append(
+    createAction('up', '↑', '上移', `上移第 ${index + 1} 张图片`),
+    createAction('down', '↓', '下移', `下移第 ${index + 1} 张图片`),
+    createAction('remove', '移除', '移除', `移除第 ${index + 1} 张图片`, true),
+  );
+
+  article.append(thumb, fields, actions);
+  return article;
+}
+
+function createWorkPlanItem(plan, index) {
+  const url = String(plan?.url || '');
+  const filename = String(plan?.filename || '');
+  const originalName = String(plan?.original_name || filename);
+  const previewUrl = url.startsWith('/uploads/') || url.startsWith('/media/') ? url : '';
+  const article = document.createElement('article');
+  article.className = 'work-plan-admin-item';
+  article.dataset.workPlanItem = '';
+  article.dataset.planUrl = url;
+  article.dataset.planFilename = filename;
+  article.dataset.planOriginalName = originalName;
+  article.dataset.planBytes = String(plan?.bytes || 0);
+
+  const card = document.createElement('div');
+  card.className = 'work-plan-admin-card';
+  const badge = document.createElement('div');
+  badge.className = 'work-plan-admin-badge';
+  badge.setAttribute('aria-hidden', 'true');
+  const badgeTitle = document.createElement('strong');
+  badgeTitle.textContent = 'PDF';
+  const badgeNumber = document.createElement('span');
+  badgeNumber.textContent = String(index + 1).padStart(2, '0');
+  badge.append(badgeTitle, badgeNumber);
+
+  const file = document.createElement('div');
+  file.className = 'work-plan-admin-file';
+  const fileName = document.createElement('strong');
+  fileName.textContent = originalName;
+  const fileMeta = document.createElement('span');
+  fileMeta.textContent = `${filename} · ${formatBytes(plan?.bytes)}`;
+  file.append(fileName, fileMeta);
+
+  const actions = document.createElement('div');
+  actions.className = 'work-plan-admin-actions';
+  if (previewUrl) {
+    const preview = document.createElement('a');
+    preview.className = 'btn btn-ghost btn-sm';
+    preview.href = previewUrl;
+    preview.target = '_blank';
+    preview.rel = 'noopener';
+    preview.textContent = '预览';
+    actions.append(preview);
+  }
+  const createAction = (action, text, title, label, danger = false) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.workPlanAction = action;
+    button.title = title;
+    button.setAttribute('aria-label', label);
+    if (danger) {
+      button.className = 'danger';
+    }
+    button.textContent = text;
+    return button;
+  };
+  actions.append(
+    createAction('up', '↑', '上移', `上移第 ${index + 1} 份项目计划书`),
+    createAction('down', '↓', '下移', `下移第 ${index + 1} 份项目计划书`),
+    createAction('remove', '移除', '移除', `移除第 ${index + 1} 份项目计划书`, true),
+  );
+  card.append(badge, file, actions);
+
+  const fields = document.createElement('div');
+  fields.className = 'work-plan-admin-fields';
+  const titleLabel = document.createElement('label');
+  const titleCaption = document.createElement('span');
+  titleCaption.textContent = '展示标题';
+  const titleInput = document.createElement('input');
+  titleInput.type = 'text';
+  titleInput.maxLength = 120;
+  titleInput.dataset.workPlanTitle = '';
+  titleInput.value = String(plan?.title || '项目计划书');
+  titleInput.placeholder = '项目计划书';
+  titleLabel.append(titleCaption, titleInput);
+
+  const descriptionLabel = document.createElement('label');
+  const descriptionCaption = document.createElement('span');
+  descriptionCaption.textContent = '文件说明（可选）';
+  const descriptionInput = document.createElement('textarea');
+  descriptionInput.maxLength = 1000;
+  descriptionInput.dataset.workPlanDescription = '';
+  descriptionInput.placeholder = '说明这份文档包含哪些内容';
+  descriptionInput.value = String(plan?.description || '');
+  descriptionLabel.append(descriptionCaption, descriptionInput);
+  fields.append(titleLabel, descriptionLabel);
+
+  article.append(card, fields);
+  return article;
+}
+
 function workPlansEditorHtml(item) {
   const plans = Array.isArray(item.plans)
     ? item.plans.filter((entry) => entry && typeof entry.url === 'string' && entry.url)
@@ -5482,9 +5633,8 @@ async function handleViewChange(event) {
           }
           const uploaded = await uploadMediaFile(uploadFile);
           const currentCount = $$('[data-work-gallery-item]', list).length;
-          list.insertAdjacentHTML(
-            'beforeend',
-            workGalleryItemMarkup({ url: uploaded.url, alt: '', caption: '' }, currentCount),
+          list.append(
+            createWorkGalleryItem({ url: uploaded.url, alt: '', caption: '' }, currentCount),
           );
           added += 1;
           if (didCompress) {
@@ -5572,9 +5722,8 @@ async function handleViewChange(event) {
               .replace(/\.pdf$/i, '')
               .trim()
               .slice(0, 120) || `项目计划书 ${currentCount + 1}`;
-          list.insertAdjacentHTML(
-            'beforeend',
-            workPlanItemMarkup(
+          list.append(
+            createWorkPlanItem(
               {
                 ...uploaded,
                 title: defaultTitle,

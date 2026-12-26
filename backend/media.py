@@ -319,7 +319,7 @@ def save_upload(upload, *, max_items: int | None = None) -> dict[str, Any]:
             if existing is not None:
                 if (existing.get("kind") or "image") != "image":
                     raise MediaError("invalid_file", "该文件与已有文档冲突", 409)
-                _ensure_files(directory, processed)
+                written.extend(_ensure_files(directory, processed))
                 return _media_payload(existing, deduplicated=True)
 
             if max_items is not None:
@@ -426,7 +426,7 @@ def save_document_upload(upload) -> dict[str, Any]:
             if existing is not None:
                 if (existing.get("kind") or "image") != "document":
                     raise MediaError("invalid_file", "该文件与已有图片冲突", 409)
-                _ensure_files(directory, processed)
+                written.extend(_ensure_files(directory, processed))
                 return _media_payload(existing, deduplicated=True)
 
             written.extend(_ensure_files(directory, processed))

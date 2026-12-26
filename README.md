@@ -286,8 +286,8 @@ npm run format:check
 npm run lint
 cd ..
 
-# 后端测试
-TEST_DATABASE_URL=postgresql://ites_app:密码@127.0.0.1:5432/ites_test \
+# 后端测试（将占位符替换为本地测试库连接串）
+TEST_DATABASE_URL='<postgresql-test-dsn>' \
   .venv/bin/python -m unittest discover -s backend/tests -t . -v
 ```
 
@@ -506,7 +506,7 @@ GitHub Actions 包含两条工作流：
    npm run build
    cd ..
 
-   TEST_DATABASE_URL=postgresql://ites_app:密码@127.0.0.1:5432/ites_test \
+   TEST_DATABASE_URL='<postgresql-test-dsn>' \
      .venv/bin/python -m unittest discover -s backend/tests -t . -v
    ```
 
