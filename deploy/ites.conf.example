@@ -25,7 +25,9 @@
 # ---------- 站点与部署 ----------
 # ITES_SITE=www.mycc-ites.top
 # ITES_WEB_ROOT=/www/wwwroot/www.mycc-ites.top
-# copy：把 frontend/dist 同步到站点根；inplace：站点根就是 frontend/dist
+# copy：把 frontend/dist 同步到 /www/wwwroot/<域名> 等独立站点根
+# inplace：站点根就是 frontend/dist
+# 自动判定：站点根与 frontend/dist 不同时按 copy 处理
 # ITES_DEPLOY_MODE=copy
 
 # ---------- 管理台（Cloudflare Tunnel 回源） ----------
@@ -55,6 +57,8 @@
 # ITES_SESSION_IDLE_MINUTES=30
 # ITES_SESSION_ABSOLUTE_HOURS=12
 # ITES_SESSION_COOKIE_SECURE=1
+# 图库最多保存的图片数量（默认 24）
+# ITES_GALLERY_LIMIT=24
 
 # ---------- 后端 ----------
 # ITES_PORT=8000

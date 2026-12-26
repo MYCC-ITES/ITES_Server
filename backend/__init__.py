@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -37,6 +39,10 @@ DETAIL_ROUTES = [
     ("/news/<slug>", "news-detail.html", content_repo.news_detail, "news"),
     ("/team/<slug>", "team-detail.html", content_repo.team_detail, "team"),
 ]
+WORK_HERO_VISUAL_RE = re.compile(
+    r"<!-- WORK_HERO_VISUAL_BEGIN -->.*?<!-- WORK_HERO_VISUAL_END -->",
+    re.DOTALL,
+)
 
 
 class StaticPathConverter(PathConverter):
@@ -93,11 +99,13 @@ def create_app(test_config: dict | None = None) -> Flask:
     if not admin_base_url and origins:
         admin_base_url = origins[0]
     public_base_url = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    gallery_limit = max(1, int(os.environ.get("GALLERY_LIMIT", "24") or 24))
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "dev-secret-change-me"),
         DATABASE_URL=os.environ.get("DATABASE_URL", ""),
         AUTO_MIGRATE=auto_migrate,
-        MAX_CONTENT_LENGTH=2 * 1024 * 1024,
+        # 原始图片 2MB 上限由 media.py 校验；这里额外留出 multipart 请求开销。
+        MAX_CONTENT_LENGTH=2 * 1024 * 1024 + 64 * 1024,
         WEBAUTHN_RP_ID=os.environ.get("WEBAUTHN_RP_ID", "mycc-ites.top"),
         WEBAUTHN_RP_NAME=os.environ.get("WEBAUTHN_RP_NAME", "ITES 管理台"),
         WEBAUTHN_ORIGINS=origins,
@@ -117,6 +125,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         SMTP_TIMEOUT=int(os.environ.get("SMTP_TIMEOUT", "10") or 10),
         SMTP_MAX_PENDING=int(os.environ.get("SMTP_MAX_PENDING", "100") or 100),
         CONTACT_NOTIFY_TO=os.environ.get("CONTACT_NOTIFY_TO", ""),
+        GALLERY_LIMIT=gallery_limit,
     )
     if test_config:
         app.config.update(test_config)
@@ -157,6 +166,36 @@ def create_app(test_config: dict | None = None) -> Flask:
             )
         return send_from_directory(str(DIST_DIR), filename), status
 
+    def send_work_page(detail: dict, status: int = 200):
+        path = DIST_DIR / "work.html"
+        if not path.is_file():
+            return send_page("work.html", status)
+        text = path.read_text(encoding="utf-8")
+        cover_image = str(detail.get("cover_image") or "").strip()
+        if cover_image.startswith(("/uploads/", "/media/")):
+            srcset = str(detail.get("cover_image_srcset") or "").strip()
+            alt = f"{detail.get('title', '作品')}项目展示图"
+            srcset_attr = (
+                f' srcset="{html.escape(srcset, quote=True)}"'
+                ' sizes="(max-width: 960px) 100vw, 68vw"'
+                if srcset
+                else ""
+            )
+            visual = (
+                '<div class="work-hero-visual work-hero-visual--photo">'
+                f'<img class="work-hero-image" src="{html.escape(cover_image, quote=True)}"'
+                f'{srcset_attr} alt="{html.escape(alt, quote=True)}"'
+                ' decoding="async" fetchpriority="high" />'
+                "</div>"
+            )
+            text = text.replace(
+                "work-hero--art work-hero--initial",
+                "work-hero--photo work-hero--initial",
+                1,
+            )
+            text = WORK_HERO_VISUAL_RE.sub(lambda _match: visual, text, count=1)
+        return app.make_response((text, status, {"Content-Type": "text/html; charset=utf-8"}))
+
     for route, filename in PAGE_FILES.items():
         endpoint = "page_" + filename.removesuffix(".html").replace("-", "_")
         app.add_url_rule(
@@ -179,9 +218,14 @@ def create_app(test_config: dict | None = None) -> Flask:
                 data = content_repo.preview_payload(kind, preview.get("id"))
                 if data is None or data.get("slug") != slug:
                     return send_page("404.html", 404)
+                if kind == "works":
+                    return send_work_page(data)
                 return send_page(f)
-            if validate(slug) is None:
+            detail = validate(slug)
+            if detail is None:
                 return send_page("404.html", 404)
+            if kind == "works":
+                return send_work_page(detail)
             return send_page(f)
 
         app.add_url_rule(route, endpoint=f"detail_{endpoint}", view_func=view)
@@ -282,7 +326,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; "
             "connect-src 'self' https://cloudflareinsights.com; base-uri 'self'; form-action 'self'; "
             "frame-ancestors 'self'",
         )

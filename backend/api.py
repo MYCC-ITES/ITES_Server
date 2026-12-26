@@ -80,6 +80,11 @@ def site():
     return ok(data)
 
 
+@api_bp.get("/heroes")
+def heroes():
+    return ok(repo.hero_payloads())
+
+
 @api_bp.get("/preview/<token>")
 def preview(token: str):
     retry_after = ratelimit.consume(

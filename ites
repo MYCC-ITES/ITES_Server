@@ -15,7 +15,7 @@
 #   sudo ites logs -f
 
 # 脚本版本号（手动维护，每次修改后更新）
-ITES_VERSION="V0.1.9"
+ITES_VERSION="V0.1.11"
 
 set -euo pipefail
 
@@ -76,11 +76,13 @@ nginx 选项:
   ITES_CONFIG=/etc/ites/ites.conf
   ITES_PROFILE=production|development
   ITES_ROOT ITES_USER ITES_VENV ITES_SITE ITES_WEB_ROOT
-  ITES_DEPLOY_MODE=inplace|copy  ITES_PORT ITES_WORKERS
+  ITES_DEPLOY_MODE=inplace|copy  部署模式（站点根不等于 frontend/dist 时自动使用 copy）
+  ITES_PORT ITES_WORKERS
   ITES_DATABASE_URL ITES_PG_DUMP
   ITES_SECRET_KEY ITES_WEBAUTHN_RP_ID ITES_WEBAUTHN_RP_NAME
   ITES_WEBAUTHN_ORIGINS ITES_ADMIN_BASE_URL ITES_PUBLIC_BASE_URL
   ITES_SESSION_IDLE_MINUTES ITES_SESSION_ABSOLUTE_HOURS ITES_SESSION_COOKIE_SECURE
+  ITES_GALLERY_LIMIT
   ITES_ADMIN_HOST ITES_ADMIN_PORT ITES_PUBLIC_HOST ITES_ADMIN_CONF_NAME
   ITES_BT_PROJECT ITES_BT_PANEL ITES_BT_PYTHON ITES_BT_PROJECT_DIR
   ITES_NGINX_BIN ITES_NGINX_CONF ITES_NGINX_BACKUP_DIR
@@ -463,23 +465,39 @@ resolve_deploy_mode() {
     local web="$2"
     local dist="$root/frontend/dist"
     local mode="${ITES_DEPLOY_MODE:-}"
+    local dist_real="" web_real=""
+
     if [ -n "$mode" ]; then
         case "$mode" in
-            inplace|copy)
-                printf '%s\n' "$mode"
-                return 0
-                ;;
+            inplace|copy) ;;
             *)
                 echo "[ites] 错误：ITES_DEPLOY_MODE 只能是 inplace 或 copy（当前: $mode）" >&2
                 return 1
                 ;;
         esac
     fi
-    if [ -n "$web" ] && [ "$(readlink -f "$web" 2>/dev/null || printf '%s' "$web")" = "$(readlink -f "$dist" 2>/dev/null || printf '%s' "$dist")" ]; then
-        printf 'inplace\n'
-    else
+
+    # 部署模式必须与实际站点根一致：
+    # - 站点根就是 frontend/dist（含软链接）时只能 inplace
+    # - 站点根是 /www/wwwroot/<域名> 等独立目录时只能 copy
+    if [ -n "$web" ]; then
+        dist_real="$(readlink -f "$dist" 2>/dev/null || printf '%s' "$dist")"
+        web_real="$(readlink -f "$web" 2>/dev/null || printf '%s' "$web")"
+        if [ "$web_real" = "$dist_real" ]; then
+            if [ "$mode" = "copy" ]; then
+                printf '[ites] 提示：站点根 %s 就是 frontend/dist，已忽略 ITES_DEPLOY_MODE=copy，按 inplace 处理\n' "$web" >&2
+            fi
+            printf 'inplace\n'
+            return 0
+        fi
+        if [ "$mode" = "inplace" ]; then
+            printf '[ites] 提示：站点根 %s 是独立托管目录，已忽略 ITES_DEPLOY_MODE=inplace，按 copy 模式同步\n' "$web" >&2
+        fi
         printf 'copy\n'
+        return 0
     fi
+
+    printf '%s\n' "${mode:-copy}"
 }
 
 resolve_site_and_web_root() {
@@ -822,7 +840,8 @@ sync_app_env() {
         ITES_DATABASE_URL ITES_SECRET_KEY ITES_WEBAUTHN_RP_ID \
         ITES_WEBAUTHN_RP_NAME ITES_WEBAUTHN_ORIGINS ITES_ADMIN_BASE_URL \
         ITES_PUBLIC_BASE_URL ITES_SESSION_IDLE_MINUTES \
-        ITES_SESSION_ABSOLUTE_HOURS ITES_SESSION_COOKIE_SECURE ITES_ADMIN_HOST; do
+        ITES_SESSION_ABSOLUTE_HOURS ITES_SESSION_COOKIE_SECURE ITES_GALLERY_LIMIT \
+        ITES_ADMIN_HOST; do
         if [ -n "${!key:-}" ]; then
             has_explicit=1
             break
@@ -834,7 +853,7 @@ sync_app_env() {
     fi
 
     local env_db env_secret env_rp_id env_rp_name env_origins env_admin env_public
-    local env_idle env_abs env_cookie env_automigrate
+    local env_idle env_abs env_cookie env_automigrate env_gallery
     env_db="$(read_env_value "$target" DATABASE_URL || true)"
     env_secret="$(read_env_value "$target" SECRET_KEY || true)"
     env_rp_id="$(read_env_value "$target" WEBAUTHN_RP_ID || true)"
@@ -846,8 +865,9 @@ sync_app_env() {
     env_abs="$(read_env_value "$target" SESSION_ABSOLUTE_HOURS || true)"
     env_cookie="$(read_env_value "$target" SESSION_COOKIE_SECURE || true)"
     env_automigrate="$(read_env_value "$target" AUTO_MIGRATE || true)"
+    env_gallery="$(read_env_value "$target" GALLERY_LIMIT || true)"
 
-    local db secret rp_id rp_name origins admin public idle abs cookie
+    local db secret rp_id rp_name origins admin public idle abs cookie gallery_limit
     db="${ITES_DATABASE_URL:-$env_db}"
     [ -n "$db" ] || db="$(db_url || true)"
     [ -n "$db" ] || {
@@ -878,6 +898,18 @@ sync_app_env() {
     [ -n "$abs" ] || abs="$SESSION_ABSOLUTE_HOURS"
     cookie="${ITES_SESSION_COOKIE_SECURE:-$env_cookie}"
     [ -n "$cookie" ] || cookie="$SESSION_COOKIE_SECURE"
+    gallery_limit="${ITES_GALLERY_LIMIT:-$env_gallery}"
+    [ -n "$gallery_limit" ] || gallery_limit=24
+    case "$gallery_limit" in
+        ''|*[!0-9]*)
+            echo "[ites] 错误：GALLERY_LIMIT 必须是正整数（当前: $gallery_limit）" >&2
+            return 1
+            ;;
+    esac
+    [ "$gallery_limit" -ge 1 ] || {
+        echo "[ites] 错误：GALLERY_LIMIT 必须大于 0（当前: $gallery_limit）" >&2
+        return 1
+    }
     local cookie_name="admin_session"
     [ "$cookie" = "1" ] && cookie_name="__Host-admin_session"
     local automigrate="${env_automigrate:-1}"
@@ -923,6 +955,7 @@ sync_app_env() {
         printf 'SESSION_ABSOLUTE_HOURS=%s\n' "$abs"
         printf 'SESSION_COOKIE_SECURE=%s\n' "$cookie"
         printf 'ADMIN_COOKIE_NAME=%s\n' "$cookie_name"
+        printf 'GALLERY_LIMIT=%s\n' "$gallery_limit"
         printf 'AUTO_MIGRATE=%s\n' "$automigrate"
     } >"$meta"
     if ! python3 - "$tmp" "$meta" <<'PY'

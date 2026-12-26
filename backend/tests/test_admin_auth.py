@@ -1265,6 +1265,358 @@ class AdminAuthTestCase(unittest.TestCase):
                 conn.execute("DELETE FROM works WHERE slug = %s", (work_slug,))
                 conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
 
+    def test_gallery_limit_hero_switching_and_delete_protection(self) -> None:
+        _authenticator, csrf = self._register()
+        self.app.config["GALLERY_LIMIT"] = 2
+        images = [
+            image_bytes("PNG", size=(500, 320), color=(220, 70, 80)),
+            image_bytes("PNG", size=(520, 330), color=(40, 170, 150)),
+            image_bytes("PNG", size=(540, 340), color=(230, 180, 50)),
+        ]
+        digests = [hashlib.sha256(raw).hexdigest() for raw in images]
+        work_slug = "test-gallery-hero-detail"
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM page_heroes")
+            conn.execute("DELETE FROM media")
+        try:
+            uploaded = []
+            for index, raw in enumerate(images[:2]):
+                response = self.client.post(
+                    "/api/admin/uploads",
+                    data={"file": (io.BytesIO(raw), f"gallery-{index}.png")},
+                    headers=self._headers(csrf),
+                    content_type="multipart/form-data",
+                )
+                self.assertEqual(response.status_code, 200, response.get_json())
+                uploaded.append(response.get_json()["data"])
+
+            duplicate = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(images[0]), "duplicate.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(duplicate.status_code, 200, duplicate.get_json())
+            self.assertTrue(duplicate.get_json()["data"]["deduplicated"])
+
+            over_limit = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(images[2]), "third.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(over_limit.status_code, 409, over_limit.get_json())
+            self.assertEqual(
+                over_limit.get_json()["error"]["code"],
+                "gallery_limit_reached",
+            )
+
+            gallery = self.client.get("/api/admin/gallery")
+            self.assertEqual(gallery.status_code, 200, gallery.get_json())
+            gallery_data = gallery.get_json()["data"]
+            self.assertEqual(gallery_data["limit"], 2)
+            self.assertEqual(gallery_data["count"], 2)
+            self.assertEqual(
+                set(gallery_data["heroes"]),
+                {"home", "news", "works", "about", "team"},
+            )
+
+            first, second = uploaded
+            renamed = self.client.patch(
+                f"/api/admin/gallery/{first['id']}",
+                json={"original_name": "  项目主图  "},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(renamed.status_code, 200, renamed.get_json())
+            self.assertEqual(renamed.get_json()["data"]["original_name"], "项目主图")
+            invalid_name = self.client.patch(
+                f"/api/admin/gallery/{second['id']}",
+                json={"original_name": "../bad/name"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(invalid_name.status_code, 400, invalid_name.get_json())
+            self.assertEqual(invalid_name.get_json()["error"]["code"], "validation_error")
+
+            selected = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": first["id"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(selected.status_code, 200, selected.get_json())
+            self.assertEqual(selected.get_json()["data"]["hero"]["url"], first["url"])
+            self.assertEqual(selected.get_json()["data"]["hero"]["position_x"], 50)
+            self.assertEqual(selected.get_json()["data"]["hero"]["position_y"], 45)
+            self.assertEqual(selected.get_json()["data"]["hero"]["mask_width"], 68)
+            self.assertEqual(selected.get_json()["data"]["hero"]["zoom"], 116)
+            public_heroes = self.client.get("/api/heroes").get_json()["data"]
+            self.assertEqual(public_heroes["home"]["url"], first["url"])
+            self.assertEqual(public_heroes["home"]["alt"], "项目主图")
+            self.assertIsNone(public_heroes["works"]["media_id"])
+            self.assertEqual(public_heroes["works"]["position_x"], 50)
+            self.assertEqual(public_heroes["works"]["position_y"], 45)
+            self.assertEqual(public_heroes["works"]["mask_width"], 68)
+            self.assertEqual(public_heroes["works"]["zoom"], 116)
+
+            positioned = self.client.put(
+                "/api/admin/heroes/home",
+                json={
+                    "media_id": first["id"],
+                    "position_x": 78,
+                    "position_y": 22,
+                    "mask_width": 76,
+                    "zoom": 140,
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(positioned.status_code, 200, positioned.get_json())
+            self.assertEqual(positioned.get_json()["data"]["hero"]["position_x"], 78)
+            self.assertEqual(positioned.get_json()["data"]["hero"]["position_y"], 22)
+            self.assertEqual(positioned.get_json()["data"]["hero"]["mask_width"], 76)
+            self.assertEqual(positioned.get_json()["data"]["hero"]["zoom"], 140)
+            public_heroes = self.client.get("/api/heroes").get_json()["data"]
+            self.assertEqual(public_heroes["home"]["position_x"], 78)
+            self.assertEqual(public_heroes["home"]["position_y"], 22)
+            self.assertEqual(public_heroes["home"]["mask_width"], 76)
+            self.assertEqual(public_heroes["home"]["zoom"], 140)
+
+            invalid_position = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": first["id"], "position_x": 101, "position_y": 22},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(invalid_position.status_code, 400, invalid_position.get_json())
+            self.assertEqual(
+                invalid_position.get_json()["error"]["code"],
+                "validation_error",
+            )
+            invalid_mask = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": first["id"], "mask_width": 96},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(invalid_mask.status_code, 400, invalid_mask.get_json())
+            self.assertEqual(
+                invalid_mask.get_json()["error"]["code"],
+                "validation_error",
+            )
+            invalid_zoom = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": first["id"], "zoom": 221},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(invalid_zoom.status_code, 400, invalid_zoom.get_json())
+            self.assertEqual(
+                invalid_zoom.get_json()["error"]["code"],
+                "validation_error",
+            )
+
+            protected = self.client.delete(
+                f"/api/admin/gallery/{first['id']}",
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(protected.status_code, 409, protected.get_json())
+            self.assertEqual(protected.get_json()["error"]["code"], "media_in_use")
+
+            work = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(
+                    work_slug,
+                    status="published",
+                    cover_image=first["url"],
+                ),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(work.status_code, 201, work.get_json())
+            detail_page = self.client.get(f"/works/{work_slug}")
+            self.assertEqual(detail_page.status_code, 200)
+            detail_html = detail_page.get_data(as_text=True)
+            self.assertIn("work-hero--photo work-hero--initial", detail_html)
+            self.assertIn(first["url"], detail_html)
+            work_data = work.get_json()["data"]
+            deleted_work = self.client.delete(
+                f"/api/admin/works/{work_data['id']}",
+                json={"version": work_data["version"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(deleted_work.status_code, 200, deleted_work.get_json())
+
+            reset = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": None},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(reset.status_code, 200, reset.get_json())
+            self.assertIsNone(reset.get_json()["data"]["hero"])
+            reset_config = reset.get_json()["data"]["heroes"]["home"]
+            self.assertIsNone(reset_config["media_id"])
+            self.assertEqual(reset_config["position_x"], 50)
+            self.assertEqual(reset_config["position_y"], 45)
+            self.assertEqual(reset_config["mask_width"], 68)
+            self.assertEqual(reset_config["zoom"], 116)
+
+            default_saved = self.client.put(
+                "/api/admin/heroes/home",
+                json={
+                    "media_id": None,
+                    "position_x": 32,
+                    "position_y": 60,
+                    "mask_width": 54,
+                    "zoom": 150,
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(default_saved.status_code, 200, default_saved.get_json())
+            self.assertIsNone(default_saved.get_json()["data"]["hero"])
+            default_config = default_saved.get_json()["data"]["heroes"]["home"]
+            self.assertIsNone(default_config["media_id"])
+            self.assertEqual(default_config["position_x"], 32)
+            self.assertEqual(default_config["position_y"], 60)
+            self.assertEqual(default_config["mask_width"], 54)
+            self.assertEqual(default_config["zoom"], 150)
+            public_heroes = self.client.get("/api/heroes").get_json()["data"]
+            self.assertEqual(public_heroes["home"]["position_x"], 32)
+            self.assertEqual(public_heroes["home"]["position_y"], 60)
+            self.assertEqual(public_heroes["home"]["mask_width"], 54)
+            self.assertEqual(public_heroes["home"]["zoom"], 150)
+
+            default_kept = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": None},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(default_kept.status_code, 200, default_kept.get_json())
+            kept_config = default_kept.get_json()["data"]["heroes"]["home"]
+            self.assertEqual(kept_config["position_x"], 32)
+            self.assertEqual(kept_config["position_y"], 60)
+            self.assertEqual(kept_config["mask_width"], 54)
+            self.assertEqual(kept_config["zoom"], 150)
+
+            reselected = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": first["id"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(reselected.status_code, 200, reselected.get_json())
+            self.assertEqual(reselected.get_json()["data"]["hero"]["position_x"], 50)
+            self.assertEqual(reselected.get_json()["data"]["hero"]["position_y"], 45)
+            self.assertEqual(reselected.get_json()["data"]["hero"]["mask_width"], 68)
+            self.assertEqual(reselected.get_json()["data"]["hero"]["zoom"], 116)
+            self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": None},
+                headers=self._headers(csrf),
+            )
+
+            with self.pool.connection() as conn:
+                conn.execute(
+                    "UPDATE media SET created_at = now() - interval '2 days' WHERE id = %s",
+                    (second["id"],),
+                )
+            self.client.put(
+                "/api/admin/heroes/works",
+                json={"media_id": second["id"]},
+                headers=self._headers(csrf),
+            )
+            with self.app.app_context():
+                cleaned = media.cleanup_orphans(grace_hours=24, dry_run=False)
+            self.assertFalse(any(name == second["filename"] for name in cleaned["files"]))
+
+            self.client.put(
+                "/api/admin/heroes/works",
+                json={"media_id": None},
+                headers=self._headers(csrf),
+            )
+            deleted = self.client.delete(
+                f"/api/admin/gallery/{first['id']}",
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(deleted.status_code, 200, deleted.get_json())
+            self.assertFalse(
+                (Path(self.app.instance_path) / "uploads" / first["filename"]).exists()
+            )
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = %s", (work_slug,))
+                conn.execute("DELETE FROM page_heroes")
+                conn.execute("DELETE FROM media WHERE sha256 = ANY(%s)", (digests,))
+            for result in locals().get("uploaded", []):
+                (Path(self.app.instance_path) / "uploads" / result["filename"]).unlink(
+                    missing_ok=True
+                )
+
+    def test_content_save_rejects_deleted_media_reference(self) -> None:
+        _authenticator, csrf = self._register()
+        raw = image_bytes("PNG", size=(500, 320), color=(90, 120, 200))
+        digest = hashlib.sha256(raw).hexdigest()
+        work_slug = "test-media-reference-lock"
+        stale_slug = "test-media-reference-stale"
+        uploaded = None
+        created_id = None
+        try:
+            response = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(raw), "reference-lock.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(response.status_code, 200, response.get_json())
+            uploaded = response.get_json()["data"]
+
+            draft = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(
+                    work_slug,
+                    status="draft",
+                    cover_image=uploaded["variants"]["sm"],
+                ),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(draft.status_code, 201, draft.get_json())
+            work_data = draft.get_json()["data"]
+            created_id = work_data["id"]
+
+            protected = self.client.delete(
+                f"/api/admin/gallery/{uploaded['id']}",
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(protected.status_code, 409, protected.get_json())
+            self.assertEqual(protected.get_json()["error"]["code"], "media_in_use")
+
+            deleted_work = self.client.delete(
+                f"/api/admin/works/{created_id}",
+                json={"version": work_data["version"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(deleted_work.status_code, 200, deleted_work.get_json())
+            created_id = None
+
+            deleted_media = self.client.delete(
+                f"/api/admin/gallery/{uploaded['id']}",
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(deleted_media.status_code, 200, deleted_media.get_json())
+
+            stale = self.client.post(
+                "/api/admin/works",
+                json=self._work_payload(
+                    stale_slug,
+                    status="draft",
+                    cover_image=uploaded["url"],
+                ),
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(stale.status_code, 409, stale.get_json())
+            self.assertEqual(stale.get_json()["error"]["code"], "media_missing")
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM works WHERE slug = ANY(%s)", ([work_slug, stale_slug],))
+                conn.execute("DELETE FROM page_heroes")
+                conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
+            if uploaded is not None:
+                (Path(self.app.instance_path) / "uploads" / uploaded["filename"]).unlink(
+                    missing_ok=True
+                )
+
     def test_upload_strips_metadata_and_generates_responsive_variants(self) -> None:
         _authenticator, csrf = self._register()
         exif = Image.Exif()

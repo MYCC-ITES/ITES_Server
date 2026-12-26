@@ -91,6 +91,7 @@ class ApiTestCase(unittest.TestCase):
             conn.execute("TRUNCATE messages RESTART IDENTITY CASCADE")
             conn.execute("TRUNCATE rate_limits")
             conn.execute("TRUNCATE webauthn_ceremonies")
+            conn.execute("TRUNCATE page_heroes")
 
     def tearDown(self) -> None:
         pool = getattr(self, "pool", None)
@@ -116,6 +117,18 @@ class ApiTestCase(unittest.TestCase):
             response.get_json()["data"]["admin_url"],
             "https://admin-panel.example.test",
         )
+
+    def test_page_hero_settings_endpoint_has_all_core_slots(self) -> None:
+        response = self.client.get("/api/heroes")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()["data"]
+        self.assertEqual(set(data), {"home", "news", "works", "about", "team"})
+        for value in data.values():
+            self.assertIsNone(value["media_id"])
+            self.assertEqual(value["position_x"], 50)
+            self.assertEqual(value["position_y"], 45)
+            self.assertEqual(value["mask_width"], 68)
+            self.assertEqual(value["zoom"], 116)
 
     def test_team_payload_includes_avatar_url(self) -> None:
         data = self.client.get("/api/team").get_json()["data"]
@@ -145,6 +158,14 @@ class ApiTestCase(unittest.TestCase):
         response = self.client.get("/no-such-page")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_admin_console_csp_allows_blob_image_preview(self) -> None:
+        response = self.client.get("/console.html")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            "img-src 'self' data: blob:",
+            response.headers["Content-Security-Policy"],
+        )
 
     def test_uploads_route_uses_configured_instance_path(self) -> None:
         self.assertEqual(Path(self.app.instance_path), Path(self._instance_dir.name))

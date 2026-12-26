@@ -7,6 +7,7 @@
       content="查看信息技术探索者社的迎新、年度总结、技能培训、竞赛选题与科博会活动消息。"
     />
     <link rel="canonical" href="https://www.mycc-ites.top/news" />
+    <link rel="preload" as="image" href="/media/welcome-2026-09.jpg" />
     <title>最新消息 · 信息技术探索者社</title>
     <script type="module" src="/src/js/pages/news.js"></script>
   </head>
@@ -14,7 +15,7 @@
     <!-- @include header -->
 
     <main id="main">
-      <section class="page-hero" aria-labelledby="news-title">
+      <section class="page-hero is-media-hero" aria-labelledby="news-title">
         <div class="container page-hero-grid">
           <div>
             <p class="eyebrow">LATEST NEWS</p>
@@ -26,6 +27,15 @@
           <div class="page-hero-art">
             <!-- @include page-art -->
           </div>
+        </div>
+        <div class="hero-media-backdrop">
+          <img
+            class="hero-media-image"
+            src="/media/welcome-2026-09.jpg"
+            alt="2026 迎新会现场，社团成员在教室交流"
+            decoding="async"
+            fetchpriority="high"
+          />
         </div>
       </section>
 
