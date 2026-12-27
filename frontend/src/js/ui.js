@@ -375,7 +375,10 @@ export function safeHref(value, fallback = '#') {
   if (!href) {
     return fallback;
   }
-  if (/^(https?:|mailto:|\/|#|\?)/i.test(href)) {
+  if (href.startsWith('//') || href.startsWith('/\\') || href.startsWith('\\')) {
+    return fallback;
+  }
+  if (/^(?:https?:\/\/[^/\s]+|mailto:|\/(?!\/)|#|\?)/i.test(href)) {
     return href;
   }
   return fallback;

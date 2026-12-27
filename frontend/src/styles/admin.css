@@ -798,6 +798,11 @@ body[data-editor='true'] .editor-bottom-bar {
   overflow: auto;
 }
 
+.page-settings-group {
+  display: grid;
+  gap: 12px;
+}
+
 .editor-bottom-bar {
   position: fixed;
   right: 0;
@@ -2179,6 +2184,430 @@ body.editor-image-dragging {
 
 .admin-side-card.danger button {
   color: #9d123f;
+}
+
+.assistant-card {
+  background: var(--paper);
+}
+
+.assistant-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.assistant-card-heading .eyebrow {
+  margin: 0 0 3px;
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.assistant-card-heading h2 {
+  line-height: 1.2;
+}
+
+.assistant-pill {
+  flex: none;
+  padding: 3px 7px;
+  color: #111111;
+  background: var(--memphis-pink);
+  border: 2px solid #111111;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.assistant-copy {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.admin-side-card .assistant-upload {
+  position: relative;
+  display: grid;
+  place-items: center;
+  gap: 4px;
+  padding: 13px 10px;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: 2px dashed var(--line);
+  border-radius: var(--radius);
+  text-align: center;
+  cursor: pointer;
+}
+
+.admin-side-card .assistant-upload:hover {
+  background: var(--paper-3);
+}
+
+.admin-side-card .assistant-upload:focus-within {
+  outline: 3px solid var(--memphis-pink);
+  outline-offset: 2px;
+}
+
+.admin-side-card .assistant-upload input[type='file'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  border: 0;
+}
+
+.assistant-upload strong {
+  font-size: 12px;
+}
+
+.assistant-upload span {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.assistant-limit {
+  margin: -4px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.assistant-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: -4px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.assistant-file-head span:last-child {
+  min-width: 22px;
+  padding: 1px 6px;
+  color: #111111;
+  background: var(--memphis-yellow);
+  border: 2px solid #111111;
+  border-radius: 999px;
+  font-size: 10px;
+  text-align: center;
+}
+
+.assistant-file-list {
+  display: grid;
+  gap: 6px;
+}
+
+.assistant-file-empty {
+  margin: 0;
+  font-size: 11px;
+}
+
+.assistant-file-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.assistant-file-copy {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.assistant-file-copy strong {
+  overflow: hidden;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-file-copy span {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.assistant-file-row button {
+  min-height: 28px;
+  padding: 3px 7px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.assistant-file-row button:hover:not(:disabled) {
+  background: var(--memphis-pink);
+}
+
+.assistant-file-row button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.assistant-instructions {
+  margin-top: 2px;
+}
+
+.assistant-instructions textarea {
+  min-height: 72px;
+  font-size: 12px;
+}
+
+.assistant-card .btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.assistant-progress {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.assistant-progress[hidden] {
+  display: none;
+}
+
+.assistant-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.assistant-progress-head span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-progress-head strong {
+  flex: none;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.assistant-progress-track {
+  position: relative;
+  display: block;
+  height: 14px;
+  overflow: hidden;
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+}
+
+.assistant-progress-bar {
+  position: relative;
+  display: block;
+  width: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--memphis-teal);
+  border-radius: inherit;
+  transition: width 0.35s ease;
+}
+
+.assistant-progress.is-active .assistant-progress-bar::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.62) 48%,
+    transparent 76%
+  );
+  content: '';
+  transform: translateX(-100%);
+  animation: assistant-progress-shimmer 1.4s linear infinite;
+}
+
+.assistant-progress.is-error {
+  border-color: var(--error);
+}
+
+.assistant-progress.is-error .assistant-progress-track {
+  border-color: var(--error);
+}
+
+.assistant-progress.is-error .assistant-progress-bar {
+  background: var(--error);
+}
+
+.assistant-progress.is-done .assistant-progress-bar {
+  background: var(--success);
+}
+
+.assistant-progress-steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.assistant-progress-steps span {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 5px;
+  color: var(--muted);
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.assistant-progress-steps b {
+  display: inline-grid;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  color: var(--muted);
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 9px;
+}
+
+.assistant-progress-steps .is-active {
+  color: var(--ink);
+  background: var(--memphis-yellow);
+}
+
+.assistant-progress-steps .is-active b {
+  color: #111111;
+  background: #ffffff;
+}
+
+.assistant-progress-steps .is-done {
+  color: var(--ink);
+  background: var(--paper-3);
+}
+
+.assistant-progress-steps .is-done b {
+  color: var(--success);
+  background: var(--paper);
+}
+
+.assistant-progress-steps .is-error {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.assistant-progress-steps .is-error b {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.assistant-progress-detail {
+  margin: 0;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.assistant-progress-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+@keyframes assistant-progress-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.assistant-status {
+  min-height: 18px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.assistant-status[data-tone='ok'] {
+  color: var(--success);
+}
+
+.assistant-status[data-tone='error'] {
+  color: var(--error);
+}
+
+.assistant-notes {
+  padding: 9px 10px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.assistant-notes strong {
+  display: block;
+  margin-bottom: 3px;
+}
+
+.assistant-notes ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.assistant-disclaimer {
+  margin: 0;
+  padding-top: 8px;
+  color: var(--muted);
+  border-top: 2px dashed var(--line);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.assistant-toolbar-trigger {
+  color: #111111;
+  background: var(--memphis-teal);
+  border-color: var(--line);
+  box-shadow: var(--shadow-xs);
+  text-decoration: none;
+}
+
+.assistant-toolbar-trigger:hover {
+  color: #111111;
+  background: var(--memphis-yellow);
+  box-shadow: 1px 1px 0 var(--line);
+  transform: translate(1px, 1px);
 }
 
 .admin-json-editor {

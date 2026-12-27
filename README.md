@@ -25,7 +25,7 @@
 它不是单一展示页，而是一套完整的轻量内容平台：
 
 - **访客侧**：响应式门户、作品图集、PDF 项目计划书、消息与团队成员档案。
-- **管理侧**：Passkey-only 管理台、独立草稿、预览链接、发布/下架、图库与页面主视觉配置。
+- **管理侧**：Passkey-only 管理台、OCGA 内容预处理助手、独立草稿、预览链接、发布/下架、图库与页面主视觉配置。
 - **工程侧**：原生多页前端、Flask JSON API、PostgreSQL 迁移、媒体处理管线与生产运维 CLI。
 
 ### 在线入口
@@ -106,6 +106,13 @@
 - 仅支持 WebAuthn / Passkey，无密码、TOTP 或恢复码。
 - 一次性绑定邀请、管理员角色、会话管理与审计日志。
 - 作品、消息、团队成员与页面都采用独立工作草稿。
+- 编辑作品、消息、团队成员或结构化页面时，可上传项目计划书、人员简介、公众号文章等资料，由内容预处理助手按当前编辑页字段生成可回填的草稿内容。
+- 预处理在后台任务中执行，管理台实时显示上传、文件解析、OCGA 生成、字段整理和回填进度，避免长请求在代理层超时后只留下模糊的网络错误。
+- 文件上传阶段显示已上传大小、实时速度和预计剩余时间；较大的 TXT / Markdown / HTML 会在浏览器中自动 gzip 压缩后再上传。
+- PDF 与 DOCX 会优先在浏览器本地提取文字，只向服务器上传提取后的文本；扫描版或加密 PDF 会在上传前给出明确提示，避免白等大文件传输。
+- OCGA 默认等待 120 秒，单次请求最多送入 32,000 字；超时后可使用“重新生成（无需重新上传）”，复用已解析文本重试。
+- 预处理模型默认输出上限为 32,000 token，可通过 `OCGA_MAX_TOKENS` 调整，最高允许 131,072 token。
+- 预处理结果只写入当前编辑表单并标记为未保存，必须由管理员人工核对、修改后显式保存草稿或发布；助手不会自动发布内容。
 - 保存草稿或生成预览不会修改线上版本；只有显式发布才更新公开内容。
 - 支持版本冲突检测、显式下架、工作草稿保留与 10 分钟只读预览 Token。
 - 富文本正文由服务端白名单清洗，列表、表格、代码块、Mermaid 图表与图片可安全渲染。
@@ -133,7 +140,9 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    Edit["管理台编辑内容"] --> Draft["保存工作草稿<br/>draft_data"]
+    Source["项目计划书 / 人员简介<br/>公众号文章"] --> Assistant["OCGA 内容预处理助手<br/>按编辑页字段生成并回填"]
+    Assistant --> Edit["管理员人工核对与修改"]
+    Edit --> Draft["保存工作草稿<br/>draft_data"]
     Draft --> Preview["签发 10 分钟预览 Token"]
     Draft --> Publish["显式发布"]
     Publish --> Live["更新公开字段<br/>版本号 +1"]
@@ -177,6 +186,7 @@ ITES_Server/
 │   ├── api.py               # 公开 JSON API 与联系表单
 │   ├── admin_api.py         # 管理台 API、内容校验与上传接口
 │   ├── auth.py              # Passkey、会话、CSRF、审计
+│   ├── content_assistant.py # OCGA 内容预处理、文档解析与字段规范化
 │   ├── content.py           # 首次启动的内容种子
 │   ├── content_repo.py      # 内容读取、草稿、发布与聚合查询
 │   ├── db.py                # PostgreSQL 连接池与迁移
@@ -319,10 +329,24 @@ sh scripts/test.sh
 | `PUBLIC_BASE_URL` | 空 | 主站地址，用于草稿预览链接 |
 | `SESSION_IDLE_MINUTES` | `30` | 会话空闲超时 |
 | `SESSION_ABSOLUTE_HOURS` | `12` | 会话绝对超时 |
+| `OCGA_API_BASE` | `https://ocga.wennie99s.top/v1` | OCGA 中转站 API Base |
+| `OCGA_API_KEY` | 空 | OCGA 密钥，仅保存于服务端；未配置时禁用预处理请求 |
+| `OCGA_MODEL` | `deepseek-v4.1-flash` | 预处理模型，也可配置为 `deepseek-v4.1-flash-fast` |
 | `SMTP_HOST` / `SMTP_PORT` | 空 / `0` | 可选留言通知 SMTP |
 | `CONTACT_NOTIFY_TO` | 空 | 新留言通知收件人 |
 
 完整模板见 [`.env.example`](.env.example) 与 [`deploy/env/`](deploy/env/)。
+
+### 启用内容预处理助手
+
+在服务端 `.env`（或部署密钥配置）中设置 `OCGA_API_KEY`，按需调整 `OCGA_API_BASE` 与 `OCGA_MODEL`，然后重启后端即可。
+
+- 首次部署或升级现有环境时，先执行 `.venv/bin/pip install -r backend/requirements.txt`，安装新增的 PDF 文本解析依赖。
+- 支持上传 PDF、DOCX、TXT、Markdown、HTML；默认最多 4 个文件、单文件 10MB、总计 20MB。
+- 扫描版 PDF 不包含可提取文字，需先进行 OCR，或改传 DOCX / TXT / Markdown。
+- 预处理会保留当前编辑中的封面、头像、图集和项目计划书引用，只生成或更新对应编辑页的文字字段。
+- 文件内容会发送到所配置的 OCGA 中转站；生成说明会提示缺失信息与需人工核实项。
+- 生产环境请重新执行 `sudo ites nginx` 以同步 24MB 上传与 100 秒回源超时；由宝塔托管的 Python 项目还需确保 Gunicorn 启动参数包含 `--timeout 120`。
 
 ## 页面与 API
 
@@ -353,6 +377,7 @@ sh scripts/test.sh
 | 文件下载 | `GET /api/work-files/<filename>` |
 | 管理台鉴权 | `/api/admin/webauthn/*`、`/api/admin/session` |
 | 内容管理 | `/api/admin/works`、`/api/admin/news`、`/api/admin/team`、`/api/admin/pages` |
+| 内容预处理 | `POST /api/admin/content-assistant/preprocess`、`GET /api/admin/content-assistant/jobs/<job_id>` |
 | 媒体与文档 | `/api/admin/uploads`、`/api/admin/work-plan`、`/api/admin/gallery`、`/api/admin/heroes` |
 | 留言管理 | `/api/admin/messages` 与批量状态更新 |
 
@@ -404,6 +429,7 @@ sh scripts/test.sh
 - **CSRF 与 Origin**：所有管理写请求校验 CSRF token 与允许的 Origin。
 - **共享限流**：联系表单、预览 Token、WebAuthn 与上传限流存放在 PostgreSQL，多 worker 共享。
 - **内容清洗**：后端 Bleach 白名单与前端 DOMPurify 双重处理。
+- **预处理边界**：OCGA 密钥只保存在服务端环境变量；上传文档作为不可信资料发送，模型输出经 JSON 解析、字段白名单与内容清洗后才会回填，且不会自动保存或发布。
 - **上传防护**：校验文件头、解码能力、像素数、大小与 PDF 结束标记；移除图片 EXIF/GPS。
 - **引用保护**：被正文、封面、图集、计划书或页面背景引用的媒体不能直接删除。
 - **安全响应头**：CSP、HSTS、`nosniff`、`X-Frame-Options`、Referrer Policy 与权限策略。

@@ -1,10 +1,11 @@
 import { defineConfig } from 'vite';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { cpSync, createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const apiTarget = process.env.ITES_API_PROXY_TARGET || 'http://127.0.0.1:5000';
+const pdfjsRoot = resolve(root, 'node_modules/pdfjs-dist');
 
 const pages = [
   'index',
@@ -67,9 +68,71 @@ function cleanUrls() {
   };
 }
 
+function pdfjsAssets() {
+  let outDir = '';
+  const prefixes = [
+    ['/pdfjs/cmaps/', resolve(pdfjsRoot, 'cmaps')],
+    ['/pdfjs/standard_fonts/', resolve(pdfjsRoot, 'standard_fonts')],
+  ];
+
+  return {
+    name: 'ites-pdfjs-assets',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = new URL(req.url || '/', 'http://localhost');
+        for (const [prefix, sourceDir] of prefixes) {
+          if (!url.pathname.startsWith(prefix)) {
+            continue;
+          }
+          let relative;
+          try {
+            relative = decodeURIComponent(url.pathname.slice(prefix.length));
+          } catch (error) {
+            res.statusCode = 400;
+            res.end('Invalid PDF.js asset path');
+            return;
+          }
+          const target = resolve(sourceDir, relative);
+          if (
+            !target.startsWith(`${sourceDir}${sep}`) ||
+            !existsSync(target) ||
+            !statSync(target).isFile()
+          ) {
+            next();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader(
+            'Content-Type',
+            extname(target) === '.js' ? 'text/javascript' : 'application/octet-stream',
+          );
+          createReadStream(target).pipe(res);
+          return;
+        }
+        next();
+      });
+    },
+    closeBundle() {
+      if (!outDir) {
+        return;
+      }
+      for (const name of ['cmaps', 'standard_fonts']) {
+        const source = resolve(pdfjsRoot, name);
+        if (existsSync(source)) {
+          cpSync(source, join(outDir, 'pdfjs', name), { recursive: true, force: true });
+        }
+      }
+    },
+  };
+}
+
 export default defineConfig({
   base: '/',
-  plugins: [htmlPartials(), cleanUrls()],
+  plugins: [htmlPartials(), cleanUrls(), pdfjsAssets()],
   server: {
     port: 5173,
     proxy: {

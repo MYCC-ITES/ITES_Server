@@ -10,7 +10,7 @@ WorkingDirectory=/var/www/ites-server
 EnvironmentFile=-/etc/ites-server.env
 Environment="PYTHONPATH=/var/www/ites-server"
 Environment="PYTHONUNBUFFERED=1"
-ExecStart=/var/www/ites-server/.venv/bin/gunicorn --chdir /var/www/ites-server --workers 3 --bind 127.0.0.1:8000 --access-logfile - --error-logfile - wsgi:app
+ExecStart=/var/www/ites-server/.venv/bin/gunicorn --chdir /var/www/ites-server --workers 3 --bind 127.0.0.1:8000 --timeout 120 --access-logfile - --error-logfile - wsgi:app
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

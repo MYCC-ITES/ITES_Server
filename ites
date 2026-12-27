@@ -1234,7 +1234,7 @@ direct_restart_backend() {
     log_file="$LOG_DIR/gunicorn.log"
     # .env 由 Python 端的 python-dotenv 读取；不要 source，避免 $(...)/$$ 被 shell 展开。
     echo "[ites] 直接启动 gunicorn..."
-    run_as_user "cd $(q "$ROOT") && nohup $(q "$VENV/bin/gunicorn") --workers $WORKERS --bind 127.0.0.1:$PORT --pid $(q "$pid_file") --access-logfile - --error-logfile - wsgi:app >> $(q "$log_file") 2>&1 < /dev/null &"
+    run_as_user "cd $(q "$ROOT") && nohup $(q "$VENV/bin/gunicorn") --workers $WORKERS --bind 127.0.0.1:$PORT --timeout 120 --pid $(q "$pid_file") --access-logfile - --error-logfile - wsgi:app >> $(q "$log_file") 2>&1 < /dev/null &"
 }
 
 restart_backend() {
