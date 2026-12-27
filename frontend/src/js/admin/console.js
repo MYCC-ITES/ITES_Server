@@ -25,6 +25,14 @@ const state = {
   heroEditorKey: 'home',
   heroPreviewTheme: 'light',
   editor: null,
+  assistantFiles: [],
+  assistantBusy: false,
+  assistantConfig: {
+    configured: true,
+    maxFiles: 4,
+    maxFileBytes: 10 * 1024 * 1024,
+    maxTotalBytes: 20 * 1024 * 1024,
+  },
   docRange: null,
   selectedImage: null,
   viewToken: 0,
@@ -42,6 +50,12 @@ const state = {
 let closeActiveModal = null;
 let editorToolbarObserver = null;
 let heroDrag = null;
+let assistantRunToken = 0;
+let assistantProgressTimer = 0;
+let assistantProgressState = null;
+let assistantUploadStartedAt = 0;
+let assistantRetryJobId = '';
+let assistantPdfLoader = null;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -108,6 +122,23 @@ const GALLERY_SORT_OPTIONS = [
 
 const WORK_GALLERY_LIMIT = 12;
 const WORK_PLANS_LIMIT = 12;
+const ASSISTANT_MAX_FILES = 4;
+const ASSISTANT_MAX_FILE_BYTES = 10 * 1024 * 1024;
+const ASSISTANT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+const ASSISTANT_ACCEPT = '.pdf,.docx,.txt,.md,.markdown,.html,.htm';
+const ASSISTANT_EXTENSIONS = new Set(
+  ASSISTANT_ACCEPT.split(',').map((extension) => extension.trim().toLowerCase()),
+);
+const ASSISTANT_TEXT_EXTENSIONS = new Set(['.txt', '.md', '.markdown', '.html', '.htm']);
+const ASSISTANT_STEPS = ['上传文件', '解析文件', 'OCGA 生成', '整理字段'];
+const ASSISTANT_STAGE_INDEX = {
+  uploading: 1,
+  queued: 1,
+  extracting: 2,
+  generating: 3,
+  finalizing: 4,
+  succeeded: 4,
+};
 
 const STATUS_LABELS = {
   draft: '草稿',
@@ -369,6 +400,27 @@ function serializeAssertion(credential) {
   };
 }
 
+function adminResponseError(payload, status, fallbackMessage = '请求失败') {
+  const apiError = payload?.error || {};
+  const error = new Error(apiError.message || `${fallbackMessage}（${status}）`);
+  error.status = status;
+  error.code = apiError.code || 'http_error';
+  return error;
+}
+
+async function parseAdminResponse(response, fallbackMessage = '请求失败') {
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    // Keep null and fall through to the HTTP error.
+  }
+  if (!response.ok || !payload?.ok) {
+    throw adminResponseError(payload, response.status, fallbackMessage);
+  }
+  return payload.data;
+}
+
 async function request(path, { method = 'GET', body, headers = {} } = {}) {
   const options = {
     method,
@@ -380,20 +432,54 @@ async function request(path, { method = 'GET', body, headers = {} } = {}) {
     options.body = JSON.stringify(body);
   }
   const response = await fetch(`/api/admin${path}`, options);
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch (error) {
-    // Keep null and fall through to the HTTP error.
-  }
-  if (!response.ok || !payload?.ok) {
-    const apiError = payload?.error || {};
-    const error = new Error(apiError.message || `请求失败（${response.status}）`);
-    error.status = response.status;
-    error.code = apiError.code || 'http_error';
-    throw error;
-  }
-  return payload.data;
+  return parseAdminResponse(response);
+}
+
+function uploadAssistantForm(formData, { onProgress } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/admin/content-assistant/preprocess');
+    xhr.withCredentials = true;
+    xhr.timeout = 180_000;
+    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.setRequestHeader('X-CSRF-Token', state.csrf);
+    xhr.upload.addEventListener('progress', (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(event.loaded, event.total);
+      }
+    });
+    xhr.addEventListener('load', () => {
+      let payload = null;
+      try {
+        payload = JSON.parse(xhr.responseText);
+      } catch (error) {
+        // Fall through to the HTTP error.
+      }
+      if (xhr.status < 200 || xhr.status >= 300 || !payload?.ok) {
+        reject(adminResponseError(payload, xhr.status, '预处理任务创建失败'));
+        return;
+      }
+      resolve(payload.data);
+    });
+    xhr.addEventListener('error', () => {
+      const error = new Error('上传连接中断');
+      error.code = 'network_error';
+      reject(error);
+    });
+    xhr.addEventListener('abort', () => {
+      const error = new Error('上传已中止');
+      error.code = 'upload_aborted';
+      error.status = 499;
+      reject(error);
+    });
+    xhr.addEventListener('timeout', () => {
+      const error = new Error('上传超时（180 秒），请检查网络后重试');
+      error.code = 'upload_timeout';
+      error.terminal = true;
+      reject(error);
+    });
+    xhr.send(formData);
+  });
 }
 
 function mutate(path, method, body) {
@@ -520,6 +606,13 @@ async function startApp() {
   state.csrf = session.csrf_token;
   state.admin = session.admin;
   state.publicBaseUrl = session.public_base_url || '';
+  const assistant = session.assistant || {};
+  state.assistantConfig = {
+    configured: assistant.configured !== false,
+    maxFiles: Math.max(1, Number(assistant.max_files) || ASSISTANT_MAX_FILES),
+    maxFileBytes: Math.max(1, Number(assistant.max_file_bytes) || ASSISTANT_MAX_FILE_BYTES),
+    maxTotalBytes: Math.max(1, Number(assistant.max_total_bytes) || ASSISTANT_MAX_TOTAL_BYTES),
+  };
   $('[data-admin-identity]').textContent = `${session.admin.display_name} · ${session.admin.role}`;
   $$('[data-owner]').forEach((node) => {
     node.hidden = session.admin.role !== 'owner';
@@ -545,6 +638,10 @@ async function logout() {
   state.csrf = '';
   state.admin = null;
   state.editor = null;
+  state.assistantFiles = [];
+  state.assistantBusy = false;
+  assistantRunToken += 1;
+  resetAssistantProgress();
   state.messages.selected.clear();
   updateUnreadBadge(0);
   showSection('login');
@@ -561,6 +658,10 @@ async function renderRoute() {
   const isEditorRoute = parts[0] === 'content' && Boolean(parts[2]);
   if (!isEditorRoute) {
     state.editor = null;
+    state.assistantFiles = [];
+    state.assistantBusy = false;
+    assistantRunToken += 1;
+    resetAssistantProgress();
     hideEditorImage();
     editorToolbarObserver?.disconnect();
     editorToolbarObserver = null;
@@ -2505,9 +2606,10 @@ function updateEditorStats() {
     values.push(doc.textContent || '');
   }
   if (state.editor.kind === 'pages') {
-    if (form) {
+    const pageEditor = form?.querySelector('.page-editor');
+    if (pageEditor) {
       values.push(
-        ...Array.from(form.querySelectorAll('input, textarea')).map((input) => input.value),
+        ...Array.from(pageEditor.querySelectorAll('input, textarea')).map((input) => input.value),
       );
     }
   }
@@ -3074,6 +3176,1173 @@ function settingsFields(kind, item) {
   return '';
 }
 
+function assistantCardHtml() {
+  const limits = state.assistantConfig;
+  return `
+    <section class="admin-side-card assistant-card" data-assistant-card aria-label="内容预处理助手">
+      <div class="assistant-card-heading">
+        <div>
+          <p class="eyebrow">OCGA PREPROCESS</p>
+          <h2>内容预处理助手</h2>
+        </div>
+        <span class="assistant-pill">仅回填表单</span>
+      </div>
+      <p class="admin-muted assistant-copy">上传项目计划书、人员简介或公众号文章，PDF 与 DOCX 会先在本机提取文字；助手生成后由你检查修改。</p>
+      ${
+        limits.configured
+          ? ''
+          : '<p class="assistant-status" data-tone="error">服务端尚未配置 OCGA_API_KEY，请完成配置并重启后刷新本页。</p>'
+      }
+      <label class="assistant-upload">
+        <input type="file" multiple accept="${ASSISTANT_ACCEPT}" data-assistant-files />
+        <strong>选择参考文件</strong>
+        <span>PDF / DOCX / TXT / MD / HTML</span>
+      </label>
+      <p class="assistant-limit">最多 ${limits.maxFiles} 个 · 单文件 ≤${formatBytes(limits.maxFileBytes)} · 总计 ≤${formatBytes(limits.maxTotalBytes)}</p>
+      <div class="assistant-file-head">
+        <span>已选文件</span>
+        <span data-assistant-file-count>0</span>
+      </div>
+      <div class="assistant-file-list" data-assistant-file-list></div>
+      <label class="assistant-instructions">
+        <span>补充要求（可选）</span>
+        <textarea
+          data-assistant-instructions
+          maxlength="1000"
+          placeholder="例如：突出项目成果；语气简洁正式；日期沿用原内容。"
+        ></textarea>
+      </label>
+      <button class="btn btn-primary btn-sm btn-block" type="button" data-assistant-run disabled>生成预处理草稿</button>
+      <div class="assistant-progress" data-assistant-progress hidden>
+        <div class="assistant-progress-head">
+          <span data-assistant-progress-step>准备中</span>
+          <strong data-assistant-progress-percent>0%</strong>
+        </div>
+        <div
+          class="assistant-progress-track"
+          data-assistant-progress-track
+          role="progressbar"
+          aria-label="内容预处理进度"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+        >
+          <span class="assistant-progress-bar" data-assistant-progress-bar></span>
+        </div>
+        <div class="assistant-progress-steps" data-assistant-progress-steps></div>
+        <p class="assistant-progress-detail" data-assistant-progress-detail></p>
+        <p class="assistant-progress-meta" data-assistant-progress-meta></p>
+        <button
+          class="btn btn-secondary btn-sm btn-block"
+          type="button"
+          data-assistant-retry
+          hidden
+        >重新生成（无需重新上传）</button>
+      </div>
+      <p class="assistant-status" data-assistant-status role="status"></p>
+      <div class="assistant-notes" data-assistant-notes hidden></div>
+      <p class="assistant-disclaimer">文件内容会发送至服务端配置的 OCGA 中转站接口。生成结果不会自动保存或发布，请人工核对事实、姓名与数据。</p>
+    </section>
+  `;
+}
+
+function assistantFileKey(file) {
+  return `${file.name}:${file.size}:${file.lastModified}`;
+}
+
+function renderAssistantFiles() {
+  const list = $('[data-assistant-file-list]');
+  if (!list) {
+    return;
+  }
+  const count = $('[data-assistant-file-count]');
+  if (count) {
+    count.textContent = String(state.assistantFiles.length);
+  }
+  list.innerHTML = state.assistantFiles.length
+    ? state.assistantFiles
+        .map(
+          (file, index) => `
+            <div class="assistant-file-row">
+              <div class="assistant-file-copy">
+                <strong title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</strong>
+                <span>${escapeHtml(formatBytes(file.size))}</span>
+              </div>
+              <button
+                type="button"
+                data-assistant-remove="${index}"
+                ${state.assistantBusy ? 'disabled' : ''}
+              >移除</button>
+            </div>
+          `,
+        )
+        .join('')
+    : '<p class="admin-muted assistant-file-empty">尚未选择文件。</p>';
+
+  const input = $('[data-assistant-files]');
+  if (input) {
+    input.disabled = state.assistantBusy || !state.assistantConfig.configured;
+  }
+  const run = $('[data-assistant-run]');
+  if (run) {
+    run.disabled =
+      !state.assistantConfig.configured || state.assistantBusy || state.assistantFiles.length === 0;
+    run.textContent = state.assistantBusy ? '正在生成预处理内容…' : '生成预处理草稿';
+  }
+  $('[data-assistant-card]')?.setAttribute('aria-busy', state.assistantBusy ? 'true' : 'false');
+}
+
+function setAssistantBusy(busy) {
+  state.assistantBusy = Boolean(busy);
+  renderAssistantFiles();
+}
+
+function stopAssistantProgressTimer() {
+  if (assistantProgressTimer) {
+    window.clearInterval(assistantProgressTimer);
+    assistantProgressTimer = 0;
+  }
+}
+
+function resetAssistantProgress() {
+  stopAssistantProgressTimer();
+  assistantProgressState = null;
+  assistantRetryJobId = '';
+  const box = $('[data-assistant-progress]');
+  if (box) {
+    box.hidden = true;
+    box.classList.remove('is-active', 'is-error', 'is-done');
+  }
+  const retry = $('[data-assistant-retry]');
+  if (retry) {
+    retry.hidden = true;
+  }
+}
+
+function updateAssistantProgressMeta() {
+  if (!assistantProgressState) {
+    return;
+  }
+  const meta = $('[data-assistant-progress-meta]');
+  if (!meta) {
+    return;
+  }
+  const parts = [];
+  if (assistantProgressState.jobId) {
+    parts.push(`任务 ${assistantProgressState.jobId.slice(0, 8)}`);
+  }
+  const elapsed = Math.max(0, Math.floor((Date.now() - assistantProgressState.startedAt) / 1000));
+  parts.push(`已耗时 ${elapsed} 秒`);
+  meta.textContent = parts.join(' · ');
+}
+
+function renderAssistantProgress() {
+  const progress = assistantProgressState;
+  const box = $('[data-assistant-progress]');
+  if (!progress || !box) {
+    return;
+  }
+  box.hidden = false;
+  box.classList.toggle('is-active', progress.tone === 'active');
+  box.classList.toggle('is-error', progress.tone === 'error');
+  box.classList.toggle('is-done', progress.tone === 'done');
+
+  const percent = Math.max(0, Math.min(100, Number(progress.progress) || 0));
+  const stepIndex = ASSISTANT_STAGE_INDEX[progress.stage] || 1;
+  const percentNode = $('[data-assistant-progress-percent]');
+  if (percentNode) {
+    percentNode.textContent = `${Math.round(percent)}%`;
+  }
+  const stepNode = $('[data-assistant-progress-step]');
+  if (stepNode) {
+    if (progress.tone === 'error') {
+      stepNode.textContent = `处理失败 · ${ASSISTANT_STEPS[stepIndex - 1]}`;
+    } else if (progress.tone === 'done') {
+      stepNode.textContent = '处理完成';
+    } else {
+      stepNode.textContent = `步骤 ${stepIndex}/4 · ${ASSISTANT_STEPS[stepIndex - 1]}`;
+    }
+  }
+
+  const track = $('[data-assistant-progress-track]');
+  if (track) {
+    track.setAttribute('aria-valuenow', String(Math.round(percent)));
+  }
+  const bar = $('[data-assistant-progress-bar]');
+  if (bar) {
+    bar.style.width = `${percent}%`;
+  }
+  const steps = $('[data-assistant-progress-steps]');
+  if (steps) {
+    steps.innerHTML = ASSISTANT_STEPS.map((label, index) => {
+      const number = index + 1;
+      let className = '';
+      if (progress.tone === 'done' || number < stepIndex) {
+        className = 'is-done';
+      } else if (number === stepIndex) {
+        className =
+          progress.tone === 'error'
+            ? 'is-error'
+            : progress.tone === 'done'
+              ? 'is-done'
+              : 'is-active';
+      }
+      const marker = className === 'is-done' ? '✓' : String(number);
+      return `<span class="${className}"><b>${marker}</b>${escapeHtml(label)}</span>`;
+    }).join('');
+  }
+  const detail = $('[data-assistant-progress-detail]');
+  if (detail) {
+    detail.textContent = progress.message || '正在处理，请稍候…';
+  }
+  const retry = $('[data-assistant-retry]');
+  if (retry) {
+    retry.hidden = !assistantRetryJobId || progress.tone !== 'error';
+    retry.disabled = state.assistantBusy;
+  }
+  updateAssistantProgressMeta();
+
+  const run = $('[data-assistant-run]');
+  if (run && state.assistantBusy && progress.tone === 'active') {
+    run.textContent = `处理中 ${Math.round(percent)}%…`;
+  }
+}
+
+function startAssistantProgress({
+  stage = 'uploading',
+  progress = 2,
+  message = '正在上传文件并创建任务…',
+  jobId = '',
+} = {}) {
+  stopAssistantProgressTimer();
+  assistantRetryJobId = '';
+  assistantUploadStartedAt = Date.now();
+  assistantProgressState = {
+    stage,
+    progress,
+    message,
+    tone: 'active',
+    jobId,
+    startedAt: Date.now(),
+  };
+  renderAssistantProgress();
+  assistantProgressTimer = window.setInterval(updateAssistantProgressMeta, 1000);
+}
+
+function formatWaitDuration(seconds) {
+  const total = Math.max(0, Math.ceil(seconds));
+  if (total < 60) {
+    return `${total} 秒`;
+  }
+  return `${Math.floor(total / 60)} 分 ${total % 60} 秒`;
+}
+
+function updateAssistantUploadProgress(loaded, total) {
+  if (!assistantProgressState) {
+    return;
+  }
+  const safeTotal = Math.max(0, Number(total) || 0);
+  const safeLoaded = Math.min(safeTotal || Number(loaded) || 0, Number(loaded) || 0);
+  const ratio = safeTotal ? Math.min(1, safeLoaded / safeTotal) : 0;
+  const elapsed = Math.max(0.2, (Date.now() - assistantUploadStartedAt) / 1000);
+  const speed = safeLoaded > 0 ? safeLoaded / elapsed : 0;
+  const parts = [
+    `正在上传 ${formatBytes(safeLoaded)} / ${formatBytes(safeTotal)}（${Math.round(ratio * 100)}%）`,
+  ];
+  if (speed > 0) {
+    parts.push(`${formatBytes(speed)}/s`);
+    if (safeLoaded < safeTotal) {
+      parts.push(`约剩 ${formatWaitDuration((safeTotal - safeLoaded) / speed)}`);
+    }
+  }
+  updateAssistantProgress({
+    stage: 'uploading',
+    progress: 2 + ratio * 28,
+    message: parts.join(' · '),
+    tone: 'active',
+  });
+}
+
+function updateAssistantProgress({
+  stage,
+  progress,
+  message,
+  tone = 'active',
+  jobId = '',
+  terminal = false,
+}) {
+  const previous = assistantProgressState || {
+    stage: 'uploading',
+    progress: 0,
+    message: '',
+    tone: 'active',
+    jobId: '',
+    startedAt: Date.now(),
+  };
+  assistantProgressState = {
+    stage: stage || previous.stage,
+    progress: Math.max(
+      Number(previous.progress) || 0,
+      Math.max(0, Math.min(100, Number(progress) || 0)),
+    ),
+    message: message || previous.message || '正在处理，请稍候…',
+    tone,
+    jobId: jobId || previous.jobId || '',
+    startedAt: previous.startedAt || Date.now(),
+  };
+  if (terminal || tone === 'error' || tone === 'done') {
+    stopAssistantProgressTimer();
+  } else if (!assistantProgressTimer) {
+    assistantProgressTimer = window.setInterval(updateAssistantProgressMeta, 1000);
+  }
+  renderAssistantProgress();
+}
+
+function failAssistantProgress(message) {
+  const current = assistantProgressState || {
+    stage: 'uploading',
+    progress: 0,
+    jobId: '',
+    startedAt: Date.now(),
+  };
+  assistantProgressState = {
+    ...current,
+    tone: 'error',
+    message,
+  };
+  stopAssistantProgressTimer();
+  renderAssistantProgress();
+}
+
+function assistantFailureMessage(error, jobId = '') {
+  const message = String(error?.message || '').trim();
+  if (error?.terminal) {
+    return message || '预处理失败，请稍后重试。';
+  }
+  if (
+    !error?.status &&
+    (error?.code === 'network_error' ||
+      /failed to fetch|networkerror|load failed|network request failed|fetch|连接中断/i.test(
+        message,
+      ))
+  ) {
+    return jobId
+      ? `连接中断，但后台任务可能仍在运行（任务 ${jobId.slice(0, 8)}）。请检查网络后重试。`
+      : '与服务器的连接中断，请检查网络后重试。';
+  }
+  if (error?.status === 413) {
+    return '上传文件过大，请减少文件数量或大小后重试。';
+  }
+  if (error?.status === 504) {
+    return '服务器处理超时，请稍后重试。';
+  }
+  return message || '预处理失败，请稍后重试。';
+}
+
+async function fetchAssistantJob(jobId, isCurrent) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    if (!isCurrent()) {
+      return null;
+    }
+    try {
+      return await request(`/content-assistant/jobs/${encodeURIComponent(jobId)}`);
+    } catch (error) {
+      lastError = error;
+      if (error?.status && error.status < 500) {
+        throw error;
+      }
+      if (attempt >= 3 || !isCurrent()) {
+        break;
+      }
+      const status = $('[data-assistant-status]');
+      if (status) {
+        status.textContent = `进度查询暂时失败，正在重试（${attempt}/3）…`;
+        status.dataset.tone = 'error';
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 1000));
+    }
+  }
+  throw lastError || new Error('无法查询预处理进度');
+}
+
+async function pollAssistantJob(jobId, isCurrent) {
+  while (isCurrent()) {
+    const job = await fetchAssistantJob(jobId, isCurrent);
+    if (!isCurrent() || !job) {
+      return null;
+    }
+    if (job.status === 'succeeded') {
+      updateAssistantProgress({
+        stage: 'succeeded',
+        progress: 100,
+        message: job.message || '预处理完成，结果已生成',
+        tone: 'done',
+        jobId,
+        terminal: true,
+      });
+      return job;
+    }
+    if (job.status === 'failed') {
+      const error = new Error(job.error?.message || '内容预处理失败，请稍后重试。');
+      error.code = job.error?.code || 'assistant_failed';
+      error.terminal = true;
+      error.canRetry = Boolean(job.can_retry);
+      error.jobId = jobId;
+      throw error;
+    }
+    updateAssistantProgress({
+      stage: job.stage,
+      progress: job.progress,
+      message: job.message || '正在处理，请稍候…',
+      tone: 'active',
+      jobId,
+    });
+    const status = $('[data-assistant-status]');
+    if (status) {
+      status.textContent = `${job.message || '正在处理…'} 进度 ${job.progress}%`;
+      status.dataset.tone = '';
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 900));
+  }
+  return null;
+}
+
+function addAssistantFiles(files) {
+  if (state.assistantBusy || !files.length) {
+    return;
+  }
+  const rejected = [];
+  const candidates = [...state.assistantFiles];
+  const seen = new Set(candidates.map(assistantFileKey));
+  const { maxFiles, maxFileBytes, maxTotalBytes } = state.assistantConfig;
+  let totalBytes = candidates.reduce((sum, file) => sum + file.size, 0);
+  let added = 0;
+
+  files.forEach((file) => {
+    const dot = file.name.lastIndexOf('.');
+    const extension = dot >= 0 ? file.name.slice(dot).toLowerCase() : '';
+    if (!ASSISTANT_EXTENSIONS.has(extension)) {
+      rejected.push(`${file.name}（格式不支持）`);
+      return;
+    }
+    if (!file.size) {
+      rejected.push(`${file.name}（空文件）`);
+      return;
+    }
+    if (file.size > maxFileBytes) {
+      rejected.push(`${file.name}（超过 ${formatBytes(maxFileBytes)}）`);
+      return;
+    }
+    if (candidates.length >= maxFiles) {
+      rejected.push(`${file.name}（超过 ${maxFiles} 个上限）`);
+      return;
+    }
+    if (totalBytes + file.size > maxTotalBytes) {
+      rejected.push(`${file.name}（总计超过 ${formatBytes(maxTotalBytes)}）`);
+      return;
+    }
+    const key = assistantFileKey(file);
+    if (seen.has(key)) {
+      rejected.push(`${file.name}（已选择）`);
+      return;
+    }
+    seen.add(key);
+    candidates.push(file);
+    totalBytes += file.size;
+    added += 1;
+  });
+
+  state.assistantFiles = candidates;
+  renderAssistantFiles();
+  const status = $('[data-assistant-status]');
+  if (status) {
+    if (rejected.length) {
+      status.textContent = `${added ? `已添加 ${added} 个文件；` : ''}未添加：${rejected.join('、')}`;
+      status.dataset.tone = 'error';
+    } else if (added) {
+      const totalSize = state.assistantFiles.reduce((sum, file) => sum + file.size, 0);
+      const hasLocalDocument = state.assistantFiles.some((file) =>
+        /\.(pdf|docx)$/i.test(file.name),
+      );
+      status.textContent = `已选择 ${state.assistantFiles.length} 个参考文件（${formatBytes(totalSize)}）。${
+        totalSize >= 8 * 1024 * 1024 ? '文件较大，上传耗时取决于当前网络速度。' : ''
+      }${hasLocalDocument ? 'PDF / DOCX 会先在本机提取文字，仅上传提取结果。' : ''}`;
+      status.dataset.tone = '';
+    }
+  }
+}
+
+async function compressAssistantTextFile(file) {
+  const name = String(file?.name || '');
+  const dot = name.lastIndexOf('.');
+  const extension = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+  if (
+    !ASSISTANT_TEXT_EXTENSIONS.has(extension) ||
+    file.size < 128 * 1024 ||
+    typeof CompressionStream === 'undefined'
+  ) {
+    return file;
+  }
+  try {
+    const compressedStream = file.stream().pipeThrough(new CompressionStream('gzip'));
+    const blob = await new Response(compressedStream).blob();
+    if (blob.size >= file.size * 0.92) {
+      return file;
+    }
+    return new File([blob], name, {
+      type: 'application/gzip',
+      lastModified: file.lastModified,
+    });
+  } catch {
+    return file;
+  }
+}
+
+function loadAssistantPdfJs() {
+  if (!assistantPdfLoader) {
+    assistantPdfLoader = Promise.all([
+      import('pdfjs-dist'),
+      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+    ])
+      .then(([pdfjs, worker]) => {
+        pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+        return pdfjs;
+      })
+      .catch((error) => {
+        assistantPdfLoader = null;
+        throw error;
+      });
+  }
+  return assistantPdfLoader;
+}
+
+function assistantTerminalError(message) {
+  const error = new Error(message);
+  error.terminal = true;
+  return error;
+}
+
+async function extractAssistantPdfText(file) {
+  const pdfjs = await loadAssistantPdfJs();
+  const data = new Uint8Array(await file.arrayBuffer());
+  const loadingTask = pdfjs.getDocument({
+    data,
+    isEvalSupported: false,
+    cMapUrl: '/pdfjs/cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: '/pdfjs/standard_fonts/',
+    useSystemFonts: true,
+  });
+  let pdfDocument;
+  try {
+    pdfDocument = await loadingTask.promise;
+  } catch (error) {
+    if (error?.name === 'PasswordException') {
+      throw assistantTerminalError(`${file.name} 已加密，请解除密码保护后重试。`);
+    }
+    await loadingTask.destroy();
+    throw error;
+  }
+
+  try {
+    const pages = [];
+    const maxPages = Math.min(pdfDocument.numPages, 400);
+    let totalChars = 0;
+    for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
+      const page = await pdfDocument.getPage(pageNumber);
+      const content = await page.getTextContent();
+      const pageText = content.items
+        .map((item) => (typeof item.str === 'string' ? item.str : ''))
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (pageText) {
+        pages.push(pageText);
+        totalChars += pageText.length;
+      }
+      if (totalChars >= 80_000) {
+        break;
+      }
+    }
+    return pages.join('\n\n').slice(0, 80_000).trim();
+  } finally {
+    await loadingTask.destroy();
+  }
+}
+
+function extractDocxParagraphText(paragraph) {
+  let text = '';
+  for (const node of paragraph.getElementsByTagName('*')) {
+    if (node.localName === 't') {
+      text += node.textContent || '';
+    } else if (node.localName === 'tab') {
+      text += '\t';
+    } else if (node.localName === 'br' || node.localName === 'cr') {
+      text += '\n';
+    }
+  }
+  return text.trim();
+}
+
+async function extractAssistantDocxText(file) {
+  const { unzipSync, strFromU8 } = await import('fflate');
+  let archive;
+  try {
+    archive = unzipSync(new Uint8Array(await file.arrayBuffer()), {
+      filter: (entry) => entry.name === 'word/document.xml',
+    });
+  } catch (error) {
+    throw assistantTerminalError(`${file.name} 不是有效的 DOCX 文件或文件已损坏。`);
+  }
+  const documentBytes = archive['word/document.xml'];
+  if (!documentBytes) {
+    throw assistantTerminalError(`${file.name} 缺少 DOCX 正文内容。`);
+  }
+  const xml = new DOMParser().parseFromString(strFromU8(documentBytes), 'application/xml');
+  if (xml.getElementsByTagName('parsererror').length) {
+    throw assistantTerminalError(`${file.name} 的 DOCX 正文 XML 无法解析。`);
+  }
+  const wordNamespace =
+    xml.documentElement?.namespaceURI ||
+    'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const body = xml.getElementsByTagNameNS(wordNamespace, 'body')[0];
+  if (!body) {
+    throw assistantTerminalError(`${file.name} 缺少 DOCX 正文内容。`);
+  }
+
+  const lines = [];
+  for (const child of Array.from(body.children)) {
+    if (child.localName === 'p') {
+      const text = extractDocxParagraphText(child);
+      if (!text) {
+        continue;
+      }
+      const style = child.getElementsByTagNameNS(wordNamespace, 'pStyle')[0];
+      const styleName =
+        style?.getAttributeNS(wordNamespace, 'val') || style?.getAttribute('w:val') || '';
+      const headingMatch = styleName.match(/(?:heading|标题)\s*([1-6])/i);
+      if (headingMatch) {
+        lines.push(`${'#'.repeat(Number(headingMatch[1]))} ${text}`);
+      } else if (styleName.toLowerCase() === 'title') {
+        lines.push(`# ${text}`);
+      } else if (child.getElementsByTagNameNS(wordNamespace, 'numPr').length) {
+        lines.push(`- ${text}`);
+      } else {
+        lines.push(text);
+      }
+    } else if (child.localName === 'tbl') {
+      for (const row of Array.from(child.children)) {
+        if (row.localName !== 'tr') {
+          continue;
+        }
+        const cells = Array.from(row.children)
+          .filter((cell) => cell.localName === 'tc')
+          .map((cell) =>
+            Array.from(cell.getElementsByTagNameNS(wordNamespace, 'p'))
+              .map((paragraph) => extractDocxParagraphText(paragraph))
+              .filter(Boolean)
+              .join(' '),
+          );
+        if (cells.some(Boolean)) {
+          lines.push(cells.join(' | '));
+        }
+      }
+    }
+  }
+  return lines.join('\n').slice(0, 100_000).trim();
+}
+
+async function prepareAssistantUploadFiles(files) {
+  const prepared = [];
+  let localExtracted = 0;
+  let localOriginalBytes = 0;
+  let localTextBytes = 0;
+  let localFallback = 0;
+  let compressedText = 0;
+
+  for (const file of files) {
+    const name = String(file?.name || '');
+    const dot = name.lastIndexOf('.');
+    const extension = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+    if (extension === '.pdf' || extension === '.docx') {
+      try {
+        const text =
+          extension === '.pdf'
+            ? await extractAssistantPdfText(file)
+            : await extractAssistantDocxText(file);
+        if (!text) {
+          throw assistantTerminalError(
+            extension === '.pdf'
+              ? `${file.name} 未提取到可复制文字，可能是扫描版 PDF；请先 OCR 或改传 DOCX / TXT。`
+              : `${file.name} 未提取到正文内容，请检查文档后重试。`,
+          );
+        }
+        const extracted = new File([text], file.name, {
+          type: 'text/x-extracted',
+          lastModified: file.lastModified,
+        });
+        prepared.push(extracted);
+        localExtracted += 1;
+        localOriginalBytes += file.size;
+        localTextBytes += extracted.size;
+        continue;
+      } catch (error) {
+        if (error?.terminal) {
+          throw error;
+        }
+        if (file.size > 2 * 1024 * 1024) {
+          throw assistantTerminalError(
+            `${file.name} 无法在浏览器中提取文字，且原文件较大；请刷新管理台后重试，或转换为 TXT 后上传。`,
+          );
+        }
+        localFallback += 1;
+        prepared.push(file);
+        continue;
+      }
+    }
+    const compressed = await compressAssistantTextFile(file);
+    if (compressed !== file) {
+      compressedText += 1;
+    }
+    prepared.push(compressed);
+  }
+
+  const notes = [];
+  if (localExtracted) {
+    notes.push(
+      `已在本机提取 ${localExtracted} 个 PDF / DOCX 的文字（${formatBytes(localOriginalBytes)} → ${formatBytes(localTextBytes)}）`,
+    );
+  }
+  if (localFallback) {
+    notes.push(`${localFallback} 个文件无法在本机解析，将上传不超过 2MB 的原文件`);
+  }
+  if (compressedText) {
+    notes.push(`${compressedText} 个文本文件已压缩后上传`);
+  }
+  return {
+    files: prepared,
+    notice: notes.length ? `${notes.join('；')}。` : '',
+  };
+}
+
+function syncEditorDocument() {
+  const doc = $('[data-editor-doc]');
+  if (!doc || !state.editor) {
+    return true;
+  }
+  if (bodyOverflow()) {
+    return false;
+  }
+  normalizeDocStructure(doc);
+  normalizeImageWidths(doc);
+  state.editor.body = parseDocBlocks(doc);
+  return true;
+}
+
+function compactAssistantContext(context, isPage) {
+  const encoder = new TextEncoder();
+  if (encoder.encode(JSON.stringify(context)).length <= 180 * 1024) {
+    return context;
+  }
+  if (!isPage && Array.isArray(context.body)) {
+    const compact = {
+      ...context,
+      body: context.body.slice(0, 30).map((block) => ({
+        heading: block?.heading || '',
+        paragraphs: Array.isArray(block?.paragraphs) ? block.paragraphs.slice(0, 20) : [],
+        bullets: Array.isArray(block?.bullets) ? block.bullets.slice(0, 20) : [],
+        html: String(block?.html || '')
+          .replace(/<img\b[^>]*>/gi, '')
+          .slice(0, 8000),
+      })),
+    };
+    if (encoder.encode(JSON.stringify(compact)).length <= 190 * 1024) {
+      return compact;
+    }
+  }
+  throw new Error('当前表单内容过大，请先保存草稿或精简正文后再使用预处理助手。');
+}
+
+function collectAssistantContext(form) {
+  const payload = readForm(form);
+  const isPage = state.editor.kind === 'pages';
+  return compactAssistantContext(isPage ? payload.data : payload, isPage);
+}
+
+function assistantFormHasContent(form) {
+  if (state.editor?.item?.id != null || state.editor?.kind === 'pages') {
+    return true;
+  }
+  if (!form) {
+    return false;
+  }
+  const hasField = ['title', 'name', 'slug', 'summary', 'bio'].some((name) =>
+    Boolean(form.querySelector(`[name="${name}"]`)?.value.trim()),
+  );
+  return hasField || Boolean($('[data-editor-doc]')?.textContent.trim());
+}
+
+function assistantSummary(payload) {
+  const files = Array.isArray(payload?.files) ? payload.files : [];
+  const characters = files.reduce(
+    (sum, file) => sum + (Number(file.included_characters ?? file.characters) || 0),
+    0,
+  );
+  const parts = [`已分析 ${files.length} 个文件`];
+  if (characters) {
+    parts.push(`共 ${characters} 字`);
+  }
+  if (payload?.model) {
+    parts.push(`模型 ${payload.model}`);
+  }
+  return `${parts.join(' · ')}。`;
+}
+
+function renderAssistantNotes(notes) {
+  const box = $('[data-assistant-notes]');
+  if (!box) {
+    return;
+  }
+  const items = Array.isArray(notes)
+    ? notes.map((item) => String(item || '').trim()).filter(Boolean)
+    : [];
+  box.hidden = items.length === 0;
+  box.innerHTML = items.length
+    ? `<strong>生成说明</strong><ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
+    : '';
+}
+
+function applyAssistantResult(payload) {
+  const result = payload?.result;
+  if (!result || typeof result !== 'object' || !state.editor) {
+    throw new Error('预处理结果格式不完整，请重试。');
+  }
+  const kind = state.editor.kind;
+  if (kind === 'pages') {
+    state.editor.item.data = result;
+    const canvas = $('.editor-canvas');
+    if (canvas) {
+      canvas.innerHTML = pageMainHtml(state.editor.item.key, state.editor.item);
+    }
+    markEditorDirty();
+    updateEditorStats();
+    return;
+  }
+
+  const form = $('[data-editor-form]');
+  if (!form) {
+    return;
+  }
+  const setValue = (name, value) => {
+    const control = form.querySelector(`[name="${name}"]`);
+    if (!control) {
+      return;
+    }
+    if (control.type === 'checkbox') {
+      control.checked = Boolean(value);
+    } else {
+      control.value = value ?? '';
+    }
+  };
+  const setImage = (name, url) => {
+    const imageField = form.querySelector(`[data-image-field="${name}"]`);
+    if (imageField) {
+      setImageFieldValue(imageField, url || '');
+    }
+  };
+
+  if (kind === 'works') {
+    setValue('slug', result.slug);
+    setValue('title', result.title);
+    setValue('summary', result.summary);
+    setValue('year', result.year);
+    setValue('featured', result.featured);
+    setValue('cover', result.cover || 'grid');
+    setValue('accent', result.accent || 'pink');
+    setValue('sort_order', result.sort_order ?? 0);
+    setValue('tags', (result.tags || []).join(', '));
+    setValue('results', (result.results || []).join('\n'));
+    setValue(
+      'meta',
+      (result.meta || []).map((entry) => `${entry.label}: ${entry.value}`).join('\n'),
+    );
+    setImage('cover_image', result.cover_image);
+  } else if (kind === 'news') {
+    setValue('slug', result.slug);
+    setValue('title', result.title);
+    setValue('date', result.date);
+    setValue('category', result.category);
+    setValue('summary', result.summary);
+    setValue('featured', result.featured);
+    setValue('accent', result.accent || 'pink');
+    setValue('sort_order', result.sort_order ?? 0);
+    setValue('image_alt', result.image_alt || '');
+    setValue('image_caption', result.image_caption || '');
+    setImage('image', result.image);
+  } else if (kind === 'team') {
+    setValue('slug', result.slug);
+    setValue('name', result.name);
+    setValue('role', result.role);
+    setValue('grade', result.grade);
+    setValue('initials', result.initials);
+    setValue('accent', result.accent || 'pink');
+    setValue('sort_order', result.sort_order ?? 0);
+    setValue('skills', (result.skills || []).join(', '));
+    setValue('project_slugs', (result.project_slugs || []).join(', '));
+    setImage('avatar_url', result.avatar_url);
+    setValue('bio', result.bio);
+  }
+
+  if (kind === 'works' || kind === 'news') {
+    state.editor.body = Array.isArray(result.body) ? result.body : [];
+    renderBodyDoc();
+  } else {
+    updateEditorStats();
+  }
+  markEditorDirty();
+}
+
+async function completeAssistantJob(jobId, form, isCurrent, status) {
+  const completed = await pollAssistantJob(jobId, isCurrent);
+  if (!isCurrent() || !completed) {
+    return false;
+  }
+  const payload = completed.data;
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('预处理结果格式不完整，请重试。');
+  }
+  if (status) {
+    status.textContent = `预处理已完成，等待确认回填。${assistantSummary(payload)}`;
+    status.dataset.tone = 'ok';
+  }
+
+  let apply = true;
+  if (assistantFormHasContent(form)) {
+    apply = await confirmDialog({
+      eyebrow: 'APPLY PREPROCESS',
+      title: '回填预处理结果？',
+      message:
+        '生成结果会替换当前编辑区中的对应文字内容，但不会自动保存或发布。请确认是否回填并继续人工检查。',
+      confirmLabel: '回填并检查',
+      cancelLabel: '暂不回填',
+    });
+  }
+  if (!isCurrent()) {
+    return false;
+  }
+  renderAssistantNotes(payload.notes);
+  if (!apply) {
+    if (status) {
+      status.textContent = `预处理结果已生成，但尚未回填。${assistantSummary(payload)}`;
+      status.dataset.tone = 'ok';
+    }
+    return true;
+  }
+  updateAssistantProgress({
+    stage: 'finalizing',
+    progress: 98,
+    message: '正在把预处理结果回填到当前表单…',
+    jobId,
+  });
+  applyAssistantResult(payload);
+  updateAssistantProgress({
+    stage: 'succeeded',
+    progress: 100,
+    message: '预处理完成，结果已回填到编辑器',
+    tone: 'done',
+    jobId,
+    terminal: true,
+  });
+  if (status) {
+    status.textContent = `已回填至编辑器，请人工检查修改后保存草稿或发布。${assistantSummary(payload)}`;
+    status.dataset.tone = 'ok';
+  }
+  return true;
+}
+
+async function runAssistantPreprocess() {
+  if (!state.editor || state.assistantBusy) {
+    return;
+  }
+  const editor = state.editor;
+  const viewToken = state.viewToken;
+  const runToken = ++assistantRunToken;
+  const isCurrent = () =>
+    runToken === assistantRunToken && viewToken === state.viewToken && state.editor === editor;
+  const status = $('[data-assistant-status]');
+  if (!state.assistantConfig.configured) {
+    if (status) {
+      status.textContent = '服务端尚未配置 OCGA_API_KEY，暂时无法使用预处理助手。';
+      status.dataset.tone = 'error';
+    }
+    return;
+  }
+  if (!state.assistantFiles.length) {
+    if (status) {
+      status.textContent = '请先选择至少一个参考文件。';
+      status.dataset.tone = 'error';
+    }
+    return;
+  }
+  const form = $('[data-editor-form]');
+  if (!form) {
+    return;
+  }
+  if (!syncEditorDocument()) {
+    if (status) {
+      status.textContent = '正文过大，已停止预处理；请拆分后再编辑。';
+      status.dataset.tone = 'error';
+    }
+    return;
+  }
+
+  let jobId = '';
+  setAssistantBusy(true);
+  renderAssistantNotes([]);
+  startAssistantProgress({
+    stage: 'uploading',
+    progress: 2,
+    message: '正在准备文件（PDF / DOCX 将先在本机提取文字）…',
+  });
+  if (status) {
+    status.textContent = '正在准备参考文件…';
+    status.dataset.tone = '';
+  }
+  try {
+    const context = collectAssistantContext(form);
+    const formData = new FormData();
+    formData.append('kind', state.editor.kind);
+    if (state.editor.kind === 'pages') {
+      formData.append('page_key', state.editor.item.key);
+    } else if (state.editor.item?.id != null) {
+      formData.append('entity_id', String(state.editor.item.id));
+    }
+    formData.append('context', JSON.stringify(context));
+    formData.append(
+      'instructions',
+      $('[data-assistant-instructions]')?.value.trim().slice(0, 1000) || '',
+    );
+    const prepared = await prepareAssistantUploadFiles(state.assistantFiles);
+    if (!isCurrent()) {
+      return;
+    }
+    if (prepared.notice) {
+      updateAssistantProgress({
+        stage: 'uploading',
+        progress: 4,
+        message: prepared.notice,
+      });
+      if (status) {
+        status.textContent = prepared.notice;
+        status.dataset.tone = '';
+      }
+    }
+    prepared.files.forEach((file) => formData.append('files', file, file.name));
+
+    assistantUploadStartedAt = Date.now();
+    const queued = await uploadAssistantForm(formData, {
+      onProgress: updateAssistantUploadProgress,
+    });
+    if (!isCurrent()) {
+      return;
+    }
+    jobId = String(queued?.job_id || '');
+    if (!jobId) {
+      throw new Error('服务端未返回任务编号，请重试。');
+    }
+    updateAssistantProgress({
+      stage: queued.stage || 'queued',
+      progress: queued.progress ?? 3,
+      message: queued.message || '文件已上传，正在准备解析',
+      jobId,
+    });
+    if (status) {
+      status.textContent = queued.message || '文件已上传，正在准备解析…';
+      status.dataset.tone = '';
+    }
+
+    await completeAssistantJob(jobId, form, isCurrent, status);
+  } catch (error) {
+    if (isCurrent()) {
+      const message = assistantFailureMessage(error, jobId);
+      assistantRetryJobId = error?.canRetry && jobId ? jobId : '';
+      failAssistantProgress(message);
+      if (status) {
+        status.textContent = message;
+        status.dataset.tone = 'error';
+      }
+    }
+  } finally {
+    if (isCurrent()) {
+      setAssistantBusy(false);
+      renderAssistantProgress();
+    }
+  }
+}
+
+async function retryAssistantPreprocess() {
+  if (!state.editor || state.assistantBusy || !assistantRetryJobId) {
+    return;
+  }
+  const jobId = assistantRetryJobId;
+  const editor = state.editor;
+  const viewToken = state.viewToken;
+  const runToken = ++assistantRunToken;
+  const isCurrent = () =>
+    runToken === assistantRunToken && viewToken === state.viewToken && state.editor === editor;
+  const status = $('[data-assistant-status]');
+  const form = $('[data-editor-form]');
+  if (!form) {
+    return;
+  }
+
+  setAssistantBusy(true);
+  renderAssistantNotes([]);
+  startAssistantProgress({
+    stage: 'generating',
+    progress: 55,
+    message: '正在使用已解析文件重新生成（无需重新上传）…',
+    jobId,
+  });
+  if (status) {
+    status.textContent = '正在使用已解析文件重新生成（无需重新上传）…';
+    status.dataset.tone = '';
+  }
+  try {
+    const queued = await mutate(
+      `/content-assistant/jobs/${encodeURIComponent(jobId)}/retry`,
+      'POST',
+      {},
+    );
+    if (!isCurrent()) {
+      return;
+    }
+    updateAssistantProgress({
+      stage: queued?.stage || 'generating',
+      progress: queued?.progress ?? 56,
+      message: queued?.message || '正在重新请求 OCGA 生成内容',
+      jobId,
+    });
+    await completeAssistantJob(jobId, form, isCurrent, status);
+  } catch (error) {
+    if (isCurrent()) {
+      const message = assistantFailureMessage(error, jobId);
+      assistantRetryJobId = error?.canRetry && jobId ? jobId : '';
+      failAssistantProgress(message);
+      if (status) {
+        status.textContent = message;
+        status.dataset.tone = 'error';
+      }
+    }
+  } finally {
+    if (isCurrent()) {
+      setAssistantBusy(false);
+      renderAssistantProgress();
+    }
+  }
+}
+
 async function renderEditor(kind, rawId) {
   hideEditorImage();
   if (!canEditContent()) {
@@ -3084,6 +4353,8 @@ async function renderEditor(kind, rawId) {
     navigate('content/pages');
     return;
   }
+  assistantRunToken += 1;
+  resetAssistantProgress();
   const isNew = rawId === null;
   const loadedItem = isNew
     ? {}
@@ -3102,6 +4373,8 @@ async function renderEditor(kind, rawId) {
     isNew,
     body: JSON.parse(JSON.stringify(item.body || [])),
   };
+  state.assistantFiles = [];
+  state.assistantBusy = false;
 
   const title = kind === 'team' ? item.name || '' : item.title || '';
   const summary = kind === 'team' ? item.bio || '' : item.summary || '';
@@ -3176,6 +4449,7 @@ async function renderEditor(kind, rawId) {
               </div>
             </div>
             <div class="editor-toolbar-actions">
+              <button class="btn btn-ghost btn-sm assistant-toolbar-trigger" type="button" data-assistant-focus>AI 预处理</button>
               ${canPreview ? '<button class="btn btn-ghost btn-sm" type="button" data-web-preview>保存并预览</button>' : ''}
               ${saveButtons}
             </div>
@@ -3198,6 +4472,7 @@ async function renderEditor(kind, rawId) {
           <div class="editor-canvas">${main}</div>
 
           <aside class="editor-settings">
+            ${assistantCardHtml()}
             ${
               isPage
                 ? pageSettingsHtml(item.key, item, state.publicBaseUrl)
@@ -3240,6 +4515,7 @@ async function renderEditor(kind, rawId) {
     </form>
   `;
   renderBodyDoc();
+  renderAssistantFiles();
   if (kind === 'works') {
     updateWorkGalleryUi();
     updateWorkPlanUi();
@@ -3350,18 +4626,12 @@ async function saveEditor(action = '', { stay = false, pageAction = 'draft' } = 
   if (!form || !state.editor) {
     return null;
   }
-  if (bodyOverflow()) {
+  if (!syncEditorDocument()) {
     setStatus('[data-view-status]', '正文过大，已停止保存；请拆分后再编辑。', 'error');
     return null;
   }
   const kind = state.editor.kind;
   try {
-    const doc = $('[data-editor-doc]');
-    if (doc) {
-      normalizeDocStructure(doc);
-      normalizeImageWidths(doc);
-      state.editor.body = parseDocBlocks(doc);
-    }
     const payload = readForm(form);
     if (kind === 'pages') {
       payload.action = pageAction;
@@ -3811,6 +5081,50 @@ async function renderCredentials(adminId) {
 }
 
 async function handleViewClick(event) {
+  const assistantFocus = event.target.closest('[data-assistant-focus]');
+  if (assistantFocus) {
+    const card = $('[data-assistant-card]');
+    card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (state.assistantFiles.length || state.assistantBusy) {
+      $('[data-assistant-run]')?.focus({ preventScroll: true });
+    } else {
+      $('[data-assistant-files]')?.click();
+    }
+    return;
+  }
+
+  const assistantRemove = event.target.closest('[data-assistant-remove]');
+  if (assistantRemove) {
+    if (state.assistantBusy) {
+      return;
+    }
+    const index = Number(assistantRemove.dataset.assistantRemove);
+    if (Number.isInteger(index) && index >= 0 && index < state.assistantFiles.length) {
+      state.assistantFiles.splice(index, 1);
+      renderAssistantFiles();
+      const status = $('[data-assistant-status]');
+      if (status) {
+        status.textContent = state.assistantFiles.length
+          ? `已移除 1 个文件，当前共 ${state.assistantFiles.length} 个。`
+          : '已移除全部参考文件。';
+        status.dataset.tone = '';
+      }
+    }
+    return;
+  }
+
+  const assistantRun = event.target.closest('[data-assistant-run]');
+  if (assistantRun) {
+    await runAssistantPreprocess();
+    return;
+  }
+
+  const assistantRetryButton = event.target.closest('[data-assistant-retry]');
+  if (assistantRetryButton) {
+    await retryAssistantPreprocess();
+    return;
+  }
+
   const previewThemeButton = event.target.closest('[data-hero-preview-theme]');
   if (previewThemeButton) {
     state.heroPreviewTheme = state.heroPreviewTheme === 'dark' ? 'light' : 'dark';
@@ -5531,6 +6845,14 @@ function setImageFieldValue(field, url) {
 }
 
 async function handleViewChange(event) {
+  const assistantFilesInput = event.target.closest('[data-assistant-files]');
+  if (assistantFilesInput) {
+    const files = Array.from(assistantFilesInput.files || []);
+    assistantFilesInput.value = '';
+    addAssistantFiles(files);
+    return;
+  }
+
   const workGalleryInput = event.target.closest('[data-work-gallery-input]');
   if (workGalleryInput) {
     const editor = workGalleryInput.closest('[data-work-gallery-editor]');
@@ -5870,6 +7192,9 @@ async function handleViewChange(event) {
 
 function handleViewInput(event) {
   const target = event.target;
+  if (target.closest('[data-assistant-card]')) {
+    return;
+  }
   const zoomInput = target.closest('[data-hero-zoom-input]');
   if (zoomInput) {
     const surface = $('[data-hero-drag-surface]');

@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.routing import PathConverter, ValidationError
 
-from . import auth, content_repo, db, media, notifications
+from . import auth, content_assistant, content_repo, db, media, notifications
 from .admin_api import admin_bp
 from .api import api_bp
 from .auth import admin_cli
@@ -100,13 +100,17 @@ def create_app(test_config: dict | None = None) -> Flask:
         admin_base_url = origins[0]
     public_base_url = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
     gallery_limit = max(1, int(os.environ.get("GALLERY_LIMIT", "100") or 100))
+    assistant_config = content_assistant.AssistantConfig.from_mapping(os.environ)
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "dev-secret-change-me"),
         DATABASE_URL=os.environ.get("DATABASE_URL", ""),
         AUTO_MIGRATE=auto_migrate,
-        # 原始图片 2MB、计划书 PDF 10MB 上限由 media.py 校验；
-        # 这里为 multipart 请求开销留出额外空间。
-        MAX_CONTENT_LENGTH=media.MAX_DOCUMENT_BYTES + 128 * 1024,
+        # 原始图片 2MB、计划书 PDF 10MB 上限由 media.py 校验；预处理助手允许
+        # 一次上传多个参考文件，因此为它保留更大的 multipart 请求上限。
+        MAX_CONTENT_LENGTH=max(
+            media.MAX_DOCUMENT_BYTES + 128 * 1024,
+            assistant_config.max_total_bytes + 1024 * 1024,
+        ),
         WEBAUTHN_RP_ID=os.environ.get("WEBAUTHN_RP_ID", "mycc-ites.top"),
         WEBAUTHN_RP_NAME=os.environ.get("WEBAUTHN_RP_NAME", "ITES 管理台"),
         WEBAUTHN_ORIGINS=origins,
@@ -127,6 +131,15 @@ def create_app(test_config: dict | None = None) -> Flask:
         SMTP_MAX_PENDING=int(os.environ.get("SMTP_MAX_PENDING", "100") or 100),
         CONTACT_NOTIFY_TO=os.environ.get("CONTACT_NOTIFY_TO", ""),
         GALLERY_LIMIT=gallery_limit,
+        OCGA_API_BASE=assistant_config.api_base,
+        OCGA_API_KEY=assistant_config.api_key,
+        OCGA_MODEL=assistant_config.model,
+        OCGA_TIMEOUT_SECONDS=assistant_config.timeout_seconds,
+        OCGA_MAX_TOKENS=assistant_config.max_tokens,
+        OCGA_MAX_INPUT_CHARS=assistant_config.max_input_chars,
+        ASSISTANT_MAX_FILES=assistant_config.max_files,
+        ASSISTANT_MAX_FILE_BYTES=assistant_config.max_file_bytes,
+        ASSISTANT_MAX_TOTAL_BYTES=assistant_config.max_total_bytes,
     )
     if test_config:
         app.config.update(test_config)
@@ -352,6 +365,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; "
+            "worker-src 'self'; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; "
             "connect-src 'self' https://cloudflareinsights.com; base-uri 'self'; form-action 'self'; "

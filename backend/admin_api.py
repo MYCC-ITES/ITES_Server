@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -30,7 +31,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from . import auth, db, media, ratelimit
+from . import auth, content_assistant, db, media, ratelimit
 from . import content_repo as repo
 from .api import fail, ok
 from .richtext import clean_body
@@ -535,6 +536,27 @@ def session_info():
             "admin": g.admin,
             "csrf_token": session["csrf_token"],
             "public_base_url": current_app.config.get("PUBLIC_BASE_URL", ""),
+            "assistant": {
+                "configured": bool(str(current_app.config.get("OCGA_API_KEY") or "").strip()),
+                "max_files": int(
+                    current_app.config.get(
+                        "ASSISTANT_MAX_FILES",
+                        content_assistant.DEFAULT_MAX_FILES,
+                    )
+                ),
+                "max_file_bytes": int(
+                    current_app.config.get(
+                        "ASSISTANT_MAX_FILE_BYTES",
+                        content_assistant.DEFAULT_MAX_FILE_BYTES,
+                    )
+                ),
+                "max_total_bytes": int(
+                    current_app.config.get(
+                        "ASSISTANT_MAX_TOTAL_BYTES",
+                        content_assistant.DEFAULT_MAX_TOTAL_BYTES,
+                    )
+                ),
+            },
             "session": {
                 "id": session["id"],
                 "created_at": session["created_at"].isoformat(),
@@ -1485,6 +1507,8 @@ def _content_audit(action: str, entity: str, entity_id: str) -> None:
 def _content_error(exc: Exception):
     if isinstance(exc, UniqueViolation):
         return fail("slug_exists", "slug 已存在", 409)
+    if isinstance(exc, content_assistant.AssistantError):
+        return _fail_from(auth.AuthError(exc.code, exc.message, exc.status))
     if isinstance(exc, media.MediaError):
         return _fail_from(auth.AuthError(exc.code, exc.message, exc.status))
     if isinstance(exc, auth.AuthError):
@@ -1548,6 +1572,644 @@ def _validate_page_data(key: str, data: dict) -> list[str]:
         need_list("stats", dict)
         need_list("items", dict)
     return problems
+
+
+_SLUG_QUERIES = {
+    "works": (
+        "SELECT 1 FROM works "
+        "WHERE slug = %s AND deleted_at IS NULL "
+        "AND (%s::int IS NULL OR id <> %s::int) LIMIT 1"
+    ),
+    "news": (
+        "SELECT 1 FROM news "
+        "WHERE slug = %s AND deleted_at IS NULL "
+        "AND (%s::int IS NULL OR id <> %s::int) LIMIT 1"
+    ),
+    "team": (
+        "SELECT 1 FROM team_members "
+        "WHERE slug = %s AND deleted_at IS NULL "
+        "AND (%s::int IS NULL OR id <> %s::int) LIMIT 1"
+    ),
+}
+
+
+def _unique_slug(kind: str, slug: str, entity_id: str = "") -> str:
+    """Keep generated slugs immediately saveable as drafts."""
+    query = _SLUG_QUERIES.get(kind)
+    if query is None:
+        return slug
+    current_id = int(entity_id) if entity_id.isdigit() else None
+    base = slug[:80].rstrip("-") or {"works": "work", "news": "news", "team": "member"}[kind]
+    conn = db.get_db()
+    for suffix in range(1, 100):
+        if suffix == 1:
+            candidate = base
+        else:
+            tail = f"-{suffix}"
+            candidate = base[: 80 - len(tail)].rstrip("-") + tail
+        row = conn.execute(query, (candidate, current_id, current_id)).fetchone()
+        if row is None:
+            return candidate
+    tail = f"-{uuid.uuid4().hex[:6]}"
+    return base[: 80 - len(tail)].rstrip("-") + tail
+
+
+# ---------- OCGA content preprocessing assistant ----------
+
+
+MAX_ACTIVE_ASSISTANT_JOBS = 8
+MAX_ACTIVE_ASSISTANT_JOBS_PER_ADMIN = 2
+
+
+def _assistant_job_payload(row) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "job_id": str(row["id"]),
+        "status": row["status"],
+        "stage": row["stage"],
+        "progress": int(row["progress"]),
+        "message": row["message"],
+        "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+        "updated_at": row["updated_at"].isoformat() if row["updated_at"] else None,
+    }
+    if row["status"] == "succeeded":
+        payload["data"] = row["result"]
+    elif row["status"] == "failed":
+        stored = row["result"] if isinstance(row["result"], dict) else {}
+        payload["error"] = {
+            "code": row["error_code"] or "assistant_failed",
+            "message": row["error_message"] or "内容预处理失败，请稍后重试",
+        }
+        payload["can_retry"] = isinstance(stored.get("_source"), dict)
+    return payload
+
+
+def _assistant_failure(exc: Exception) -> tuple[str, str, int]:
+    if isinstance(exc, content_assistant.AssistantError):
+        return exc.code, exc.message, exc.status
+    if isinstance(exc, auth.AuthError):
+        return exc.code, exc.message, exc.status
+    if isinstance(exc, media.MediaError):
+        return exc.code, exc.message, exc.status
+    return "assistant_failed", "内容预处理失败，请稍后重试", 500
+
+
+def _expire_stale_assistant_jobs(conn, stale_seconds: int) -> None:
+    conn.execute(
+        """
+        UPDATE content_assistant_jobs
+           SET status = 'failed',
+               stage = 'failed',
+               message = '预处理任务已超时，未完成',
+               error_code = 'assistant_job_timeout',
+               error_message = '预处理任务长时间无响应，请重试',
+               error_status = 504,
+               updated_at = now()
+         WHERE status IN ('queued', 'processing')
+           AND updated_at < now() - make_interval(secs => %s)
+        """,
+        (max(30, int(stale_seconds)),),
+    )
+
+
+def _run_content_assistant_job(
+    app,
+    *,
+    job_id: uuid.UUID,
+    admin_id: uuid.UUID,
+    kind: str,
+    page_key: str | None,
+    entity_id: str,
+    context: dict[str, Any],
+    uploads: list[content_assistant.UploadedDocument],
+    instructions: str,
+    config: content_assistant.AssistantConfig,
+    audit_entity: str,
+    audit_entity_id: str,
+    client_ip: str | None,
+    user_agent: str | None,
+    source_bundle: dict[str, Any] | None = None,
+) -> None:
+    with app.app_context():
+        conn = db.get_db()
+
+        def report(stage: str, percent: int, message: str) -> None:
+            try:
+                conn.execute(
+                    """
+                    UPDATE content_assistant_jobs
+                       SET stage = %s,
+                           progress = GREATEST(progress, %s),
+                           message = %s,
+                           updated_at = now()
+                     WHERE id = %s AND status = 'processing'
+                    """,
+                    (
+                        stage,
+                        max(0, min(99, int(percent))),
+                        message[:500],
+                        job_id,
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                current_app.logger.warning(
+                    "failed to update content assistant job progress",
+                    exc_info=True,
+                )
+
+        try:
+            if source_bundle is None:
+                extracted = content_assistant.extract_content_sources(
+                    uploads=uploads,
+                    config=config,
+                    progress=report,
+                )
+                source_bundle = {
+                    "context": context,
+                    "instructions": instructions,
+                    **extracted,
+                }
+                conn.execute(
+                    """
+                    UPDATE content_assistant_jobs
+                       SET result = %s::jsonb,
+                           updated_at = now()
+                     WHERE id = %s AND status = 'processing'
+                    """,
+                    (
+                        json.dumps({"_source": source_bundle}, ensure_ascii=False),
+                        job_id,
+                    ),
+                )
+                conn.commit()
+            else:
+                context = dict(source_bundle.get("context") or {})
+                instructions = str(source_bundle.get("instructions") or "")
+
+            payload = content_assistant.generate_content_from_sources(
+                kind=kind,
+                page_key=page_key,
+                context=context,
+                documents=source_bundle.get("documents") or [],
+                files=source_bundle.get("files") or [],
+                was_truncated=bool(source_bundle.get("was_truncated")),
+                instructions=instructions,
+                config=config,
+                progress=report,
+            )
+            if kind == "pages":
+                problems = _validate_page_data(str(page_key), payload["result"])
+                if problems:
+                    raise content_assistant.AssistantError(
+                        "assistant_bad_output",
+                        "预处理结果缺少页面字段：" + ", ".join(problems),
+                        502,
+                    )
+            else:
+                payload["result"]["slug"] = _unique_slug(
+                    kind,
+                    str(payload["result"].get("slug") or ""),
+                    entity_id,
+                )
+
+            result_json = json.dumps(payload, ensure_ascii=False)
+            updated = conn.execute(
+                """
+                UPDATE content_assistant_jobs
+                   SET status = 'succeeded',
+                       stage = 'succeeded',
+                       progress = 100,
+                       message = '预处理完成，结果已生成',
+                       result = %s::jsonb,
+                       error_code = NULL,
+                       error_message = NULL,
+                       error_status = NULL,
+                       updated_at = now()
+                 WHERE id = %s AND status = 'processing'
+                """,
+                (result_json, job_id),
+            )
+            if updated.rowcount:
+                auth.audit(
+                    conn,
+                    "content.assistant.preprocess",
+                    actor_admin_id=admin_id,
+                    entity=audit_entity,
+                    entity_id=audit_entity_id,
+                    detail={
+                        "model": config.model,
+                        "files": len(source_bundle.get("files") or []),
+                    },
+                    ip=client_ip,
+                    ua=user_agent,
+                )
+            conn.commit()
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            code, message, status = _assistant_failure(exc)
+            if status >= 500 and not isinstance(
+                exc,
+                (content_assistant.AssistantError, auth.AuthError, media.MediaError),
+            ):
+                current_app.logger.exception("content assistant job failed")
+            try:
+                conn.execute(
+                    """
+                    UPDATE content_assistant_jobs
+                       SET status = 'failed',
+                           stage = 'failed',
+                           message = '预处理失败',
+                           error_code = %s,
+                           error_message = %s,
+                           error_status = %s,
+                           updated_at = now()
+                     WHERE id = %s AND status = 'processing'
+                    """,
+                    (code, message, status, job_id),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                current_app.logger.exception("failed to record content assistant job failure")
+
+
+def _ensure_assistant_capacity(conn, admin_id: uuid.UUID) -> None:
+    active_admin = conn.execute(
+        """
+        SELECT COUNT(*) AS n
+          FROM content_assistant_jobs
+         WHERE admin_id = %s
+           AND status IN ('queued', 'processing')
+           AND expires_at > now()
+        """,
+        (admin_id,),
+    ).fetchone()["n"]
+    if active_admin >= MAX_ACTIVE_ASSISTANT_JOBS_PER_ADMIN:
+        raise auth.AuthError(
+            "assistant_busy",
+            "当前已有预处理任务正在运行，请等待完成后再试",
+            429,
+            retry_after=3,
+        )
+    active_total = conn.execute(
+        """
+        SELECT COUNT(*) AS n
+          FROM content_assistant_jobs
+         WHERE status IN ('queued', 'processing')
+           AND expires_at > now()
+        """
+    ).fetchone()["n"]
+    if active_total >= MAX_ACTIVE_ASSISTANT_JOBS:
+        raise auth.AuthError(
+            "assistant_busy",
+            "系统当前预处理任务较多，请稍后重试",
+            429,
+            retry_after=5,
+        )
+
+
+def _start_content_assistant_worker(
+    *,
+    app,
+    job_id: uuid.UUID,
+    admin_id: uuid.UUID,
+    kind: str,
+    page_key: str | None,
+    entity_id: str,
+    context: dict[str, Any],
+    uploads: list[content_assistant.UploadedDocument],
+    instructions: str,
+    config: content_assistant.AssistantConfig,
+    audit_entity: str,
+    audit_entity_id: str,
+    client_ip: str | None,
+    user_agent: str | None,
+    source_bundle: dict[str, Any] | None = None,
+) -> None:
+    worker = threading.Thread(
+        target=_run_content_assistant_job,
+        kwargs={
+            "app": app,
+            "job_id": job_id,
+            "admin_id": admin_id,
+            "kind": kind,
+            "page_key": page_key,
+            "entity_id": entity_id,
+            "context": context,
+            "uploads": uploads,
+            "instructions": instructions,
+            "config": config,
+            "audit_entity": audit_entity,
+            "audit_entity_id": audit_entity_id,
+            "client_ip": client_ip,
+            "user_agent": user_agent,
+            "source_bundle": source_bundle,
+        },
+        name=f"ites-assistant-{job_id.hex[:8]}",
+        daemon=True,
+    )
+    try:
+        worker.start()
+    except Exception as exc:
+        conn = db.get_db()
+        conn.execute(
+            """
+            UPDATE content_assistant_jobs
+               SET status = 'failed',
+                   stage = 'failed',
+                   error_code = 'assistant_start_failed',
+                   error_message = '无法启动预处理任务，请重试',
+                   error_status = 500,
+                   updated_at = now()
+             WHERE id = %s
+            """,
+            (job_id,),
+        )
+        conn.commit()
+        raise auth.AuthError(
+            "assistant_start_failed",
+            "无法启动预处理任务，请重试",
+            500,
+        ) from exc
+
+
+def _create_content_assistant_job(
+    *,
+    admin_id: uuid.UUID,
+    kind: str,
+    page_key: str | None,
+    entity_id: str,
+    context: dict[str, Any],
+    uploads: list[content_assistant.UploadedDocument],
+    instructions: str,
+    config: content_assistant.AssistantConfig,
+    audit_entity: str,
+    audit_entity_id: str,
+    client_ip: str | None,
+    user_agent: str | None,
+) -> dict[str, Any]:
+    conn = db.get_db()
+    _expire_stale_assistant_jobs(conn, config.timeout_seconds + 45)
+    conn.execute("DELETE FROM content_assistant_jobs WHERE expires_at < now()")
+    _ensure_assistant_capacity(conn, admin_id)
+
+    job_id = uuid.uuid4()
+    row = conn.execute(
+        """
+        INSERT INTO content_assistant_jobs
+            (id, admin_id, kind, page_key, entity_id, status, stage, progress, message)
+        VALUES (%s, %s, %s, %s, %s, 'processing', 'uploading', 3, %s)
+        RETURNING id, status, stage, progress, message, created_at, updated_at
+        """,
+        (
+            job_id,
+            admin_id,
+            kind,
+            page_key,
+            entity_id,
+            "文件已上传，正在准备解析",
+        ),
+    ).fetchone()
+    conn.commit()
+
+    app = current_app._get_current_object()
+    _start_content_assistant_worker(
+        app=app,
+        job_id=job_id,
+        admin_id=admin_id,
+        kind=kind,
+        page_key=page_key,
+        entity_id=entity_id,
+        context=context,
+        uploads=uploads,
+        instructions=instructions,
+        config=config,
+        audit_entity=audit_entity,
+        audit_entity_id=audit_entity_id,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
+    return _assistant_job_payload(row)
+
+
+@admin_bp.post("/content-assistant/preprocess")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_content_assistant_preprocess():
+    retry_after = ratelimit.consume(
+        f"content-assistant:{g.admin['id']}",
+        10,
+        60,
+    )
+    if retry_after:
+        response, status = fail(
+            "rate_limited",
+            f"预处理请求过于频繁，请在 {retry_after} 秒后重试",
+            429,
+        )
+        response.headers["Retry-After"] = str(retry_after)
+        return response, status
+
+    try:
+        kind = str(request.form.get("kind") or "").strip()
+        if kind not in content_assistant.ALLOWED_KINDS:
+            raise auth.AuthError("validation_error", "不支持的预处理内容类型", 400)
+        page_key = str(request.form.get("page_key") or "").strip() or None
+        if kind == "pages" and page_key not in PAGE_KEYS:
+            raise auth.AuthError("validation_error", "不支持预处理的页面", 400)
+        if kind != "pages":
+            page_key = None
+
+        raw_context = request.form.get("context") or "{}"
+        if len(raw_context.encode("utf-8")) > content_assistant.MAX_CONTEXT_BYTES:
+            raise auth.AuthError("validation_error", "当前表单上下文过大", 400)
+        try:
+            context = json.loads(raw_context)
+        except json.JSONDecodeError as exc:
+            raise auth.AuthError("validation_error", "当前表单上下文不是有效 JSON", 400) from exc
+        if not isinstance(context, dict):
+            raise auth.AuthError("validation_error", "当前表单上下文必须是对象", 400)
+
+        instructions = str(request.form.get("instructions") or "").strip()
+        if len(instructions) > content_assistant.MAX_INSTRUCTION_CHARS:
+            raise auth.AuthError(
+                "validation_error",
+                f"补充要求不能超过 {content_assistant.MAX_INSTRUCTION_CHARS} 个字符",
+                400,
+            )
+
+        entity_id = str(request.form.get("entity_id") or "").strip()
+        if entity_id and not entity_id.isdigit():
+            raise auth.AuthError("validation_error", "内容编号无效", 400)
+
+        config = content_assistant.AssistantConfig.from_mapping(current_app.config)
+        uploads: list[content_assistant.UploadedDocument] = []
+        for upload in request.files.getlist("files"):
+            if upload is None or not upload.filename:
+                continue
+            data = upload.stream.read(config.max_file_bytes + 1)
+            uploads.append(
+                content_assistant.UploadedDocument(
+                    name=upload.filename,
+                    content_type=upload.mimetype or "",
+                    data=data,
+                )
+            )
+        if not uploads:
+            raise auth.AuthError("validation_error", "请至少上传一个参考文件", 400)
+
+        content_assistant.validate_uploads(uploads, config)
+        entity = "page" if kind == "pages" else kind
+        entity_value = str(page_key) if kind == "pages" else (entity_id or "new")
+        job = _create_content_assistant_job(
+            admin_id=uuid.UUID(g.admin["id"]),
+            kind=kind,
+            page_key=page_key,
+            entity_id=entity_id,
+            context=context,
+            uploads=uploads,
+            instructions=instructions,
+            config=config,
+            audit_entity=entity,
+            audit_entity_id=entity_value,
+            client_ip=auth.client_ip() or None,
+            user_agent=auth.user_agent() or None,
+        )
+        return ok(job, 202)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.get("/content-assistant/jobs/<job_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_content_assistant_job(job_id: str):
+    try:
+        parsed_job_id = uuid.UUID(job_id)
+    except (TypeError, ValueError):
+        return fail("not_found", "预处理任务不存在", 404)
+    try:
+        admin_id = uuid.UUID(g.admin["id"])
+        config = content_assistant.AssistantConfig.from_mapping(current_app.config)
+        conn = db.get_db()
+        _expire_stale_assistant_jobs(conn, config.timeout_seconds + 45)
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT id, status, stage, progress, message, result,
+                   error_code, error_message, created_at, updated_at
+              FROM content_assistant_jobs
+             WHERE id = %s AND admin_id = %s
+            """,
+            (parsed_job_id, admin_id),
+        ).fetchone()
+        if row is None:
+            return fail("not_found", "预处理任务不存在", 404)
+        return ok(_assistant_job_payload(row))
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.post("/content-assistant/jobs/<job_id>/retry")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_content_assistant_job_retry(job_id: str):
+    retry_after = ratelimit.consume(
+        f"content-assistant-retry:{g.admin['id']}",
+        10,
+        60,
+    )
+    if retry_after:
+        response, status = fail(
+            "rate_limited",
+            f"重试请求过于频繁，请在 {retry_after} 秒后重试",
+            429,
+        )
+        response.headers["Retry-After"] = str(retry_after)
+        return response, status
+
+    try:
+        parsed_job_id = uuid.UUID(job_id)
+    except (TypeError, ValueError):
+        return fail("not_found", "预处理任务不存在", 404)
+
+    try:
+        admin_id = uuid.UUID(g.admin["id"])
+        config = content_assistant.AssistantConfig.from_mapping(current_app.config)
+        conn = db.get_db()
+        _expire_stale_assistant_jobs(conn, config.timeout_seconds + 45)
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT id, kind, page_key, entity_id, status, result
+              FROM content_assistant_jobs
+             WHERE id = %s AND admin_id = %s
+            """,
+            (parsed_job_id, admin_id),
+        ).fetchone()
+        if row is None:
+            return fail("not_found", "预处理任务不存在", 404)
+        if row["status"] != "failed":
+            raise auth.AuthError("invalid_state", "只有失败的预处理任务可以重试", 409)
+        stored = row["result"] if isinstance(row["result"], dict) else {}
+        source_bundle = stored.get("_source")
+        if not isinstance(source_bundle, dict):
+            raise auth.AuthError(
+                "retry_unavailable",
+                "该任务没有可复用的解析结果，请重新上传文件",
+                409,
+            )
+
+        _ensure_assistant_capacity(conn, admin_id)
+        updated = conn.execute(
+            """
+            UPDATE content_assistant_jobs
+               SET status = 'processing',
+                   stage = 'generating',
+                   progress = GREATEST(progress, 55),
+                   message = '正在使用已解析文件重新生成（无需重新上传）',
+                   error_code = NULL,
+                   error_message = NULL,
+                   error_status = NULL,
+                   updated_at = now()
+             WHERE id = %s AND admin_id = %s AND status = 'failed'
+            RETURNING id, status, stage, progress, message, created_at, updated_at
+            """,
+            (parsed_job_id, admin_id),
+        ).fetchone()
+        if updated is None:
+            raise auth.AuthError("invalid_state", "任务状态已变化，请刷新后重试", 409)
+        conn.commit()
+
+        kind = str(row["kind"])
+        page_key = row["page_key"]
+        entity_id = str(row["entity_id"] or "")
+        entity = "page" if kind == "pages" else kind
+        entity_value = str(page_key) if kind == "pages" else (entity_id or "new")
+        _start_content_assistant_worker(
+            app=current_app._get_current_object(),
+            job_id=parsed_job_id,
+            admin_id=admin_id,
+            kind=kind,
+            page_key=page_key,
+            entity_id=entity_id,
+            context=dict(source_bundle.get("context") or {}),
+            uploads=[],
+            instructions=str(source_bundle.get("instructions") or ""),
+            config=config,
+            audit_entity=entity,
+            audit_entity_id=entity_value,
+            client_ip=auth.client_ip() or None,
+            user_agent=auth.user_agent() or None,
+            source_bundle=source_bundle,
+        )
+        return ok(_assistant_job_payload(updated), 202)
+    except Exception as exc:
+        return _content_error(exc)
 
 
 # --- works ---

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -17,7 +18,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from PIL import Image
 
-from backend import auth, create_app, media
+from backend import auth, content_assistant, create_app, media
 
 RP_ID = "localhost"
 ORIGIN = "http://localhost"
@@ -207,7 +208,13 @@ class AdminAuthTestCase(unittest.TestCase):
 
         session = self.client.get("/api/admin/session")
         self.assertEqual(session.status_code, 200)
-        self.assertEqual(session.get_json()["data"]["admin"]["handle"], "tester")
+        session_data = session.get_json()["data"]
+        self.assertEqual(session_data["admin"]["handle"], "tester")
+        self.assertEqual(
+            set(session_data["assistant"]),
+            {"configured", "max_files", "max_file_bytes", "max_total_bytes"},
+        )
+        self.assertIsInstance(session_data["assistant"]["configured"], bool)
 
         no_csrf = self.client.post("/api/admin/logout", json={}, headers=self._headers())
         self.assertEqual(no_csrf.status_code, 403)
@@ -2028,3 +2035,178 @@ class AdminAuthTestCase(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 500, response.get_json())
         self.assertEqual(response.get_json()["error"]["code"], "upload_failed")
+
+    def test_content_assistant_preprocess_endpoint_validation_and_response(self) -> None:
+        _authenticator, csrf = self._register()
+        endpoint = "/api/admin/content-assistant/preprocess"
+
+        no_csrf = self.client.post(
+            endpoint,
+            data={
+                "kind": "works",
+                "files": (io.BytesIO("项目计划".encode()), "plan.txt"),
+            },
+            headers=self._headers(),
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(no_csrf.status_code, 403, no_csrf.get_json())
+        self.assertEqual(no_csrf.get_json()["error"]["code"], "csrf_failed")
+
+        missing_file = self.client.post(
+            endpoint,
+            data={"kind": "works"},
+            headers=self._headers(csrf),
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(missing_file.status_code, 400, missing_file.get_json())
+        self.assertEqual(missing_file.get_json()["error"]["code"], "validation_error")
+
+        unsupported = self.client.post(
+            endpoint,
+            data={
+                "kind": "works",
+                "files": (io.BytesIO(b"MZ"), "archive.exe"),
+            },
+            headers=self._headers(csrf),
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(unsupported.status_code, 400, unsupported.get_json())
+        self.assertEqual(unsupported.get_json()["error"]["code"], "unsupported_file")
+
+        fake_payload = {
+            "kind": "works",
+            "result": {
+                "slug": "assistant-smoke-work",
+                "title": "预处理测试作品",
+                "summary": "由项目计划书整理的摘要。",
+                "year": "2026",
+                "featured": False,
+                "cover": "grid",
+                "cover_image": "",
+                "gallery": [],
+                "plan": {},
+                "plans": [],
+                "accent": "teal",
+                "body": [],
+                "meta": [],
+                "results": [],
+                "tags": ["测试"],
+                "sort_order": 0,
+            },
+            "notes": ["请人工核对年份。"],
+            "files": [
+                {
+                    "name": "plan.txt",
+                    "format": "txt",
+                    "characters": 4,
+                    "included_characters": 4,
+                    "truncated": False,
+                }
+            ],
+            "model": "deepseek-v4.1-flash",
+        }
+        context = self._work_payload("existing-work")
+        job_id = None
+        attempts = {"count": 0}
+
+        def fake_generate(**kwargs):
+            attempts["count"] += 1
+            progress = kwargs.get("progress")
+            if progress:
+                progress("generating", 60, "正在请求 OCGA 生成内容")
+                time.sleep(0.05)
+            if attempts["count"] == 1:
+                raise content_assistant.AssistantError(
+                    "assistant_timeout",
+                    "模拟 OCGA 服务超时",
+                    504,
+                )
+            return copy.deepcopy(fake_payload)
+
+        extracted_sources = {
+            "documents": [
+                {
+                    "name": "plan.txt",
+                    "format": "txt",
+                    "characters": 4,
+                    "text": "项目计划",
+                }
+            ],
+            "files": fake_payload["files"],
+            "was_truncated": False,
+        }
+
+        def wait_for_job(expected_statuses: set[str]) -> dict:
+            job = None
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                polled = self.client.get(
+                    f"/api/admin/content-assistant/jobs/{job_id}",
+                    headers=self._headers(),
+                )
+                self.assertEqual(polled.status_code, 200, polled.get_json())
+                job = polled.get_json()["data"]
+                if job["status"] in expected_statuses:
+                    return job
+                time.sleep(0.02)
+            self.fail(f"job did not reach {expected_statuses}: {job}")
+
+        with (
+            mock.patch(
+                "backend.admin_api.content_assistant.extract_content_sources",
+                return_value=copy.deepcopy(extracted_sources),
+            ) as extract_sources,
+            mock.patch(
+                "backend.admin_api.content_assistant.generate_content_from_sources",
+                side_effect=fake_generate,
+            ) as generate,
+        ):
+            try:
+                response = self.client.post(
+                    endpoint,
+                    data={
+                        "kind": "works",
+                        "entity_id": "999999",
+                        "context": json.dumps(context, ensure_ascii=False),
+                        "instructions": "突出创新点。",
+                        "files": (io.BytesIO("项目计划".encode()), "plan.txt"),
+                    },
+                    headers=self._headers(csrf),
+                    content_type="multipart/form-data",
+                )
+                self.assertEqual(response.status_code, 202, response.get_json())
+                initial = response.get_json()["data"]
+                job_id = initial["job_id"]
+                self.assertEqual(initial["status"], "processing")
+
+                failed_job = wait_for_job({"failed"})
+                self.assertEqual(failed_job["error"]["code"], "assistant_timeout")
+                self.assertTrue(failed_job["can_retry"])
+
+                retry_response = self.client.post(
+                    f"/api/admin/content-assistant/jobs/{job_id}/retry",
+                    json={},
+                    headers=self._headers(csrf),
+                )
+                self.assertEqual(retry_response.status_code, 202, retry_response.get_json())
+                job = wait_for_job({"succeeded", "failed"})
+                self.assertEqual(job["status"], "succeeded", job)
+            finally:
+                if job_id:
+                    with self.pool.connection() as conn:
+                        conn.execute(
+                            "DELETE FROM content_assistant_jobs WHERE id = %s",
+                            (job_id,),
+                        )
+
+        payload = job["data"]
+        self.assertEqual(payload["notes"], ["请人工核对年份。"])
+        self.assertTrue(payload["result"]["slug"].startswith("assistant-smoke-work"))
+        self.assertEqual(extract_sources.call_count, 1)
+        self.assertEqual(generate.call_count, 2)
+        kwargs = generate.call_args.kwargs
+        self.assertEqual(kwargs["kind"], "works")
+        self.assertEqual(kwargs["instructions"], "突出创新点。")
+        self.assertEqual(kwargs["context"]["slug"], "existing-work")
+        self.assertEqual(kwargs["documents"][0]["name"], "plan.txt")
+        self.assertEqual(kwargs["files"][0]["name"], "plan.txt")
