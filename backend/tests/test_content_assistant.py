@@ -386,6 +386,25 @@ class ContentAssistantTestCase(unittest.TestCase):
         self.assertEqual(result["files"][0]["name"], "项目计划书.pdf")
         self.assertEqual(result["files"][0]["characters"], len(extracted_text))
 
+    def test_safe_site_href_rejects_protocol_relative_and_backslash_urls(self) -> None:
+        for unsafe in (
+            "//evil.example",
+            "///evil.example",
+            "/\\evil.example",
+            "\\\\evil.example",
+            "javascript:alert(1)",
+            "http:/evil.example",
+            "https:////evil.example",
+        ):
+            self.assertEqual(content_assistant._safe_site_href(unsafe), "")
+        self.assertEqual(content_assistant._safe_site_href("/works"), "/works")
+        self.assertEqual(
+            content_assistant._safe_site_href("https://mycc-ites.top/about"),
+            "https://mycc-ites.top/about",
+        )
+        self.assertEqual(content_assistant._safe_site_href("#join"), "#join")
+        self.assertEqual(content_assistant._safe_site_href("?tab=news"), "?tab=news")
+
     def test_file_validation_and_missing_configuration(self) -> None:
         with self.assertRaises(AssistantError) as unsupported:
             preprocess_content(

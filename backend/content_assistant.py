@@ -1723,7 +1723,11 @@ def _safe_site_href(value: Any) -> str:
     href = _plain_text(value, 500)
     if not href:
         return ""
-    if re.match(r"^(?:https?:|mailto:|/|#|\?)", href, re.IGNORECASE):
+    if href.startswith(("//", "/\\", "\\")):
+        return ""
+    if re.match(r"^(?:https?://[^/\s]+|mailto:)", href, re.IGNORECASE):
+        return href
+    if re.match(r"^/(?!/)", href) or href.startswith(("#", "?")):
         return href
     return ""
 
