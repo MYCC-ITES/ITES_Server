@@ -798,6 +798,11 @@ body[data-editor='true'] .editor-bottom-bar {
   overflow: auto;
 }
 
+.page-settings-group {
+  display: grid;
+  gap: 12px;
+}
+
 .editor-bottom-bar {
   position: fixed;
   right: 0;

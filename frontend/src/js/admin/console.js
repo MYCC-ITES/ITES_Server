@@ -139,6 +139,7 @@ const ASSISTANT_STAGE_INDEX = {
   finalizing: 4,
   succeeded: 4,
 };
+const ASSISTANT_DOCX_XML_LIMIT = 30 * 1024 * 1024;
 
 const STATUS_LABELS = {
   draft: '草稿',
@@ -3788,16 +3789,32 @@ function extractDocxParagraphText(paragraph) {
 async function extractAssistantDocxText(file) {
   const { unzipSync, strFromU8 } = await import('fflate');
   let archive;
+  let oversized = false;
   try {
     archive = unzipSync(new Uint8Array(await file.arrayBuffer()), {
-      filter: (entry) => entry.name === 'word/document.xml',
+      filter: (entry) => {
+        if (entry.name !== 'word/document.xml') {
+          return false;
+        }
+        if (entry.originalSize > ASSISTANT_DOCX_XML_LIMIT) {
+          oversized = true;
+          return false;
+        }
+        return true;
+      },
     });
   } catch (error) {
     throw assistantTerminalError(`${file.name} 不是有效的 DOCX 文件或文件已损坏。`);
   }
+  if (oversized) {
+    throw assistantTerminalError(`${file.name} 的 DOCX 正文超过 30MB 上限，无法在浏览器中解析。`);
+  }
   const documentBytes = archive['word/document.xml'];
   if (!documentBytes) {
     throw assistantTerminalError(`${file.name} 缺少 DOCX 正文内容。`);
+  }
+  if (documentBytes.byteLength > ASSISTANT_DOCX_XML_LIMIT) {
+    throw assistantTerminalError(`${file.name} 的 DOCX 正文超过 30MB 上限，无法在浏览器中解析。`);
   }
   const xml = new DOMParser().parseFromString(strFromU8(documentBytes), 'application/xml');
   if (xml.getElementsByTagName('parsererror').length) {
@@ -4024,6 +4041,14 @@ function applyAssistantResult(payload) {
     const canvas = $('.editor-canvas');
     if (canvas) {
       canvas.innerHTML = pageMainHtml(state.editor.item.key, state.editor.item);
+    }
+    const settings = $('[data-page-settings]');
+    if (settings) {
+      settings.innerHTML = pageSettingsHtml(
+        state.editor.item.key,
+        state.editor.item,
+        state.publicBaseUrl,
+      );
     }
     markEditorDirty();
     updateEditorStats();
@@ -4475,7 +4500,7 @@ async function renderEditor(kind, rawId) {
             ${assistantCardHtml()}
             ${
               isPage
-                ? pageSettingsHtml(item.key, item, state.publicBaseUrl)
+                ? `<div class="page-settings-group" data-page-settings>${pageSettingsHtml(item.key, item, state.publicBaseUrl)}</div>`
                 : `
                   <section class="admin-side-card">
                     <h2>${infoTitle}</h2>
