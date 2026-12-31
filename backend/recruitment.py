@@ -7,8 +7,6 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
-from psycopg import sql
-
 from . import content, db
 
 APPLICATION_STATUSES = (
@@ -196,40 +194,38 @@ def admin_applications(
     page_size = min(100, max(1, int(page_size or 20)))
     query = str(query or "").strip()[:100]
     status = str(status or "").strip()
-    clauses = [sql.SQL("TRUE")]
-    params: list[Any] = []
-    if status:
-        clauses.append(sql.SQL("status = %s"))
-        params.append(status)
-    if query:
-        pattern = f"%{query}%"
-        clauses.append(
-            sql.SQL(
-                "(application_no ILIKE %s OR name ILIKE %s OR email ILIKE %s "
-                "OR student_id ILIKE %s OR major ILIKE %s OR direction ILIKE %s)"
-            )
-        )
-        params.extend([pattern] * 6)
-    where_sql = sql.SQL(" AND ").join(clauses)
-    count_query = sql.SQL("SELECT count(*) AS n FROM recruitment_applications WHERE {}").format(
-        where_sql
+    pattern = f"%{query}%"
+    filter_params: list[Any] = [status, status, *([pattern] * 6)]
+    total = int(
+        conn.execute(
+            """
+            SELECT count(*) AS n
+            FROM recruitment_applications
+            WHERE (%s = '' OR status = %s)
+              AND (
+                  application_no ILIKE %s OR name ILIKE %s OR email ILIKE %s
+                  OR student_id ILIKE %s OR major ILIKE %s OR direction ILIKE %s
+              )
+            """,
+            filter_params,
+        ).fetchone()["n"]
     )
-    total = int(conn.execute(count_query, params).fetchone()["n"])
     pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
-    rows_query = sql.SQL(
+    rows = conn.execute(
         """
         SELECT id, application_no, name, student_id, email, phone, grade, major,
                direction, skills, motivation, status, status_note, created_at, updated_at
         FROM recruitment_applications
-        WHERE {}
+        WHERE (%s = '' OR status = %s)
+          AND (
+              application_no ILIKE %s OR name ILIKE %s OR email ILIKE %s
+              OR student_id ILIKE %s OR major ILIKE %s OR direction ILIKE %s
+          )
         ORDER BY id DESC
         LIMIT %s OFFSET %s
-        """
-    ).format(where_sql)
-    rows = conn.execute(
-        rows_query,
-        (*params, page_size, (page - 1) * page_size),
+        """,
+        (*filter_params, page_size, (page - 1) * page_size),
     ).fetchall()
     status_rows = conn.execute(
         """
