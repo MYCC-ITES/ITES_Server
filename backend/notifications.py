@@ -62,7 +62,7 @@ class ContactNotifier:
         )
         self.poll_seconds = _bounded_config_int(config, "SMTP_POLL_SECONDS", 15, 1, 3600)
         self.batch_size = _bounded_config_int(config, "SMTP_BATCH_SIZE", 20, 1, 200)
-        self.stale_seconds = max(self.timeout * 3, 120)
+        self.stale_seconds = max(self.timeout * 3, 300)
         self.dsn = str(config.get("DATABASE_URL", "") or "").strip()
         if self.security not in {"starttls", "ssl", "none"}:
             logger.warning("unsupported SMTP_SECURITY %r; notifications disabled", self.security)
@@ -200,6 +200,7 @@ class ContactNotifier:
                 END,
                 updated_at = now()
             WHERE status = 'sending'
+              AND locked_at IS NOT NULL
               AND locked_at < now() - make_interval(secs => %s)
             """,
             (self.stale_seconds,),
@@ -227,15 +228,20 @@ class ContactNotifier:
                     (claimed["message_id"],),
                 ).fetchone()
                 if message is None:
-                    conn.execute(
+                    updated = conn.execute(
                         """
                         UPDATE contact_notification_outbox
                         SET status = 'failed', locked_at = NULL,
                             last_error = '留言记录不存在', updated_at = now()
-                        WHERE id = %s
+                        WHERE id = %s AND status = 'sending' AND attempts = %s
                         """,
-                        (claimed["id"],),
+                        (claimed["id"], claimed["attempts"]),
                     )
+                    if updated.rowcount == 0:
+                        logger.warning(
+                            "notification claim was superseded for outbox id=%s",
+                            claimed["id"],
+                        )
                     continue
                 record = {
                     "id": message["id"],
@@ -250,15 +256,20 @@ class ContactNotifier:
                 except Exception as exc:
                     self._mark_failure(conn, claimed, exc)
                 else:
-                    conn.execute(
+                    updated = conn.execute(
                         """
                         UPDATE contact_notification_outbox
                         SET status = 'sent', sent_at = now(), locked_at = NULL,
                             last_error = '', updated_at = now()
-                        WHERE id = %s
+                        WHERE id = %s AND status = 'sending' AND attempts = %s
                         """,
-                        (claimed["id"],),
+                        (claimed["id"], claimed["attempts"]),
                     )
+                    if updated.rowcount == 0:
+                        logger.warning(
+                            "notification claim was superseded for outbox id=%s",
+                            claimed["id"],
+                        )
         finally:
             conn.close()
         return processed
@@ -270,7 +281,7 @@ class ContactNotifier:
         status = "failed" if failed else "retry"
         delay = 0 if failed else self.retry_delay(attempts)
         error_text = f"{type(exc).__name__}: {exc}".replace("\n", " ").strip()[:1000]
-        conn.execute(
+        updated = conn.execute(
             """
             UPDATE contact_notification_outbox
             SET
@@ -279,10 +290,22 @@ class ContactNotifier:
                 locked_at = NULL,
                 last_error = %s,
                 updated_at = now()
-            WHERE id = %s
+            WHERE id = %s AND status = 'sending' AND attempts = %s
             """,
-            (status, delay, error_text, claimed["id"]),
+            (
+                status,
+                delay,
+                error_text,
+                claimed["id"],
+                claimed["attempts"],
+            ),
         )
+        if updated.rowcount == 0:
+            logger.warning(
+                "notification failure update skipped for superseded claim id=%s",
+                claimed["id"],
+            )
+            return
         logger.warning(
             "contact notification attempt %s/%s failed for message id=%s: %s",
             attempts,

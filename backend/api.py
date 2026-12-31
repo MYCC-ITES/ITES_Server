@@ -270,7 +270,9 @@ def recruitment_apply():
         if isinstance(item, dict) and str(item.get("key") or item.get("title") or "").strip()
     }
     selected_direction = values.get("direction", "")
-    if selected_direction and allowed_directions and selected_direction not in allowed_directions:
+    if not allowed_directions:
+        fields["direction"] = "当前未配置有效的培养方向"
+    elif selected_direction and selected_direction not in allowed_directions:
         fields["direction"] = "请选择有效的培养方向"
     if fields:
         return fail("validation_error", "请检查报名表内容", 400, fields)

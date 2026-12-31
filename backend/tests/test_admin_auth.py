@@ -2033,6 +2033,28 @@ class AdminAuthTestCase(unittest.TestCase):
         generic_pages = self.client.get("/api/admin/pages").get_json()["data"]
         self.assertNotIn("easter_egg", {item["key"] for item in generic_pages})
 
+        forged_data = copy.deepcopy(original_data)
+        forged_data["photos"] = [
+            {
+                "media_id": None,
+                "url": "/uploads/forged-file.webp",
+                "caption": "伪造上传图片",
+                "alt": "伪造上传图片",
+                "note": "",
+            }
+        ]
+        forged = self.client.put(
+            "/api/admin/easter-egg",
+            json={
+                "data": forged_data,
+                "version": original_page["version"],
+                "action": "draft",
+            },
+            headers=self._headers(csrf),
+        )
+        self.assertEqual(forged.status_code, 400, forged.get_json())
+        self.assertEqual(forged.get_json()["error"]["code"], "validation_error")
+
         raw = image_bytes("PNG", size=(480, 320), color=(111, 45, 201))
         uploaded = None
         try:

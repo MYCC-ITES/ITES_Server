@@ -326,3 +326,45 @@ class ContentRepositoryTestCase(unittest.TestCase):
             current = repo.admin_page("achievements")
             if current is not None:
                 repo.update_page("achievements", original, current["version"], None)
+
+    def test_search_mutation_updates_only_affected_document(self) -> None:
+        first_payload = self._work_payload("test-content-repo-index-one")
+        second_payload = self._work_payload("test-content-repo-index-two")
+        first = repo.create_work(first_payload, None)
+        second = repo.create_work(second_payload, None)
+
+        with self.pool.connection() as conn:
+            before = {
+                int(row["ref_id"]): str(row["xmin"])
+                for row in conn.execute(
+                    """
+                    SELECT ref_id, xmin
+                    FROM search_documents
+                    WHERE kind = 'works' AND ref_id IN (%s, %s)
+                    """,
+                    (first["id"], second["id"]),
+                ).fetchall()
+            }
+
+        repo.update_work(
+            first["id"],
+            {**first_payload, "title": "仅更新第一个搜索文档"},
+            first["version"],
+            None,
+        )
+
+        with self.pool.connection() as conn:
+            after = {
+                int(row["ref_id"]): str(row["xmin"])
+                for row in conn.execute(
+                    """
+                    SELECT ref_id, xmin
+                    FROM search_documents
+                    WHERE kind = 'works' AND ref_id IN (%s, %s)
+                    """,
+                    (first["id"], second["id"]),
+                ).fetchall()
+            }
+
+        self.assertNotEqual(after[first["id"]], before[first["id"]])
+        self.assertEqual(after[second["id"]], before[second["id"]])

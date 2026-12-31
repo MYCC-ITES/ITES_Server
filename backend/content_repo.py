@@ -404,17 +404,30 @@ def achievements_payload() -> dict[str, Any]:
     return _page("achievements") or content.ACHIEVEMENTS
 
 
-def _public_easter_photo(item: Any) -> dict[str, Any] | None:
+def _public_easter_photo(
+    item: Any,
+    *,
+    upload_urls: dict[int, str],
+) -> dict[str, Any] | None:
     if not isinstance(item, dict):
         return None
     url = str(item.get("url") or "").strip()
     if not _EASTER_PHOTO_URL_RE.fullmatch(url):
         return None
     raw_media_id = item.get("media_id")
-    try:
-        media_id = None if raw_media_id in (None, "") else int(raw_media_id)
-    except (TypeError, ValueError):
+    if url.startswith("/uploads/"):
+        if isinstance(raw_media_id, bool) or raw_media_id in (None, ""):
+            return None
+        try:
+            media_id = int(raw_media_id)
+        except (TypeError, ValueError):
+            return None
+        if media_id <= 0 or upload_urls.get(media_id) != url:
+            return None
+    elif raw_media_id in (None, ""):
         media_id = None
+    else:
+        return None
     try:
         width = max(0, min(20_000, int(item.get("width") or 0)))
         height = max(0, min(20_000, int(item.get("height") or 0)))
@@ -441,7 +454,42 @@ def easter_egg_payload() -> dict[str, Any]:
     raw_photos = data.get("photos")
     if not isinstance(raw_photos, list):
         raw_photos = content.EASTER_EGG["photos"]
-    photos = [photo for item in raw_photos if (photo := _public_easter_photo(item)) is not None]
+    media_ids = sorted(
+        {
+            int(item["media_id"])
+            for item in raw_photos
+            if isinstance(item, dict)
+            and isinstance(item.get("media_id"), int)
+            and not isinstance(item.get("media_id"), bool)
+            and int(item["media_id"]) > 0
+        }
+    )
+    upload_urls: dict[int, str] = {}
+    if media_ids:
+        rows = (
+            db.get_db()
+            .execute(
+                """
+            SELECT id, filename
+            FROM media
+            WHERE kind = 'image' AND id = ANY(%s)
+            """,
+                (media_ids,),
+            )
+            .fetchall()
+        )
+        upload_urls = {int(row["id"]): f"/uploads/{row['filename']}" for row in rows}
+    photos = [
+        photo
+        for item in raw_photos
+        if (
+            photo := _public_easter_photo(
+                item,
+                upload_urls=upload_urls,
+            )
+        )
+        is not None
+    ]
     return {**data, "photos": photos}
 
 
@@ -873,6 +921,33 @@ def _insert_search_documents(conn, rows: list[tuple[Any, ...]]) -> None:
         )
 
 
+def _search_work_document(row) -> tuple[Any, ...]:
+    tags = list(row["tags"] or [])
+    body_text = _search_text_value([row["body"], row["meta"], row["results"]])
+    search_text = _search_combined_text(
+        row["title"],
+        row["summary"],
+        row["year"],
+        " ".join(tags),
+        body_text,
+    )
+    subtitle = " · ".join(part for part in (row["year"], " / ".join(tags[:3])) if part)
+    return (
+        "works",
+        row["id"],
+        row["title"],
+        row["summary"],
+        body_text,
+        search_text,
+        row["updated_at"],
+        subtitle,
+        f"/works/{row['slug']}",
+        tags,
+        str(row["year"] or ""),
+        "",
+    )
+
+
 def _index_search_works(conn) -> None:
     rows = conn.execute(
         """
@@ -892,35 +967,57 @@ def _index_search_works(conn) -> None:
         ORDER BY w.sort_order, w.id
         """
     ).fetchall()
-    documents = []
-    for row in rows:
-        tags = list(row["tags"] or [])
-        body_text = _search_text_value([row["body"], row["meta"], row["results"]])
-        search_text = _search_combined_text(
-            row["title"],
-            row["summary"],
-            row["year"],
-            " ".join(tags),
-            body_text,
-        )
-        subtitle = " · ".join(part for part in (row["year"], " / ".join(tags[:3])) if part)
-        documents.append(
-            (
-                "works",
-                row["id"],
-                row["title"],
-                row["summary"],
-                body_text,
-                search_text,
-                row["updated_at"],
-                subtitle,
-                f"/works/{row['slug']}",
-                tags,
-                str(row["year"] or ""),
-                "",
-            )
-        )
-    _insert_search_documents(conn, documents)
+    _insert_search_documents(conn, [_search_work_document(row) for row in rows])
+
+
+def _index_search_work(conn, work_id: int) -> None:
+    row = conn.execute(
+        """
+        SELECT
+            w.id, w.slug, w.title, w.summary, w.year, w.body, w.meta, w.results,
+            w.updated_at,
+            COALESCE(
+                array_agg(DISTINCT t.name::text ORDER BY t.name::text)
+                    FILTER (WHERE t.name IS NOT NULL),
+                '{}'
+            ) AS tags
+        FROM works w
+        LEFT JOIN work_tags wt ON wt.work_id = w.id
+        LEFT JOIN tags t ON t.id = wt.tag_id
+        WHERE w.status = 'published' AND w.deleted_at IS NULL
+          AND w.id = %s
+        GROUP BY w.id
+        """,
+        (work_id,),
+    ).fetchone()
+    if row is not None:
+        _insert_search_documents(conn, [_search_work_document(row)])
+
+
+def _search_news_document(row) -> tuple[Any, ...]:
+    body_text = _search_text_value(row["body"])
+    year = str(row["date"].year) if row["date"] else ""
+    search_text = _search_combined_text(
+        row["title"],
+        row["summary"],
+        row["category"],
+        year,
+        body_text,
+    )
+    return (
+        "news",
+        row["id"],
+        row["title"],
+        row["summary"],
+        body_text,
+        search_text,
+        row["updated_at"],
+        f"{row['category']} · {row['date'].isoformat() if row['date'] else ''}".rstrip(" ·"),
+        f"/news/{row['slug']}",
+        [],
+        year,
+        row["category"],
+    )
 
 
 def _index_search_news(conn) -> None:
@@ -932,36 +1029,49 @@ def _index_search_news(conn) -> None:
         ORDER BY sort_order, date DESC, id
         """
     ).fetchall()
-    documents = []
-    for row in rows:
-        body_text = _search_text_value(row["body"])
-        year = str(row["date"].year) if row["date"] else ""
-        search_text = _search_combined_text(
-            row["title"],
-            row["summary"],
-            row["category"],
-            year,
-            body_text,
-        )
-        documents.append(
-            (
-                "news",
-                row["id"],
-                row["title"],
-                row["summary"],
-                body_text,
-                search_text,
-                row["updated_at"],
-                f"{row['category']} · {row['date'].isoformat() if row['date'] else ''}".rstrip(
-                    " ·"
-                ),
-                f"/news/{row['slug']}",
-                [],
-                year,
-                row["category"],
-            )
-        )
-    _insert_search_documents(conn, documents)
+    _insert_search_documents(conn, [_search_news_document(row) for row in rows])
+
+
+def _index_search_news_item(conn, news_id: int) -> None:
+    row = conn.execute(
+        """
+        SELECT id, slug, title, summary, category, date, body, updated_at
+        FROM news
+        WHERE status = 'published' AND deleted_at IS NULL AND id = %s
+        """,
+        (news_id,),
+    ).fetchone()
+    if row is not None:
+        _insert_search_documents(conn, [_search_news_document(row)])
+
+
+def _search_team_document(row) -> tuple[Any, ...]:
+    tags = list(row["tags"] or [])
+    body_text = _search_text_value([row["role"], row["grade"], row["body"]])
+    body_text = _search_combined_text(body_text, " ".join(tags))
+    match = re.search(r"(?:19|20)\d{2}", str(row["grade"] or ""))
+    year = match.group(0) if match else ""
+    search_text = _search_combined_text(
+        row["name"],
+        row["bio"],
+        row["role"],
+        row["grade"],
+        body_text,
+    )
+    return (
+        "team",
+        row["id"],
+        row["name"],
+        row["bio"],
+        body_text,
+        search_text,
+        row["updated_at"],
+        f"{row['role']} · {row['grade']}",
+        f"/team/{row['slug']}",
+        tags,
+        year,
+        "",
+    )
 
 
 def _index_search_team(conn) -> None:
@@ -981,37 +1091,28 @@ def _index_search_team(conn) -> None:
         ORDER BY m.sort_order, m.id
         """
     ).fetchall()
-    documents = []
-    for row in rows:
-        tags = list(row["tags"] or [])
-        body_text = _search_text_value([row["role"], row["grade"], row["body"]])
-        body_text = _search_combined_text(body_text, " ".join(tags))
-        match = re.search(r"(?:19|20)\d{2}", str(row["grade"] or ""))
-        year = match.group(0) if match else ""
-        search_text = _search_combined_text(
-            row["name"],
-            row["bio"],
-            row["role"],
-            row["grade"],
-            body_text,
-        )
-        documents.append(
-            (
-                "team",
-                row["id"],
-                row["name"],
-                row["bio"],
-                body_text,
-                search_text,
-                row["updated_at"],
-                f"{row['role']} · {row['grade']}",
-                f"/team/{row['slug']}",
-                tags,
-                year,
-                "",
-            )
-        )
-    _insert_search_documents(conn, documents)
+    _insert_search_documents(conn, [_search_team_document(row) for row in rows])
+
+
+def _index_search_team_member(conn, member_id: int) -> None:
+    row = conn.execute(
+        """
+        SELECT
+            m.id, m.slug, m.name, m.role, m.grade, m.bio, m.body, m.updated_at,
+            COALESCE(
+                array_agg(DISTINCT skill.name ORDER BY skill.name)
+                    FILTER (WHERE skill.name IS NOT NULL),
+                '{}'
+            ) AS tags
+        FROM team_members m
+        LEFT JOIN LATERAL jsonb_array_elements_text(m.skills) AS skill(name) ON true
+        WHERE m.status = 'published' AND m.deleted_at IS NULL AND m.id = %s
+        GROUP BY m.id
+        """,
+        (member_id,),
+    ).fetchone()
+    if row is not None:
+        _insert_search_documents(conn, [_search_team_document(row)])
 
 
 def _index_search_achievements(conn) -> None:
@@ -1049,6 +1150,27 @@ def _index_search_achievements(conn) -> None:
             )
         )
     _insert_search_documents(conn, documents)
+
+
+def _replace_search_achievements(conn) -> None:
+    conn.execute("DELETE FROM search_documents WHERE kind = 'achievements'")
+    _index_search_achievements(conn)
+
+
+def _refresh_search_document(conn, entity: str, ref_id: int) -> None:
+    kind = SEARCH_ENTITY_KINDS.get(entity)
+    if kind is None:
+        return
+    conn.execute(
+        "DELETE FROM search_documents WHERE kind = %s AND ref_id = %s",
+        (kind, ref_id),
+    )
+    if entity == "work":
+        _index_search_work(conn, ref_id)
+    elif entity == "news":
+        _index_search_news_item(conn, ref_id)
+    elif entity == "team_member":
+        _index_search_team_member(conn, ref_id)
 
 
 def rebuild_search_index(conn=None, kinds: set[str] | None = None) -> None:
@@ -1142,37 +1264,101 @@ def search_documents(
             (page - 1) * page_size,
         ),
     ).fetchall()
-    kind_rows = conn.execute(
+    facet_row = conn.execute(
         """
-        SELECT kind, count(*) AS n
-        FROM search_documents
-        GROUP BY kind
-        ORDER BY kind
-        """
-    ).fetchall()
-    tag_rows = conn.execute(
-        """
-        SELECT DISTINCT unnest(tags) AS value
-        FROM search_documents
-        ORDER BY value
-        """
-    ).fetchall()
-    year_rows = conn.execute(
-        """
-        SELECT DISTINCT year AS value
-        FROM search_documents
-        WHERE year <> ''
-        ORDER BY year DESC
-        """
-    ).fetchall()
-    category_rows = conn.execute(
-        """
-        SELECT DISTINCT category AS value
-        FROM search_documents
-        WHERE category <> ''
-        ORDER BY category
-        """
-    ).fetchall()
+        WITH matched AS MATERIALIZED (
+            SELECT kind, tags, year, category
+            FROM search_documents
+            WHERE search_text ILIKE %s ESCAPE '\\'
+        ),
+        kind_facet AS (
+            SELECT kind, count(*) AS n
+            FROM matched
+            WHERE (%s = '' OR tags @> ARRAY[%s::text])
+              AND (%s = '' OR year = %s)
+              AND (%s = '' OR category = %s)
+            GROUP BY kind
+        ),
+        tag_facet AS (
+            SELECT DISTINCT tag.value
+            FROM matched
+            CROSS JOIN LATERAL unnest(matched.tags) AS tag(value)
+            WHERE (%s = '' OR kind = %s)
+              AND (%s = '' OR year = %s)
+              AND (%s = '' OR category = %s)
+        ),
+        year_facet AS (
+            SELECT DISTINCT year AS value
+            FROM matched
+            WHERE (%s = '' OR kind = %s)
+              AND (%s = '' OR tags @> ARRAY[%s::text])
+              AND (%s = '' OR category = %s)
+              AND year <> ''
+        ),
+        category_facet AS (
+            SELECT DISTINCT category AS value
+            FROM matched
+            WHERE (%s = '' OR kind = %s)
+              AND (%s = '' OR tags @> ARRAY[%s::text])
+              AND (%s = '' OR year = %s)
+              AND category <> ''
+        )
+        SELECT
+            COALESCE(
+                (
+                    SELECT jsonb_agg(
+                        jsonb_build_object('value', kind, 'count', n)
+                        ORDER BY kind
+                    )
+                    FROM kind_facet
+                ),
+                '[]'::jsonb
+            ) AS kinds,
+            COALESCE(
+                (SELECT jsonb_agg(value ORDER BY value) FROM tag_facet),
+                '[]'::jsonb
+            ) AS tags,
+            COALESCE(
+                (SELECT jsonb_agg(value ORDER BY value DESC) FROM year_facet),
+                '[]'::jsonb
+            ) AS years,
+            COALESCE(
+                (SELECT jsonb_agg(value ORDER BY value) FROM category_facet),
+                '[]'::jsonb
+            ) AS categories
+        """,
+        (
+            pattern,
+            tag,
+            tag,
+            year,
+            year,
+            category,
+            category,
+            kind,
+            kind,
+            year,
+            year,
+            category,
+            category,
+            kind,
+            kind,
+            tag,
+            tag,
+            category,
+            category,
+            kind,
+            kind,
+            tag,
+            tag,
+            year,
+            year,
+        ),
+    ).fetchone()
+    kinds = facet_row["kinds"] if isinstance(facet_row["kinds"], list) else []
+    tags = facet_row["tags"] if isinstance(facet_row["tags"], list) else []
+    years = facet_row["years"] if isinstance(facet_row["years"], list) else []
+    categories = facet_row["categories"] if isinstance(facet_row["categories"], list) else []
     return {
         "items": [
             {
@@ -1201,10 +1387,14 @@ def search_documents(
             "category": category,
         },
         "facets": {
-            "kinds": [{"value": row["kind"], "count": int(row["n"])} for row in kind_rows],
-            "tags": [row["value"] for row in tag_rows],
-            "years": [row["value"] for row in year_rows],
-            "categories": [row["value"] for row in category_rows],
+            "kinds": [
+                {"value": str(item["value"]), "count": int(item["count"])}
+                for item in kinds
+                if isinstance(item, dict)
+            ],
+            "tags": [str(item) for item in tags],
+            "years": [str(item) for item in years],
+            "categories": [str(item) for item in categories],
         },
     }
 
@@ -1218,9 +1408,15 @@ def _revision(conn, entity: str, entity_id: str, data: dict, action: str, actor_
         (entity, entity_id, Jsonb(data), action, actor_id),
     )
     if action in SEARCH_MUTATION_ACTIONS and entity in SEARCH_ENTITY_KINDS:
-        if entity == "page" and entity_id != "achievements":
+        if entity == "page":
+            if entity_id == "achievements":
+                _replace_search_achievements(conn)
             return
-        rebuild_search_index(conn, {SEARCH_ENTITY_KINDS[entity]})
+        try:
+            ref_id = int(entity_id)
+        except (TypeError, ValueError):
+            return
+        _refresh_search_document(conn, entity, ref_id)
 
 
 def _bump_content_version(conn) -> None:

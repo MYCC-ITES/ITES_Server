@@ -42,7 +42,7 @@ def recruitment_payload() -> dict[str, Any]:
 
 
 def _application_no() -> str:
-    return f"ITES-{date.today().year}-{secrets.token_hex(3).upper()}"
+    return f"ITES-{date.today().year}-{secrets.token_hex(6).upper()}"
 
 
 def create_application(data: dict[str, Any]) -> dict[str, Any]:

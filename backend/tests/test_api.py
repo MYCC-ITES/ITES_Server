@@ -9,6 +9,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+from psycopg.types.json import Jsonb
+
 from backend import auth, create_app, notifications
 
 
@@ -599,6 +601,96 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(row["attempts"], 2)
         self.assertIsNone(row["locked_at"])
 
+    def test_contact_notification_superseded_claim_cannot_overwrite_retry(self) -> None:
+        response = self.client.post(
+            "/api/contact",
+            json={
+                "name": "并发重试测试",
+                "email": "retry-race@example.com",
+                "subject": "验证过期领取保护",
+                "message": "这条留言用于验证旧发送任务不能覆盖新的重试领取。",
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.get_json())
+        message_id = response.get_json()["data"]["id"]
+        notifier = notifications.ContactNotifier(
+            {
+                "SMTP_HOST": "smtp.example.test",
+                "SMTP_SECURITY": "none",
+                "SMTP_FROM": "portal@example.test",
+                "CONTACT_NOTIFY_TO": "owner@example.test",
+                "DATABASE_URL": self.dsn,
+            }
+        )
+        self.assertGreaterEqual(notifier.stale_seconds, 300)
+
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE contact_notification_outbox
+                SET status = 'pending', next_attempt_at = now()
+                WHERE message_id = %s
+                """,
+                (message_id,),
+            )
+            first_claim = notifier._claim_next(conn)
+            conn.commit()
+            self.assertIsNotNone(first_claim)
+            self.assertEqual(first_claim["attempts"], 1)
+
+            conn.execute(
+                """
+                UPDATE contact_notification_outbox
+                SET locked_at = now() - interval '1 hour'
+                WHERE id = %s
+                """,
+                (first_claim["id"],),
+            )
+            notifier._recover_stale(conn)
+            conn.commit()
+            recovered = conn.execute(
+                """
+                SELECT status, attempts
+                FROM contact_notification_outbox
+                WHERE id = %s
+                """,
+                (first_claim["id"],),
+            ).fetchone()
+            self.assertEqual(recovered["status"], "retry")
+            self.assertEqual(recovered["attempts"], 1)
+
+            second_claim = notifier._claim_next(conn)
+            conn.commit()
+            self.assertIsNotNone(second_claim)
+            self.assertEqual(second_claim["attempts"], 2)
+            before_late_failure = conn.execute(
+                """
+                SELECT last_error
+                FROM contact_notification_outbox
+                WHERE id = %s
+                """,
+                (second_claim["id"],),
+            ).fetchone()["last_error"]
+
+            notifier._mark_failure(
+                conn,
+                first_claim,
+                RuntimeError("late old delivery failure"),
+            )
+            conn.commit()
+            row = conn.execute(
+                """
+                SELECT status, attempts, last_error
+                FROM contact_notification_outbox
+                WHERE id = %s
+                """,
+                (second_claim["id"],),
+            ).fetchone()
+
+        self.assertEqual(row["status"], "sending")
+        self.assertEqual(row["attempts"], 2)
+        self.assertEqual(row["last_error"], before_late_failure)
+
     def test_contact_honeypot_does_not_persist(self) -> None:
         response = self.client.post(
             "/api/contact",
@@ -763,6 +855,15 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(invalid.get_json()["error"]["code"], "validation_error")
 
+        works_only = self.client.get(
+            "/api/search",
+            query_string={"type": "works", "page_size": 1},
+        ).get_json()["data"]
+        self.assertEqual(
+            {item["value"] for item in works_only["facets"]["kinds"]},
+            {"works", "news", "team", "achievements"},
+        )
+
     def _recruitment_payload(self) -> dict:
         return {
             "name": "测试报名人",
@@ -800,7 +901,7 @@ class ApiTestCase(unittest.TestCase):
         created = self.client.post("/api/recruitment/applications", json=payload)
         self.assertEqual(created.status_code, 201, created.get_json())
         application = created.get_json()["data"]
-        self.assertRegex(application["application_no"], r"^ITES-\d{4}-[A-F0-9]{6}$")
+        self.assertRegex(application["application_no"], r"^ITES-\d{4}-[A-F0-9]{12}$")
         self.assertEqual(application["status"], "submitted")
 
         with self.pool.connection() as conn:
@@ -885,6 +986,36 @@ class ApiTestCase(unittest.TestCase):
         )
         self.assertEqual(limited.status_code, 429)
         self.assertEqual(limited.get_json()["error"]["code"], "rate_limited")
+
+    def test_recruitment_rejects_submission_without_configured_directions(self) -> None:
+        with self.pool.connection() as conn:
+            original_directions = conn.execute(
+                "SELECT data->'directions' AS directions FROM pages WHERE key = 'recruitment'"
+            ).fetchone()["directions"]
+            conn.execute(
+                """
+                UPDATE pages
+                SET data = jsonb_set(data, '{directions}', '[]'::jsonb)
+                WHERE key = 'recruitment'
+                """
+            )
+        try:
+            response = self.client.post(
+                "/api/recruitment/applications",
+                json=self._recruitment_payload(),
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("direction", response.get_json()["error"]["fields"])
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute(
+                    """
+                    UPDATE pages
+                    SET data = jsonb_set(data, '{directions}', %s)
+                    WHERE key = 'recruitment'
+                    """,
+                    (Jsonb(original_directions),),
+                )
 
     def test_recruitment_admin_workflow_and_preview(self) -> None:
         payload = self._recruitment_payload()
