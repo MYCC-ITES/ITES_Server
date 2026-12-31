@@ -1,0 +1,11 @@
+[Unit]
+Description=ITES archived message pruning
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@ITES_BIN@ prune-messages --days 365 --delete
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6

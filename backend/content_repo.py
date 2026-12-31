@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+import re
 import uuid
 from datetime import date, datetime
 from typing import Any
@@ -11,9 +13,25 @@ from psycopg.types.json import Jsonb
 
 from . import content, db, media
 
-HERO_PAGE_KEYS = ("home", "news", "works", "about", "team")
+HERO_PAGE_KEYS = ("home", "news", "works", "about", "team", "search", "join")
 DEFAULT_HERO_MASK_WIDTH = 68
 DEFAULT_HERO_ZOOM = 116
+DEFAULT_HERO_FIT = "cover"
+HERO_FIT_MODES = frozenset({"cover", "contain"})
+HERO_ZOOM_MIN = 100
+HERO_ZOOM_MAX = 220
+HERO_LAYOUT_FIELDS = ("position_x", "position_y", "mask_width", "zoom", "fit_mode")
+SEARCH_KINDS = ("works", "news", "team", "achievements")
+SEARCH_INDEX_LOCK_KEY = 0x53454152  # 'SEAR'
+SEARCH_MUTATION_ACTIONS = {"create", "update", "publish", "archive", "delete"}
+SEARCH_ENTITY_KINDS = {
+    "work": "works",
+    "news": "news",
+    "team_member": "team",
+    "page": "achievements",
+}
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_EASTER_PHOTO_URL_RE = re.compile(r"^/(?:media|uploads)/[A-Za-z0-9._-]+$")
 
 # 固定列清单：查询中只通过 psycopg.sql.SQL() 组合，绝不接收用户输入。
 WORK_COLUMNS = """
@@ -37,7 +55,7 @@ NEWS_COLUMNS = """
 
 TEAM_COLUMNS = """
     m.id, m.slug, m.name, m.role, m.grade, m.initials, m.avatar_url, m.accent, m.bio,
-    m.skills, m.status, m.sort_order, m.version, m.deleted_at,
+    m.body, m.skills, m.status, m.sort_order, m.version, m.deleted_at,
     m.created_at, m.updated_at,
     COALESCE((
         SELECT array_agg(w.slug ORDER BY w.sort_order)
@@ -134,6 +152,7 @@ def _team_row(row) -> dict[str, Any]:
         "avatar_url": row["avatar_url"] or "",
         "accent": row["accent"],
         "bio": row["bio"],
+        "body": list(row["body"] or []),
         "skills": list(row["skills"] or []),
         "project_slugs": list(row["project_slugs"] or []),
         "status": row["status"],
@@ -290,12 +309,140 @@ def site_payload() -> dict[str, Any]:
     return {**content.site_payload(), **(_page("site") or {})}
 
 
+def _sitemap_date(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value or "").strip()
+    return text[:10] if text else None
+
+
+def _latest_date(*values: Any) -> str | None:
+    dated = [(value, _sitemap_date(value)) for value in values if value is not None]
+    dated = [(value, text) for value, text in dated if text]
+    if not dated:
+        return None
+    return max(dated, key=lambda entry: entry[0])[1]
+
+
+def sitemap_entries() -> list[dict[str, str | None]]:
+    conn = db.get_db()
+    page_rows = conn.execute(
+        """
+        SELECT key, updated_at
+        FROM pages
+        WHERE key IN ('site', 'home', 'about', 'achievements', 'recruitment')
+        """
+    ).fetchall()
+    page_dates = {row["key"]: row["updated_at"] for row in page_rows}
+
+    detail_rows = conn.execute(
+        """
+        SELECT 'works' AS section, slug, sort_order, id, updated_at
+        FROM works
+        WHERE status = 'published' AND deleted_at IS NULL
+        UNION ALL
+        SELECT 'news' AS section, slug, sort_order, id, updated_at
+        FROM news
+        WHERE status = 'published' AND deleted_at IS NULL
+        UNION ALL
+        SELECT 'team' AS section, slug, sort_order, id, updated_at
+        FROM team_members
+        WHERE status = 'published' AND deleted_at IS NULL
+        ORDER BY section, sort_order, id
+        """
+    ).fetchall()
+    details: dict[str, list[Any]] = {"works": [], "news": [], "team": []}
+    for row in detail_rows:
+        if row["section"] in details:
+            details[row["section"]].append(row)
+
+    latest = {
+        section: _latest_date(*(row["updated_at"] for row in rows))
+        for section, rows in details.items()
+    }
+    base_entries = [
+        {
+            "path": "/",
+            "lastmod": _latest_date(
+                page_dates.get("home"),
+                page_dates.get("site"),
+                *(row["updated_at"] for row in detail_rows),
+            ),
+        },
+        {"path": "/about", "lastmod": _sitemap_date(page_dates.get("about"))},
+        {
+            "path": "/achievements",
+            "lastmod": _sitemap_date(page_dates.get("achievements")),
+        },
+        {"path": "/works", "lastmod": latest["works"]},
+        {"path": "/news", "lastmod": latest["news"]},
+        {"path": "/team", "lastmod": latest["team"]},
+        {"path": "/contact", "lastmod": _sitemap_date(page_dates.get("site"))},
+        {"path": "/brand", "lastmod": None},
+        {"path": "/search", "lastmod": None},
+        {"path": "/join", "lastmod": _sitemap_date(page_dates.get("recruitment"))},
+    ]
+    entries: list[dict[str, str | None]] = list(base_entries)
+    for section in ("works", "news", "team"):
+        entries.extend(
+            {
+                "path": f"/{section}/{row['slug']}",
+                "lastmod": _sitemap_date(row["updated_at"]),
+            }
+            for row in details[section]
+        )
+    return entries
+
+
 def about_payload() -> dict[str, Any]:
     return _page("about") or content.ABOUT
 
 
 def achievements_payload() -> dict[str, Any]:
     return _page("achievements") or content.ACHIEVEMENTS
+
+
+def _public_easter_photo(item: Any) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    url = str(item.get("url") or "").strip()
+    if not _EASTER_PHOTO_URL_RE.fullmatch(url):
+        return None
+    raw_media_id = item.get("media_id")
+    try:
+        media_id = None if raw_media_id in (None, "") else int(raw_media_id)
+    except (TypeError, ValueError):
+        media_id = None
+    try:
+        width = max(0, min(20_000, int(item.get("width") or 0)))
+        height = max(0, min(20_000, int(item.get("height") or 0)))
+    except (TypeError, ValueError):
+        width = 0
+        height = 0
+    srcset = str(item.get("srcset") or "").strip()
+    if not srcset.startswith("/uploads/"):
+        srcset = ""
+    return {
+        "media_id": media_id,
+        "url": url,
+        "srcset": srcset[:2_000],
+        "width": width,
+        "height": height,
+        "alt": str(item.get("alt") or "").strip()[:200],
+        "caption": str(item.get("caption") or "").strip()[:80],
+        "note": str(item.get("note") or "").strip()[:300],
+    }
+
+
+def easter_egg_payload() -> dict[str, Any]:
+    data = _page("easter_egg") or content.EASTER_EGG
+    raw_photos = data.get("photos")
+    if not isinstance(raw_photos, list):
+        raw_photos = content.EASTER_EGG["photos"]
+    photos = [photo for item in raw_photos if (photo := _public_easter_photo(item)) is not None]
+    return {**data, "photos": photos}
 
 
 def _published_works() -> list[dict[str, Any]]:
@@ -473,6 +620,7 @@ def _team_detail_from(item: dict[str, Any], works: dict[str, dict[str, Any]]) ->
         "avatar_srcset": item.get("avatar_srcset") or _srcset_for(item.get("avatar_url", "")),
         "accent": item["accent"],
         "bio": item["bio"],
+        "body": list(item.get("body") or []),
         "skills": item["skills"],
         "projects": projects,
     }
@@ -675,6 +823,382 @@ def _work_draft_data(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _search_text_value(value: Any) -> str:
+    parts: list[str] = []
+
+    def visit(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, item in node.items():
+                if key in {"url", "href", "src", "download_url", "cover_image"}:
+                    continue
+                visit(item)
+            return
+        if isinstance(node, (list, tuple)):
+            for item in node:
+                visit(item)
+            return
+        if node is None:
+            return
+        text = html.unescape(_HTML_TAG_RE.sub(" ", str(node)))
+        text = " ".join(text.split())
+        if text:
+            parts.append(text)
+
+    visit(value)
+    return " ".join(parts)
+
+
+def _search_combined_text(*values: Any) -> str:
+    return " ".join(
+        part
+        for value in values
+        for part in (" ".join(html.unescape(str(value or "")).split()),)
+        if part
+    )
+
+
+def _insert_search_documents(conn, rows: list[tuple[Any, ...]]) -> None:
+    if not rows:
+        return
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            """
+            INSERT INTO search_documents (
+                kind, ref_id, title, summary, body_text, search_text,
+                updated_at, subtitle, url, tags, year, category
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            rows,
+        )
+
+
+def _index_search_works(conn) -> None:
+    rows = conn.execute(
+        """
+        SELECT
+            w.id, w.slug, w.title, w.summary, w.year, w.body, w.meta, w.results,
+            w.updated_at,
+            COALESCE(
+                array_agg(DISTINCT t.name::text ORDER BY t.name::text)
+                    FILTER (WHERE t.name IS NOT NULL),
+                '{}'
+            ) AS tags
+        FROM works w
+        LEFT JOIN work_tags wt ON wt.work_id = w.id
+        LEFT JOIN tags t ON t.id = wt.tag_id
+        WHERE w.status = 'published' AND w.deleted_at IS NULL
+        GROUP BY w.id
+        ORDER BY w.sort_order, w.id
+        """
+    ).fetchall()
+    documents = []
+    for row in rows:
+        tags = list(row["tags"] or [])
+        body_text = _search_text_value([row["body"], row["meta"], row["results"]])
+        search_text = _search_combined_text(
+            row["title"],
+            row["summary"],
+            row["year"],
+            " ".join(tags),
+            body_text,
+        )
+        subtitle = " · ".join(part for part in (row["year"], " / ".join(tags[:3])) if part)
+        documents.append(
+            (
+                "works",
+                row["id"],
+                row["title"],
+                row["summary"],
+                body_text,
+                search_text,
+                row["updated_at"],
+                subtitle,
+                f"/works/{row['slug']}",
+                tags,
+                str(row["year"] or ""),
+                "",
+            )
+        )
+    _insert_search_documents(conn, documents)
+
+
+def _index_search_news(conn) -> None:
+    rows = conn.execute(
+        """
+        SELECT id, slug, title, summary, category, date, body, updated_at
+        FROM news
+        WHERE status = 'published' AND deleted_at IS NULL
+        ORDER BY sort_order, date DESC, id
+        """
+    ).fetchall()
+    documents = []
+    for row in rows:
+        body_text = _search_text_value(row["body"])
+        year = str(row["date"].year) if row["date"] else ""
+        search_text = _search_combined_text(
+            row["title"],
+            row["summary"],
+            row["category"],
+            year,
+            body_text,
+        )
+        documents.append(
+            (
+                "news",
+                row["id"],
+                row["title"],
+                row["summary"],
+                body_text,
+                search_text,
+                row["updated_at"],
+                f"{row['category']} · {row['date'].isoformat() if row['date'] else ''}".rstrip(
+                    " ·"
+                ),
+                f"/news/{row['slug']}",
+                [],
+                year,
+                row["category"],
+            )
+        )
+    _insert_search_documents(conn, documents)
+
+
+def _index_search_team(conn) -> None:
+    rows = conn.execute(
+        """
+        SELECT
+            m.id, m.slug, m.name, m.role, m.grade, m.bio, m.body, m.updated_at,
+            COALESCE(
+                array_agg(DISTINCT skill.name ORDER BY skill.name)
+                    FILTER (WHERE skill.name IS NOT NULL),
+                '{}'
+            ) AS tags
+        FROM team_members m
+        LEFT JOIN LATERAL jsonb_array_elements_text(m.skills) AS skill(name) ON true
+        WHERE m.status = 'published' AND m.deleted_at IS NULL
+        GROUP BY m.id
+        ORDER BY m.sort_order, m.id
+        """
+    ).fetchall()
+    documents = []
+    for row in rows:
+        tags = list(row["tags"] or [])
+        body_text = _search_text_value([row["role"], row["grade"], row["body"]])
+        body_text = _search_combined_text(body_text, " ".join(tags))
+        match = re.search(r"(?:19|20)\d{2}", str(row["grade"] or ""))
+        year = match.group(0) if match else ""
+        search_text = _search_combined_text(
+            row["name"],
+            row["bio"],
+            row["role"],
+            row["grade"],
+            body_text,
+        )
+        documents.append(
+            (
+                "team",
+                row["id"],
+                row["name"],
+                row["bio"],
+                body_text,
+                search_text,
+                row["updated_at"],
+                f"{row['role']} · {row['grade']}",
+                f"/team/{row['slug']}",
+                tags,
+                year,
+                "",
+            )
+        )
+    _insert_search_documents(conn, documents)
+
+
+def _index_search_achievements(conn) -> None:
+    page = conn.execute("SELECT data, updated_at FROM pages WHERE key = 'achievements'").fetchone()
+    if page is None:
+        return
+    data = page["data"] if isinstance(page["data"], dict) else {}
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+    documents = []
+    for index, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        award = str(item.get("award") or "").strip()
+        detail = str(item.get("detail") or "").strip()
+        year = str(item.get("year") or "").strip()
+        if not title and not award and not detail:
+            continue
+        body_text = _search_combined_text(year, award, detail, title)
+        search_text = _search_combined_text(title, award, detail, year, "竞赛成绩")
+        documents.append(
+            (
+                "achievements",
+                index,
+                title or award or f"{year} 竞赛成绩",
+                award or detail[:180],
+                body_text,
+                search_text,
+                page["updated_at"],
+                " · ".join(part for part in (year, award) if part),
+                f"/achievements#achievement-{index}",
+                [],
+                year,
+                "竞赛成绩",
+            )
+        )
+    _insert_search_documents(conn, documents)
+
+
+def rebuild_search_index(conn=None, kinds: set[str] | None = None) -> None:
+    executor = conn or db.get_db()
+    selected = [kind for kind in SEARCH_KINDS if kinds is None or kind in kinds]
+    if not selected:
+        return
+    builders = {
+        "works": _index_search_works,
+        "news": _index_search_news,
+        "team": _index_search_team,
+        "achievements": _index_search_achievements,
+    }
+    with executor.transaction():
+        executor.execute("SELECT pg_advisory_xact_lock(%s)", (SEARCH_INDEX_LOCK_KEY,))
+        executor.execute("DELETE FROM search_documents WHERE kind = ANY(%s)", (selected,))
+        for kind in selected:
+            builders[kind](executor)
+
+
+def _like_pattern(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def search_documents(
+    *,
+    query: str = "",
+    kind: str = "",
+    tag: str = "",
+    year: str = "",
+    category: str = "",
+    page: int = 1,
+    page_size: int = 20,
+) -> dict[str, Any]:
+    conn = db.get_db()
+    query = str(query or "").strip()[:80]
+    kind = str(kind or "").strip()
+    tag = str(tag or "").strip()[:60]
+    year = str(year or "").strip()[:20]
+    category = str(category or "").strip()[:80]
+    page = max(1, int(page or 1))
+    page_size = min(50, max(1, int(page_size or 20)))
+
+    clauses = ["TRUE"]
+    params: list[Any] = []
+    if query:
+        clauses.append("search_text ILIKE %s ESCAPE '\\'")
+        params.append(_like_pattern(query))
+    if kind:
+        clauses.append("kind = %s")
+        params.append(kind)
+    if tag:
+        clauses.append("tags @> ARRAY[%s::text]")
+        params.append(tag)
+    if year:
+        clauses.append("year = %s")
+        params.append(year)
+    if category:
+        clauses.append("category = %s")
+        params.append(category)
+    where_sql = " AND ".join(clauses)
+
+    total = int(
+        conn.execute(
+            f"SELECT count(*) AS n FROM search_documents WHERE {where_sql}",
+            params,
+        ).fetchone()["n"]
+    )
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    score_params = [query, query] if query else ["", ""]
+    rows = conn.execute(
+        f"""
+        SELECT kind, ref_id, title, summary, subtitle, url, tags, year, category, updated_at,
+               CASE WHEN %s <> '' THEN similarity(search_text, %s) ELSE 0 END AS score
+        FROM search_documents
+        WHERE {where_sql}
+        ORDER BY score DESC, updated_at DESC, kind, ref_id
+        LIMIT %s OFFSET %s
+        """,
+        (*score_params, *params, page_size, (page - 1) * page_size),
+    ).fetchall()
+    kind_rows = conn.execute(
+        """
+        SELECT kind, count(*) AS n
+        FROM search_documents
+        GROUP BY kind
+        ORDER BY kind
+        """
+    ).fetchall()
+    tag_rows = conn.execute(
+        """
+        SELECT DISTINCT unnest(tags) AS value
+        FROM search_documents
+        ORDER BY value
+        """
+    ).fetchall()
+    year_rows = conn.execute(
+        """
+        SELECT DISTINCT year AS value
+        FROM search_documents
+        WHERE year <> ''
+        ORDER BY year DESC
+        """
+    ).fetchall()
+    category_rows = conn.execute(
+        """
+        SELECT DISTINCT category AS value
+        FROM search_documents
+        WHERE category <> ''
+        ORDER BY category
+        """
+    ).fetchall()
+    return {
+        "items": [
+            {
+                "kind": row["kind"],
+                "ref_id": int(row["ref_id"]),
+                "title": row["title"],
+                "subtitle": row["subtitle"],
+                "summary": row["summary"],
+                "url": row["url"],
+                "tags": list(row["tags"] or []),
+                "year": row["year"],
+                "category": row["category"],
+                "updated_at": _iso(row["updated_at"]),
+            }
+            for row in rows
+        ],
+        "total": total,
+        "page": page,
+        "pages": pages,
+        "page_size": page_size,
+        "query": query,
+        "filters": {
+            "kind": kind,
+            "tag": tag,
+            "year": year,
+            "category": category,
+        },
+        "facets": {
+            "kinds": [{"value": row["kind"], "count": int(row["n"])} for row in kind_rows],
+            "tags": [row["value"] for row in tag_rows],
+            "years": [row["value"] for row in year_rows],
+            "categories": [row["value"] for row in category_rows],
+        },
+    }
+
+
 def _revision(conn, entity: str, entity_id: str, data: dict, action: str, actor_id) -> None:
     conn.execute(
         """
@@ -683,6 +1207,10 @@ def _revision(conn, entity: str, entity_id: str, data: dict, action: str, actor_
         """,
         (entity, entity_id, Jsonb(data), action, actor_id),
     )
+    if action in SEARCH_MUTATION_ACTIONS and entity in SEARCH_ENTITY_KINDS:
+        if entity == "page" and entity_id != "achievements":
+            return
+        rebuild_search_index(conn, {SEARCH_ENTITY_KINDS[entity]})
 
 
 def _bump_content_version(conn) -> None:
@@ -1244,6 +1772,7 @@ def _team_draft_data(payload: dict[str, Any]) -> dict[str, Any]:
         "avatar_url": payload.get("avatar_url", ""),
         "accent": payload.get("accent", "pink"),
         "bio": payload.get("bio", ""),
+        "body": payload.get("body", []),
         "skills": payload.get("skills", []),
         "project_slugs": payload.get("project_slugs", []),
         "sort_order": int(payload.get("sort_order", 0)),
@@ -1257,8 +1786,9 @@ def create_team(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str
         row = conn.execute(
             """
             INSERT INTO team_members
-                (slug, name, role, grade, initials, avatar_url, accent, bio, skills, status, sort_order)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (slug, name, role, grade, initials, avatar_url, accent, bio, body,
+                 skills, status, sort_order)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
@@ -1270,6 +1800,7 @@ def create_team(payload: dict[str, Any], actor_id: uuid.UUID | None) -> dict[str
                 payload.get("avatar_url", ""),
                 payload.get("accent", "pink"),
                 payload.get("bio", ""),
+                Jsonb(payload.get("body", [])),
                 Jsonb(payload.get("skills", [])),
                 payload.get("status", "draft"),
                 int(payload.get("sort_order", 0)),
@@ -1294,7 +1825,7 @@ def update_team(
             UPDATE team_members SET
                 slug = %s, name = %s, role = %s, grade = %s, initials = %s,
                 avatar_url = %s,
-                accent = %s, bio = %s, skills = %s, status = %s, sort_order = %s,
+                accent = %s, bio = %s, body = %s, skills = %s, status = %s, sort_order = %s,
                 draft_data = NULL, draft_updated_at = NULL,
                 version = version + 1
             WHERE id = %s AND version = %s AND deleted_at IS NULL
@@ -1309,6 +1840,7 @@ def update_team(
                 payload.get("avatar_url", ""),
                 payload.get("accent", "pink"),
                 payload.get("bio", ""),
+                Jsonb(payload.get("body", [])),
                 Jsonb(payload.get("skills", [])),
                 payload.get("status", "draft"),
                 int(payload.get("sort_order", 0)),
@@ -1382,7 +1914,7 @@ def publish_team(
             """
             UPDATE team_members SET
                 slug = %s, name = %s, role = %s, grade = %s, initials = %s,
-                avatar_url = %s, accent = %s, bio = %s, skills = %s,
+                avatar_url = %s, accent = %s, bio = %s, body = %s, skills = %s,
                 status = 'published', sort_order = %s,
                 draft_data = NULL, draft_updated_at = NULL,
                 version = version + 1
@@ -1398,6 +1930,7 @@ def publish_team(
                 payload.get("avatar_url", ""),
                 payload.get("accent", "pink"),
                 payload.get("bio", ""),
+                Jsonb(payload.get("body", [])),
                 Jsonb(payload.get("skills", [])),
                 int(payload.get("sort_order", 0)),
                 member_id,
@@ -1472,6 +2005,7 @@ def admin_pages() -> list[dict[str, Any]]:
             """
         SELECT key, data, draft_data, version, updated_at, draft_updated_at
         FROM pages
+        WHERE key <> 'easter_egg'
         ORDER BY key
         """
         )
@@ -1494,6 +2028,17 @@ def admin_page(key: str) -> dict[str, Any] | None:
         .fetchone()
     )
     return _page_row(row) if row else None
+
+
+def easter_egg_admin_payload(limit: int) -> dict[str, Any] | None:
+    page = admin_page("easter_egg")
+    if page is None:
+        return None
+    return {
+        "page": page,
+        "gallery": admin_gallery_payload(limit),
+        "builtin_photos": content.EASTER_EGG["photos"],
+    }
 
 
 def preview_page(key: str) -> dict[str, Any] | None:
@@ -1600,27 +2145,80 @@ def discard_page_draft(
 # ---------- gallery and page heroes ----------
 
 
+def _system_hero_defaults() -> dict[str, Any]:
+    return {
+        "position_x": 50,
+        "position_y": 45,
+        "mask_width": DEFAULT_HERO_MASK_WIDTH,
+        "zoom": DEFAULT_HERO_ZOOM,
+        "fit_mode": DEFAULT_HERO_FIT,
+    }
+
+
+def hero_default_config(page_key: str, conn=None) -> dict[str, Any]:
+    executor = conn or db.get_db()
+    row = executor.execute(
+        """
+        SELECT position_x, position_y, mask_width, zoom, fit_mode
+        FROM page_hero_defaults
+        WHERE page_key = %s
+        """,
+        (page_key,),
+    ).fetchone()
+    if row is None:
+        return {**_system_hero_defaults(), "is_custom": False}
+    return {
+        "position_x": int(row["position_x"]),
+        "position_y": int(row["position_y"]),
+        "mask_width": int(row["mask_width"]),
+        "zoom": int(row["zoom"]),
+        "fit_mode": row["fit_mode"],
+        "is_custom": True,
+    }
+
+
+def hero_default_configs(conn=None) -> dict[str, dict[str, Any]]:
+    executor = conn or db.get_db()
+    result = {key: {**_system_hero_defaults(), "is_custom": False} for key in HERO_PAGE_KEYS}
+    rows = executor.execute(
+        """
+        SELECT page_key, position_x, position_y, mask_width, zoom, fit_mode
+        FROM page_hero_defaults
+        """
+    ).fetchall()
+    for row in rows:
+        page_key = row["page_key"]
+        if page_key not in result:
+            continue
+        result[page_key] = {
+            "position_x": int(row["position_x"]),
+            "position_y": int(row["position_y"]),
+            "mask_width": int(row["mask_width"]),
+            "zoom": int(row["zoom"]),
+            "fit_mode": row["fit_mode"],
+            "is_custom": True,
+        }
+    return result
+
+
 def hero_payloads() -> dict[str, dict[str, Any]]:
-    rows = (
-        db.get_db()
-        .execute(
-            """
-            SELECT h.page_key, h.media_id, h.position_x, h.position_y, h.mask_width, h.zoom,
-                   m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
-                   m.sha256, m.source_mime, m.source_bytes, m.variants, m.kind, m.created_at
-            FROM page_heroes h
-            LEFT JOIN media m ON m.id = h.media_id AND m.kind = 'image'
-            """
-        )
-        .fetchall()
-    )
+    conn = db.get_db()
+    defaults_by_page = hero_default_configs(conn)
+    rows = conn.execute(
+        """
+        SELECT h.page_key, h.media_id, h.position_x, h.position_y, h.mask_width, h.zoom,
+               h.fit_mode,
+               m.id, m.filename, m.original_name, m.mime, m.bytes, m.width, m.height,
+               m.sha256, m.source_mime, m.source_bytes, m.variants, m.kind, m.created_at
+        FROM page_heroes h
+        LEFT JOIN media m ON m.id = h.media_id AND m.kind = 'image'
+        """
+    ).fetchall()
     result: dict[str, dict[str, Any]] = {
         key: {
             "media_id": None,
-            "position_x": 50,
-            "position_y": 45,
-            "mask_width": DEFAULT_HERO_MASK_WIDTH,
-            "zoom": DEFAULT_HERO_ZOOM,
+            **{field: defaults_by_page[key][field] for field in HERO_LAYOUT_FIELDS},
+            "defaults": defaults_by_page[key],
         }
         for key in HERO_PAGE_KEYS
     }
@@ -1632,6 +2230,7 @@ def hero_payloads() -> dict[str, dict[str, Any]]:
                 "position_y": int(row["position_y"]),
                 "mask_width": int(row["mask_width"]),
                 "zoom": int(row["zoom"]),
+                "fit_mode": row["fit_mode"],
             }
         )
         if row["media_id"] is not None and row["filename"]:
@@ -1641,6 +2240,8 @@ def hero_payloads() -> dict[str, dict[str, Any]]:
             payload["position_y"] = int(row["position_y"])
             payload["mask_width"] = int(row["mask_width"])
             payload["zoom"] = int(row["zoom"])
+            payload["fit_mode"] = row["fit_mode"]
+            payload["defaults"] = defaults_by_page[row["page_key"]]
             result[row["page_key"]] = payload
     return result
 
@@ -1657,6 +2258,7 @@ def admin_gallery_payload(limit: int) -> dict[str, Any]:
         """
     ).fetchall()
     content_refs = media.content_referenced_media(conn)
+    page_refs = media.pages_referenced_media(conn)
     usage_rows = conn.execute(
         """
         SELECT page_key, media_id
@@ -1673,7 +2275,11 @@ def admin_gallery_payload(limit: int) -> dict[str, Any]:
     for row in rows:
         item = media.media_payload(row)
         filenames = media.media_filenames(row)
-        used_pages = usage.get(int(row["id"]), [])
+        used_pages = list(usage.get(int(row["id"]), []))
+        for page_key, names in page_refs.items():
+            if any(filename in names for filename in filenames):
+                used_pages.append(page_key)
+        used_pages = list(dict.fromkeys(used_pages))
         used_by_content = any(filename in content_refs for filename in filenames)
         item.update(
             {

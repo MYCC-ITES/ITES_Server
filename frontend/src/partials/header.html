@@ -34,8 +34,16 @@
       <a href="/works" data-nav-link>优秀作品</a>
       <a href="/team" data-nav-link>核心成员</a>
       <a href="/about" data-nav-link>关于我们</a>
-      <a class="btn btn-primary btn-sm nav-cta" href="/contact">联系我们</a>
+      <a class="nav-mobile-link" href="/search" data-nav-link>站内搜索</a>
+      <a class="btn btn-primary btn-sm nav-cta" href="/join">招新报名</a>
     </nav>
+
+    <a class="icon-btn header-search" href="/search" aria-label="站内搜索" title="站内搜索">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2" />
+        <path d="m16.2 16.2 4.3 4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </svg>
+    </a>
 
     <button
       class="icon-btn theme-toggle"
@@ -53,7 +61,14 @@
       </svg>
     </button>
 
-    <span class="admin-hotspot admin-hotspot--spacer" aria-hidden="true"></span>
+    <button
+      class="admin-hotspot admin-hotspot--spacer easter-hotspot"
+      type="button"
+      data-easter-entry
+      data-easter-href="/easter-egg"
+      tabindex="-1"
+      aria-hidden="true"
+    ></button>
   </div>
 </header>
 <noscript>

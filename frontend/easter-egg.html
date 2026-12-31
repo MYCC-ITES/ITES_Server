@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <!-- @include head -->
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta
+      name="description"
+      content="信息技术探索者社的隐藏彩蛋与秘密照片墙。"
+    />
+    <title>隐藏彩蛋 · 信息技术探索者社</title>
+    <script type="module" src="/src/js/pages/easter.js"></script>
+  </head>
+  <body class="easter-page" data-page="easter" data-easter-page>
+    <a class="skip-link" href="#main">跳到主要内容</a>
+
+    <header class="easter-topbar">
+      <div class="container easter-topbar-inner">
+        <a class="brand" href="/" aria-label="信息技术探索者社首页">
+          <img class="brand-mark" src="/media/club-logo.png" alt="" width="44" height="44" />
+          <span class="brand-text">
+            <span class="brand-name" data-site-name>信息技术探索者社</span>
+            <span class="brand-sub" data-site-sub>ITES · 人工智能学院</span>
+          </span>
+        </a>
+        <a class="btn btn-secondary btn-sm" href="/">回到主页</a>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="easter-hero" aria-labelledby="easter-title">
+        <div class="easter-confetti" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div class="container easter-hero-inner">
+          <div>
+            <p class="eyebrow" data-easter-eyebrow>SECRET FOUND · 05 / 05</p>
+            <h1 id="easter-title">
+              <span data-easter-title>你发现了</span>
+              <span class="easter-highlight" data-easter-highlight>隐藏彩蛋</span>
+            </h1>
+            <p class="easter-lead" data-easter-lead>
+              在右上角连续点五下的人，才看得到这间秘密照片室。这里收藏着实验室的普通一天、
+              活动散场后的笑声，以及那些没有写进正式新闻的小小瞬间。
+            </p>
+            <div class="hero-actions">
+              <a class="btn btn-primary" href="#photo-wall" data-easter-primary-label>
+                看看照片墙
+              </a>
+              <button class="btn btn-secondary" type="button" data-easter-shuffle>
+                <span data-easter-shuffle-label>重新排列记忆</span>
+              </button>
+            </div>
+          </div>
+          <div class="easter-stamp" aria-hidden="true">
+            <span data-easter-stamp-top>ITES · SECRET ARCHIVE</span>
+            <strong data-easter-stamp-number>05</strong>
+            <span data-easter-stamp-bottom>CLICKS TO OPEN</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="photo-wall" aria-labelledby="easter-wall-title">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow" data-easter-wall-eyebrow>PRIVATE MEMORY WALL</p>
+              <h2 id="easter-wall-title" class="section-title" data-easter-wall-title>
+                秘密照片墙
+              </h2>
+            </div>
+            <p class="section-note" data-easter-wall-note>点击任意照片查看大图与说明</p>
+          </div>
+          <div class="easter-photo-wall" data-easter-photos aria-live="polite"></div>
+          <noscript>
+            <p class="easter-photo-empty">照片墙需要启用 JavaScript 才能显示。</p>
+          </noscript>
+        </div>
+      </section>
+
+      <section class="easter-outro" aria-label="彩蛋提示">
+        <div class="container">
+          <div class="easter-note-card">
+            <div>
+              <p class="eyebrow" data-easter-outro-eyebrow>KEEP THE SECRET</p>
+              <h2 data-easter-outro-title>嘘，别把入口告诉太多人。</h2>
+              <p data-easter-outro-note>真正的彩蛋，只留给愿意多点几下的人。</p>
+            </div>
+            <a class="btn btn-primary" href="/" data-easter-outro-button>
+              带着秘密回到主页
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <dialog class="easter-dialog" data-easter-dialog aria-label="彩蛋照片查看器">
+      <div class="easter-dialog-shell">
+        <button
+          class="easter-dialog-control easter-dialog-close"
+          type="button"
+          data-easter-close
+          aria-label="关闭照片查看器"
+        >
+          ×
+        </button>
+        <button
+          class="easter-dialog-control easter-dialog-prev"
+          type="button"
+          data-easter-prev
+          aria-label="上一张照片"
+        >
+          ←
+        </button>
+        <figure class="easter-dialog-figure">
+          <img class="easter-dialog-image" data-easter-dialog-image src="" alt="" />
+          <figcaption class="easter-dialog-caption">
+            <span data-easter-dialog-caption></span>
+            <span data-easter-dialog-count></span>
+          </figcaption>
+        </figure>
+        <button
+          class="easter-dialog-control easter-dialog-next"
+          type="button"
+          data-easter-next
+          aria-label="下一张照片"
+        >
+          →
+        </button>
+      </div>
+    </dialog>
+  </body>
+</html>

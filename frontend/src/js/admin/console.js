@@ -1,7 +1,11 @@
 import {
   cacheHeroSettings,
+  DEFAULT_HERO_ZOOM,
   heroImageLayout,
   heroMaskStops,
+  HERO_ZOOM_MAX,
+  HERO_ZOOM_MIN,
+  normalizeHeroFit,
   normalizeMaskWidth,
   normalizeZoom,
 } from '../hero-media.js';
@@ -45,6 +49,17 @@ const state = {
     query: '',
     selected: new Set(),
   },
+  recruitment: {
+    page: 1,
+    status: '',
+    query: '',
+  },
+  easterEgg: {
+    page: null,
+    galleryItems: [],
+    galleryLimit: 100,
+    builtinPhotos: [],
+  },
 };
 
 let closeActiveModal = null;
@@ -56,6 +71,7 @@ let assistantProgressState = null;
 let assistantUploadStartedAt = 0;
 let assistantRetryJobId = '';
 let assistantPdfLoader = null;
+let adminViewAnimationTimer = 0;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -109,6 +125,30 @@ const HERO_PAGE_LABELS = {
     title: '一起把事做完的人',
     lead: '6 位核心成员与 1 位指导教师，覆盖嵌入式、硬件、AI、前端与项目管理。不同专业的人凑在一起，把一个问题拆成可以交付的步骤。',
   },
+  search: {
+    label: '站内搜索页',
+    path: '/search',
+    defaultImage: '/media/activity-2026-07-02.jpg',
+    eyebrow: 'SEARCH ITES',
+    title: '找作品、消息、成员与成绩',
+    lead: '输入关键词，或按内容类型、技术标签、年份和分类筛选，快速定位社团的项目、动态、成员与竞赛成果。',
+  },
+  join: {
+    label: '招新培养页',
+    path: '/join',
+    defaultImage: '/media/welcome-2026-09.jpg',
+    eyebrow: 'JOIN & GROW',
+    title: '从零基础，到把想法做成作品',
+    lead: '不设技术门槛，先看学习意愿与行动力。报名后完成基础培训、任务考核和组队实践，逐步进入嵌入式、智能车、人工智能、物联网等竞赛与项目方向。',
+  },
+};
+
+const PAGE_USAGE_LABELS = {
+  ...Object.fromEntries(Object.entries(HERO_PAGE_LABELS).map(([key, value]) => [key, value.label])),
+  site: '站点信息',
+  achievements: '历史成绩页',
+  recruitment: '招新页面',
+  easter_egg: '彩蛋页',
 };
 
 const GALLERY_SORT_OPTIONS = [
@@ -122,6 +162,7 @@ const GALLERY_SORT_OPTIONS = [
 
 const WORK_GALLERY_LIMIT = 12;
 const WORK_PLANS_LIMIT = 12;
+const EASTER_EGG_PHOTO_LIMIT = 12;
 const ASSISTANT_MAX_FILES = 4;
 const ASSISTANT_MAX_FILE_BYTES = 10 * 1024 * 1024;
 const ASSISTANT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
@@ -160,6 +201,25 @@ const MESSAGE_STATUS_LABELS = {
   all: '全部',
 };
 
+const NOTIFICATION_STATUS_LABELS = {
+  pending: '邮件待发送',
+  sending: '邮件发送中',
+  retry: '邮件等待重试',
+  sent: '邮件已发送',
+  failed: '邮件发送失败',
+  disabled: '邮件通知未启用',
+};
+
+const RECRUITMENT_STATUS_LABELS = {
+  submitted: '已提交',
+  reviewing: '初审中',
+  interview: '待交流 / 面试',
+  admitted: '已通过',
+  waitlisted: '候补',
+  rejected: '未通过',
+  withdrawn: '已撤回',
+};
+
 function statusLabel(value) {
   return STATUS_LABELS[value] || value || '—';
 }
@@ -186,6 +246,19 @@ function updateUnreadBadge(count) {
   badge.hidden = value === 0;
   const link = badge.closest('a');
   link?.setAttribute('aria-label', value > 0 ? `留言，${value} 条未读` : '留言');
+}
+
+function replayAdminViewEnter(root) {
+  if (!root || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true) {
+    return;
+  }
+  window.clearTimeout(adminViewAnimationTimer);
+  root.classList.remove('admin-view-enter');
+  void root.offsetWidth;
+  root.classList.add('admin-view-enter');
+  adminViewAnimationTimer = window.setTimeout(() => {
+    root.classList.remove('admin-view-enter');
+  }, 260);
 }
 
 async function refreshUnreadBadge() {
@@ -702,6 +775,16 @@ async function renderRoute() {
     } else if (parts[0] === 'gallery') {
       setActiveNav('gallery');
       await renderGallery();
+    } else if (parts[0] === 'easter-egg') {
+      setActiveNav('easter-egg');
+      await renderEasterEgg();
+    } else if (parts[0] === 'recruitment') {
+      setActiveNav('recruitment');
+      if (parts[1]) {
+        await renderRecruitmentApplication(parts[1]);
+      } else {
+        await renderRecruitmentApplications();
+      }
     } else if (parts[0] === 'admins') {
       setActiveNav('admins');
       if (parts[2] === 'credentials') {
@@ -723,6 +806,7 @@ async function renderRoute() {
       return;
     }
     root.setAttribute('aria-busy', 'false');
+    replayAdminViewEnter(root);
     state.lastHash = window.location.hash || '#/overview';
   } catch (error) {
     if (token !== state.viewToken) {
@@ -735,6 +819,7 @@ async function renderRoute() {
     }
     root.innerHTML = `<div class="admin-empty"><p>${escapeHtml(error.message)}</p></div>`;
     root.setAttribute('aria-busy', 'false');
+    replayAdminViewEnter(root);
   }
 }
 
@@ -854,6 +939,30 @@ function heroPosition(hero) {
     y: clampPosition(hero?.position_y, 45),
     maskWidth: normalizeMaskWidth(hero?.mask_width),
     zoom: normalizeZoom(hero?.zoom),
+    fit: normalizeHeroFit(hero?.fit_mode),
+  };
+}
+
+function heroDefaultPosition(hero) {
+  const defaults = hero?.defaults || {};
+  return {
+    x: clampPosition(defaults.position_x, 50),
+    y: clampPosition(defaults.position_y, 45),
+    maskWidth: normalizeMaskWidth(defaults.mask_width),
+    zoom: normalizeZoom(defaults.zoom),
+    fit: normalizeHeroFit(defaults.fit_mode),
+    isCustom: defaults.is_custom === true,
+  };
+}
+
+function studioDefaultsFromSurface(surface) {
+  return {
+    x: clampPosition(surface?.dataset.defaultX, 50),
+    y: clampPosition(surface?.dataset.defaultY, 45),
+    maskWidth: normalizeMaskWidth(surface?.dataset.defaultMask),
+    zoom: normalizeZoom(surface?.dataset.defaultZoom),
+    fit: normalizeHeroFit(surface?.dataset.defaultFit),
+    isCustom: surface?.dataset.defaultCustom === '1',
   };
 }
 
@@ -876,6 +985,7 @@ function studioImageLayout(surface, image, position) {
     positionX: position.x,
     positionY: position.y,
     zoom: position.zoom,
+    fit: position.fit,
   });
 }
 
@@ -930,20 +1040,23 @@ function syncStudioLayout() {
   }
 }
 
-function applyStudioPosition(surface, x, y, maskWidth, zoom) {
+function applyStudioPosition(surface, x, y, maskWidth, zoom, fitMode) {
   const currentMask = normalizeMaskWidth(surface?.dataset.maskWidth);
   const currentZoom = normalizeZoom(surface?.dataset.zoom);
+  const currentFit = normalizeHeroFit(surface?.dataset.fitMode);
   const position = {
     x: clampPosition(x, 50),
     y: clampPosition(y, 45),
     maskWidth: normalizeMaskWidth(maskWidth, currentMask),
     zoom: normalizeZoom(zoom, currentZoom),
+    fit: normalizeHeroFit(fitMode, currentFit),
   };
   if (surface) {
     surface.dataset.positionX = String(position.x);
     surface.dataset.positionY = String(position.y);
     surface.dataset.maskWidth = String(position.maskWidth);
     surface.dataset.zoom = String(position.zoom);
+    surface.dataset.fitMode = position.fit;
     const image = surface.querySelector('[data-hero-studio-image]');
     if (image) {
       const layout = studioImageLayout(surface, image, position);
@@ -979,7 +1092,7 @@ function applyStudioPosition(surface, x, y, maskWidth, zoom) {
       .closest('.hero-studio-preview')
       ?.querySelector('[data-hero-position-readout]');
     if (readout) {
-      readout.textContent = `水平 ${position.x}% · 垂直 ${position.y}% · 渐变 ${position.maskWidth}% · 缩放 ${position.zoom}%`;
+      readout.textContent = `水平 ${position.x}% · 垂直 ${position.y}% · 渐变 ${position.maskWidth}% · 缩放 ${position.zoom}% · ${position.fit === 'contain' ? '完整适配' : '铺满裁切'}`;
     }
     const zoomInput = surface
       .closest('.hero-studio-preview')
@@ -993,6 +1106,14 @@ function applyStudioPosition(surface, x, y, maskWidth, zoom) {
     if (zoomReadout) {
       zoomReadout.textContent = `${position.zoom}%`;
     }
+    surface
+      .closest('.hero-studio-preview')
+      ?.querySelectorAll('[data-hero-fit-mode]')
+      .forEach((button) => {
+        const active = button.dataset.heroFitMode === position.fit;
+        button.classList.toggle('is-active', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
   }
   return position;
 }
@@ -1004,6 +1125,7 @@ async function persistStudioPosition(
   y,
   maskWidth,
   zoom,
+  fitMode,
   { announce = true } = {},
 ) {
   if (!key) {
@@ -1019,6 +1141,7 @@ async function persistStudioPosition(
       position_y: clampPosition(y, 45),
       mask_width: normalizeMaskWidth(maskWidth),
       zoom: normalizeZoom(zoom),
+      fit_mode: normalizeHeroFit(fitMode),
     });
     cacheHeroSettings(result.heroes || {});
     if (announce) {
@@ -1037,12 +1160,33 @@ async function persistStudioPosition(
 
 async function applyHeroSelection(key, mediaId) {
   try {
-    const result = await mutate(`/heroes/${encodeURIComponent(key)}`, 'PUT', {
-      media_id: mediaId,
-    });
+    const defaults = studioDefaultsFromSurface($('[data-hero-drag-surface]'));
+    const payload = { media_id: mediaId };
+    if (defaults.isCustom) {
+      Object.assign(payload, {
+        position_x: defaults.x,
+        position_y: defaults.y,
+        mask_width: defaults.maskWidth,
+        zoom: defaults.zoom,
+        fit_mode: defaults.fit,
+      });
+    } else {
+      Object.assign(payload, {
+        fit_mode: 'contain',
+        zoom: HERO_ZOOM_MIN,
+        position_x: 100,
+      });
+    }
+    const result = await mutate(`/heroes/${encodeURIComponent(key)}`, 'PUT', payload);
     cacheHeroSettings(result.heroes || {});
     await renderGallery();
-    setStatus('[data-view-status]', `已更新${HERO_PAGE_LABELS[key]?.label || key}的背景图。`, 'ok');
+    setStatus(
+      '[data-view-status]',
+      defaults.isCustom
+        ? `已更新${HERO_PAGE_LABELS[key]?.label || key}的背景图，并应用默认构图。`
+        : `已更新${HERO_PAGE_LABELS[key]?.label || key}的背景图，并自动适配为完整显示。`,
+      'ok',
+    );
   } catch (error) {
     setStatus('[data-view-status]', error.message, 'error');
   }
@@ -1062,10 +1206,12 @@ function startHeroDrag(event) {
   const startX = clampPosition(surface.dataset.positionX, 50);
   const startY = clampPosition(surface.dataset.positionY, 45);
   const zoom = normalizeZoom(surface.dataset.zoom);
+  const fit = normalizeHeroFit(surface.dataset.fitMode);
   const layout = studioImageLayout(surface, image, {
     x: startX,
     y: startY,
     zoom,
+    fit,
   });
   heroDrag = {
     mode: 'image',
@@ -1077,8 +1223,11 @@ function startHeroDrag(event) {
     startY,
     maskWidth: normalizeMaskWidth(surface.dataset.maskWidth),
     zoom,
-    spanX: layout ? Math.max(0, ((layout.widthPct - 100) / 100) * rect.width) : 0,
-    spanY: layout ? Math.max(0, ((layout.heightPct - 100) / 100) * rect.height) : 0,
+    fit,
+    spanX: layout ? (Math.abs(layout.widthPct - 100) / 100) * rect.width : 0,
+    spanY: layout ? (Math.abs(layout.heightPct - 100) / 100) * rect.height : 0,
+    directionX: layout && layout.widthPct < 100 ? 1 : -1,
+    directionY: layout && layout.heightPct < 100 ? 1 : -1,
     width: rect.width,
     height: rect.height,
     key: surface.dataset.heroDragSurface,
@@ -1107,6 +1256,7 @@ function moveHeroDrag(event) {
       heroDrag.surface.dataset.positionY,
       heroDrag.startMask + delta,
       heroDrag.zoom,
+      heroDrag.fit,
     );
     heroDrag.maskWidth = position.maskWidth;
     return;
@@ -1120,10 +1270,11 @@ function moveHeroDrag(event) {
   }
   const position = applyStudioPosition(
     heroDrag.surface,
-    heroDrag.startX - deltaX,
-    heroDrag.startY - deltaY,
+    heroDrag.startX + heroDrag.directionX * deltaX,
+    heroDrag.startY + heroDrag.directionY * deltaY,
     heroDrag.maskWidth,
     heroDrag.zoom,
+    heroDrag.fit,
   );
   heroDrag.x = position.x;
   heroDrag.y = position.y;
@@ -1151,6 +1302,7 @@ function endHeroDrag(event) {
       drag.surface.dataset.positionY,
       drag.surface.dataset.maskWidth,
       drag.surface.dataset.zoom,
+      drag.surface.dataset.fitMode,
     ).catch(() => {});
   }
 }
@@ -1206,7 +1358,14 @@ function handleHeroStudioKeydown(event) {
   } else if (event.key === 'ArrowDown') {
     y += step;
   }
-  applyStudioPosition(surface, x, y, surface.dataset.maskWidth, surface.dataset.zoom);
+  applyStudioPosition(
+    surface,
+    x,
+    y,
+    surface.dataset.maskWidth,
+    surface.dataset.zoom,
+    surface.dataset.fitMode,
+  );
   surface.dataset.positionDirty = '1';
 }
 
@@ -1228,6 +1387,7 @@ function handleHeroStudioKeyup(event) {
     surface.dataset.positionY,
     surface.dataset.maskWidth,
     surface.dataset.zoom,
+    surface.dataset.fitMode,
   ).catch(() => {});
 }
 
@@ -1251,6 +1411,7 @@ function handleHeroMaskKeydown(event) {
     surface.dataset.positionY,
     next,
     surface.dataset.zoom,
+    surface.dataset.fitMode,
   );
   handle.dataset.maskDirty = '1';
 }
@@ -1278,6 +1439,7 @@ function handleHeroMaskKeyup(event) {
     surface.dataset.positionY,
     surface.dataset.maskWidth,
     surface.dataset.zoom,
+    surface.dataset.fitMode,
   ).catch(() => {});
 }
 
@@ -1306,6 +1468,7 @@ function bindHeroStudio() {
       surface.dataset.positionY,
       surface.dataset.maskWidth,
       surface.dataset.zoom,
+      surface.dataset.fitMode,
     );
   });
   syncStudioLayout();
@@ -1344,6 +1507,546 @@ function sortGalleryItems(items, sort) {
   return sorted;
 }
 
+function normalizeEasterPhoto(item) {
+  const url = String(item?.url || '').trim();
+  if (!url.startsWith('/media/') && !url.startsWith('/uploads/')) {
+    return null;
+  }
+  const rawMediaId = item?.media_id;
+  return {
+    media_id:
+      rawMediaId === null || rawMediaId === undefined || rawMediaId === ''
+        ? ''
+        : String(rawMediaId),
+    url,
+    srcset: String(item?.srcset || '').trim(),
+    width: Number(item?.width) || 0,
+    height: Number(item?.height) || 0,
+    alt: String(item?.alt || '').trim(),
+    caption: String(item?.caption || '').trim(),
+    note: String(item?.note || '').trim(),
+  };
+}
+
+function easterFieldMarkup(
+  config,
+  key,
+  label,
+  { textarea = false, full = false, maxLength = 200, required = true } = {},
+) {
+  const value = String(config[key] ?? '');
+  const className = `page-field${full ? ' full' : ''}`;
+  const attributes = `data-easter-field="${escapeHtml(key)}" maxlength="${maxLength}" ${required ? 'required' : ''}`;
+  if (textarea) {
+    return `<label class="${className}"><span>${escapeHtml(label)}</span><textarea ${attributes} rows="3">${escapeHtml(value)}</textarea></label>`;
+  }
+  return `<label class="${className}"><span>${escapeHtml(label)}</span><input type="text" ${attributes} value="${escapeHtml(value)}" /></label>`;
+}
+
+function easterPhotoItemMarkup(photo, index) {
+  const caption = photo.caption || `彩蛋照片 ${index + 1}`;
+  const alt = photo.alt || caption;
+  const srcset = photo.srcset ? ` srcset="${escapeHtml(photo.srcset)}" sizes="180px"` : '';
+  return `
+    <article
+      class="easter-photo-editor-item"
+      data-easter-photo-item
+      data-media-id="${escapeHtml(photo.media_id || '')}"
+      data-url="${escapeHtml(photo.url)}"
+      data-srcset="${escapeHtml(photo.srcset || '')}"
+      data-width="${photo.width || 0}"
+      data-height="${photo.height || 0}"
+    >
+      <div class="easter-photo-editor-preview">
+        <img src="${escapeHtml(photo.url)}"${srcset} alt="" loading="lazy" />
+        <span data-easter-photo-index>照片 ${index + 1}</span>
+      </div>
+      <div class="easter-photo-editor-fields">
+        <label class="page-field">
+          <span>照片标题</span>
+          <input
+            type="text"
+            data-easter-photo-caption
+            maxlength="80"
+            value="${escapeHtml(caption)}"
+            required
+          />
+        </label>
+        <label class="page-field">
+          <span>替代文本</span>
+          <input
+            type="text"
+            data-easter-photo-alt
+            maxlength="200"
+            value="${escapeHtml(alt)}"
+          />
+        </label>
+        <label class="page-field full">
+          <span>照片说明</span>
+          <textarea data-easter-photo-note maxlength="300" rows="2">${escapeHtml(photo.note || '')}</textarea>
+        </label>
+      </div>
+      <div class="easter-photo-editor-actions">
+        <button type="button" data-easter-photo-action="up" title="上移">↑</button>
+        <button type="button" data-easter-photo-action="down" title="下移">↓</button>
+        <button type="button" data-easter-photo-action="remove" title="移除">删除</button>
+      </div>
+    </article>
+  `;
+}
+
+function easterPickerItemMarkup(item, { builtin = false } = {}) {
+  const mediaId = builtin ? '' : String(item.id || '');
+  const name = builtin
+    ? item.caption || '内置照片'
+    : item.original_name || item.filename || `图库照片 ${item.id}`;
+  const alt = builtin ? item.alt || name : item.original_name || name;
+  const srcset = item.srcset ? ` srcset="${escapeHtml(item.srcset)}" sizes="180px"` : '';
+  return `
+    <button
+      class="easter-picker-item"
+      type="button"
+      data-easter-pick
+      data-media-id="${escapeHtml(mediaId)}"
+      data-url="${escapeHtml(item.url)}"
+      data-srcset="${escapeHtml(item.srcset || '')}"
+      data-width="${Number(item.width) || 0}"
+      data-height="${Number(item.height) || 0}"
+      data-name="${escapeHtml(name)}"
+      data-alt="${escapeHtml(alt)}"
+      title="${escapeHtml(name)}"
+    >
+      <img src="${escapeHtml(item.url)}"${srcset} alt="" loading="lazy" />
+      <span class="easter-picker-name">${escapeHtml(name)}</span>
+      <small data-easter-picker-state>点击添加</small>
+    </button>
+  `;
+}
+
+function easterPhotoSelected(mediaId, url) {
+  return $$('[data-easter-photo-item]').some((item) => {
+    if (mediaId) {
+      return item.dataset.mediaId === String(mediaId);
+    }
+    return item.dataset.url === url;
+  });
+}
+
+function syncEasterPhotoUi() {
+  const items = $$('[data-easter-photo-item]');
+  const count = items.length;
+  $$('[data-easter-photo-count]').forEach((node) => {
+    node.textContent = String(count);
+  });
+  $$('[data-easter-pick]').forEach((button) => {
+    const selected = easterPhotoSelected(button.dataset.mediaId || '', button.dataset.url || '');
+    button.disabled = selected;
+    button.classList.toggle('is-selected', selected);
+    const stateLabel = button.querySelector('[data-easter-picker-state]');
+    if (stateLabel) {
+      stateLabel.textContent = selected ? '已添加' : '点击添加';
+    }
+  });
+  const empty = $('[data-easter-photo-empty]');
+  if (empty) {
+    empty.hidden = count > 0;
+  }
+  const uploadInput = $('[data-easter-upload-input]');
+  if (uploadInput) {
+    uploadInput.disabled = count >= EASTER_EGG_PHOTO_LIMIT;
+  }
+}
+
+function renumberEasterPhotos() {
+  const list = $('[data-easter-photo-list]');
+  if (list) {
+    $$('[data-easter-photo-item]', list).forEach((item, index) => {
+      const label = item.querySelector('[data-easter-photo-index]');
+      if (label) {
+        label.textContent = `照片 ${index + 1}`;
+      }
+    });
+  }
+  syncEasterPhotoUi();
+}
+
+function appendEasterPhoto(photo, { focus = false } = {}) {
+  const list = $('[data-easter-photo-list]');
+  const normalized = normalizeEasterPhoto(photo);
+  if (!list || !normalized) {
+    return false;
+  }
+  const currentCount = $$('[data-easter-photo-item]', list).length;
+  if (currentCount >= EASTER_EGG_PHOTO_LIMIT) {
+    return false;
+  }
+  if (easterPhotoSelected(normalized.media_id, normalized.url)) {
+    return false;
+  }
+  list.insertAdjacentHTML('beforeend', easterPhotoItemMarkup(normalized, currentCount));
+  renumberEasterPhotos();
+  if (focus) {
+    list.lastElementChild?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  return true;
+}
+
+function appendEasterGalleryItem(media) {
+  const picker = $('[data-easter-gallery-picker]');
+  if (!picker || !media?.id || !media?.url) {
+    return;
+  }
+  const mediaId = String(media.id);
+  if ($$('[data-easter-pick]', picker).some((button) => button.dataset.mediaId === mediaId)) {
+    return;
+  }
+  picker.querySelector('[data-easter-picker-empty]')?.remove();
+  picker.insertAdjacentHTML('beforeend', easterPickerItemMarkup(media));
+  const total = $('[data-easter-gallery-total]');
+  if (total) {
+    const next = Number(total.dataset.count || 0) + 1;
+    total.dataset.count = String(next);
+    total.textContent = `图库 ${next} / ${Number(total.dataset.limit || 0) || next}`;
+  }
+  syncEasterPhotoUi();
+}
+
+async function renderEasterEgg() {
+  setHeader('彩蛋页设置', 'EASTER EGG');
+  const data = await request('/easter-egg');
+  const page = data.page || null;
+  if (!page) {
+    throw new Error('彩蛋页配置不存在');
+  }
+  const gallery = data.gallery || {};
+  const galleryItems = sortGalleryItems(
+    Array.isArray(gallery.items) ? gallery.items : [],
+    'uploaded-desc',
+  );
+  const builtinPhotos = Array.isArray(data.builtin_photos) ? data.builtin_photos : [];
+  const galleryLimit = Number(gallery.limit) || 100;
+  state.easterEgg = {
+    page,
+    galleryItems,
+    galleryLimit,
+    builtinPhotos,
+  };
+  const config = page.draft_data || page.data || {};
+  const photos = (Array.isArray(config.photos) ? config.photos : [])
+    .map(normalizeEasterPhoto)
+    .filter(Boolean);
+  const hasDraft = Boolean(page.has_draft);
+  const galleryPicker = galleryItems.length
+    ? galleryItems.map((item) => easterPickerItemMarkup(item)).join('')
+    : '<p class="easter-picker-empty" data-easter-picker-empty>图库中还没有上传照片，可在上方直接上传。</p>';
+  const builtinPicker = builtinPhotos
+    .map((item) => easterPickerItemMarkup(item, { builtin: true }))
+    .join('');
+
+  $('[data-view-root]').innerHTML = `
+    <form data-easter-form>
+      <section class="admin-card">
+        <div class="admin-list-head">
+          <div>
+            <p class="eyebrow">EASTER EGG STUDIO</p>
+            <h2>彩蛋页设置</h2>
+            <p class="admin-muted">编辑隐藏彩蛋页的文案与照片墙。保存草稿不会影响公开页面，发布后立即生效。</p>
+          </div>
+          <div class="admin-actions">
+            <a class="btn btn-ghost btn-sm" href="/easter-egg" target="_blank" rel="noopener">打开彩蛋页</a>
+            <button class="btn btn-ghost btn-sm" type="button" data-easter-discard-draft ${hasDraft ? '' : 'hidden'}>丢弃草稿</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-easter-preview>预览草稿</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-easter-save="draft">保存草稿</button>
+            <button class="btn btn-primary btn-sm" type="button" data-easter-save="publish">发布</button>
+          </div>
+        </div>
+        <div class="easter-editor-meta">
+          <span class="admin-badge" data-tone="${hasDraft ? 'warn' : 'ok'}">${hasDraft ? '有未发布草稿' : '已发布'}</span>
+          <span class="admin-muted">版本 ${escapeHtml(page.version ?? '—')}</span>
+          <span class="admin-muted">公开更新：${escapeHtml(formatTime(page.updated_at))}</span>
+          <span class="admin-muted">草稿更新：${escapeHtml(formatTime(page.draft_updated_at))}</span>
+        </div>
+      </section>
+
+      <section class="admin-card">
+        <h2>首屏文案</h2>
+        <div class="page-editor-grid">
+          ${easterFieldMarkup(config, 'eyebrow', '顶部眉题', { maxLength: 80 })}
+          ${easterFieldMarkup(config, 'title', '主标题前半段', { maxLength: 80 })}
+          ${easterFieldMarkup(config, 'title_highlight', '高亮标题', { maxLength: 80 })}
+          ${easterFieldMarkup(config, 'hero_primary_label', '照片墙按钮', { maxLength: 40 })}
+          ${easterFieldMarkup(config, 'shuffle_label', '随机排列按钮', { maxLength: 40 })}
+          ${easterFieldMarkup(config, 'lead', '首屏说明', {
+            textarea: true,
+            full: true,
+            maxLength: 1200,
+          })}
+        </div>
+      </section>
+
+      <section class="admin-card">
+        <h2>印章与照片墙</h2>
+        <div class="page-editor-grid">
+          ${easterFieldMarkup(config, 'stamp_top', '印章顶部', { maxLength: 80 })}
+          ${easterFieldMarkup(config, 'stamp_number', '印章数字', { maxLength: 16 })}
+          ${easterFieldMarkup(config, 'stamp_bottom', '印章底部', { maxLength: 80, full: true })}
+          ${easterFieldMarkup(config, 'wall_eyebrow', '照片墙眉题', { maxLength: 80 })}
+          ${easterFieldMarkup(config, 'wall_title', '照片墙标题', { maxLength: 120 })}
+          ${easterFieldMarkup(config, 'wall_note', '照片墙提示', {
+            textarea: true,
+            full: true,
+            maxLength: 240,
+            required: false,
+          })}
+        </div>
+      </section>
+
+      <section class="admin-card">
+        <h2>结尾区域</h2>
+        <div class="page-editor-grid">
+          ${easterFieldMarkup(config, 'outro_eyebrow', '结尾眉题', { maxLength: 80 })}
+          ${easterFieldMarkup(config, 'outro_title', '结尾标题', { maxLength: 160 })}
+          ${easterFieldMarkup(config, 'outro_note', '结尾说明', {
+            textarea: true,
+            full: true,
+            maxLength: 400,
+            required: false,
+          })}
+          ${easterFieldMarkup(config, 'outro_button', '返回主页按钮', {
+            maxLength: 60,
+            full: true,
+          })}
+        </div>
+      </section>
+
+      <section class="admin-card">
+        <div class="admin-list-head">
+          <div>
+            <h2>彩蛋照片 <span class="admin-badge" data-tone="muted"><span data-easter-photo-count>${photos.length}</span> / ${EASTER_EGG_PHOTO_LIMIT}</span></h2>
+            <p class="admin-muted">照片可来自图库上传图片或站点内置图片。调整顺序、标题和说明后，保存或发布即可生效。</p>
+          </div>
+          <div class="admin-actions">
+            <label class="btn btn-secondary btn-sm easter-upload-button">
+              <span>上传并添加照片</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                multiple
+                data-easter-upload-input
+              />
+            </label>
+            <a class="btn btn-ghost btn-sm" href="#/gallery">打开图库</a>
+          </div>
+        </div>
+        <p class="gallery-upload-status" data-easter-upload-status role="status"></p>
+        <div class="easter-photo-editor-list" data-easter-photo-list>
+          ${photos.map(easterPhotoItemMarkup).join('')}
+        </div>
+        <p class="easter-editor-empty" data-easter-photo-empty ${photos.length ? 'hidden' : ''}>
+          还没有彩蛋照片，可从下方图库选择或直接上传。
+        </p>
+      </section>
+
+      <section class="admin-card">
+        <div class="admin-list-head">
+          <div>
+            <h2>从图库选择照片</h2>
+            <p class="admin-muted">已添加的照片会显示“已添加”，移除后可再次选择。</p>
+          </div>
+        </div>
+        <div class="easter-picker-section">
+          <h3>
+            图库上传照片
+            <span
+              class="admin-badge"
+              data-tone="muted"
+              data-easter-gallery-total
+              data-count="${galleryItems.length}"
+              data-limit="${galleryLimit}"
+            >图库 ${galleryItems.length} / ${galleryLimit}</span>
+          </h3>
+          <div class="easter-picker-grid" data-easter-gallery-picker>${galleryPicker}</div>
+        </div>
+        <div class="easter-picker-section">
+          <h3>站点内置照片</h3>
+          <div class="easter-picker-grid">${builtinPicker}</div>
+        </div>
+      </section>
+    </form>
+  `;
+  renumberEasterPhotos();
+}
+
+function readEasterEggFormData() {
+  const form = $('[data-easter-form]');
+  if (!form) {
+    throw new Error('彩蛋页表单不存在');
+  }
+  const data = {};
+  $$('[data-easter-field]', form).forEach((input) => {
+    data[input.dataset.easterField] = input.value.trim();
+  });
+  data.photos = $$('[data-easter-photo-item]', form).map((item) => ({
+    media_id: item.dataset.mediaId ? Number(item.dataset.mediaId) : null,
+    url: item.dataset.url || '',
+    srcset: item.dataset.srcset || '',
+    width: Number(item.dataset.width) || 0,
+    height: Number(item.dataset.height) || 0,
+    caption: item.querySelector('[data-easter-photo-caption]')?.value.trim() || '',
+    alt: item.querySelector('[data-easter-photo-alt]')?.value.trim() || '',
+    note: item.querySelector('[data-easter-photo-note]')?.value.trim() || '',
+  }));
+  return data;
+}
+
+async function persistEasterEgg(action) {
+  if (!state.easterEgg.page) {
+    throw new Error('彩蛋页配置尚未加载');
+  }
+  return mutate('/easter-egg', 'PUT', {
+    data: readEasterEggFormData(),
+    version: state.easterEgg.page.version,
+    action,
+  });
+}
+
+async function saveEasterEggView(action) {
+  const form = $('[data-easter-form]');
+  if (form && !form.reportValidity()) {
+    setStatus('[data-view-status]', '请检查彩蛋页表单中的必填项。', 'error');
+    return null;
+  }
+  try {
+    const item = await persistEasterEgg(action);
+    state.easterEgg.page = item;
+    await renderEasterEgg();
+    setStatus(
+      '[data-view-status]',
+      action === 'publish' ? '彩蛋页已发布。' : '彩蛋页草稿已保存。',
+      'ok',
+    );
+    return item;
+  } catch (error) {
+    setStatus('[data-view-status]', error.message, 'error');
+    return null;
+  }
+}
+
+async function discardEasterEggDraft() {
+  const confirmed = await confirmDialog({
+    eyebrow: 'DISCARD DRAFT',
+    title: '丢弃彩蛋页未发布草稿？',
+    message: '编辑区将恢复为当前线上版本，公开彩蛋页不会受到影响。',
+    confirmLabel: '丢弃草稿',
+    cancelLabel: '继续编辑',
+  });
+  if (!confirmed) {
+    return;
+  }
+  try {
+    await mutate('/easter-egg/draft', 'DELETE', {
+      version: state.easterEgg.page?.version,
+    });
+    await renderEasterEgg();
+    setStatus('[data-view-status]', '彩蛋页草稿已丢弃，已恢复为线上版本。', 'ok');
+  } catch (error) {
+    setStatus('[data-view-status]', error.message, 'error');
+  }
+}
+
+async function previewEasterEgg() {
+  const form = $('[data-easter-form]');
+  if (form && !form.reportValidity()) {
+    setStatus('[data-view-status]', '请检查彩蛋页表单中的必填项。', 'error');
+    return;
+  }
+  const popup = window.open('about:blank', '_blank');
+  try {
+    const item = await persistEasterEgg('draft');
+    state.easterEgg.page = item;
+    const result = await mutate('/preview-token', 'POST', {
+      kind: 'pages',
+      key: 'easter_egg',
+    });
+    await renderEasterEgg();
+    if (popup) {
+      popup.location.replace(result.url);
+      setStatus('[data-view-status]', '已保存草稿并在新标签页打开预览。', 'ok');
+    } else {
+      setStatus('[data-view-status]', `预览链接：${result.url}`, 'ok');
+    }
+  } catch (error) {
+    popup?.close();
+    setStatus('[data-view-status]', error.message, 'error');
+  }
+}
+
+async function handleEasterEggUpload(input) {
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (!files.length) {
+    return;
+  }
+  const status = $('[data-easter-upload-status]');
+  const failures = [];
+  let added = 0;
+  input.disabled = true;
+  try {
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      const currentCount = $$('[data-easter-photo-item]').length;
+      if (currentCount >= EASTER_EGG_PHOTO_LIMIT) {
+        failures.push(`${file.name}（已达到 ${EASTER_EGG_PHOTO_LIMIT} 张上限）`);
+        break;
+      }
+      if (status) {
+        status.dataset.tone = '';
+        status.textContent = `正在上传 ${index + 1} / ${files.length}：${file.name}`;
+      }
+      try {
+        const media = await uploadMediaFile(file);
+        appendEasterGalleryItem(media);
+        const originalName = String(media.original_name || media.filename || '彩蛋照片');
+        const caption =
+          originalName
+            .replace(/\.[^.]+$/, '')
+            .trim()
+            .slice(0, 80) || '彩蛋照片';
+        const appended = appendEasterPhoto(
+          {
+            media_id: media.id,
+            url: media.url,
+            srcset: media.srcset || '',
+            width: media.width,
+            height: media.height,
+            alt: media.original_name || caption,
+            caption,
+            note: '',
+          },
+          { focus: true },
+        );
+        if (appended) {
+          added += 1;
+        } else {
+          failures.push(`${file.name}（已在彩蛋照片中）`);
+        }
+      } catch (error) {
+        failures.push(`${file.name}（${error.message}）`);
+      }
+    }
+    const summary = added
+      ? `已上传并添加 ${added} 张照片${failures.length ? `；未添加：${summarizeMessages(failures)}` : ''}。记得保存或发布。`
+      : `没有照片被添加${failures.length ? `：${summarizeMessages(failures)}` : ''}。`;
+    if (status) {
+      status.textContent = summary;
+      status.dataset.tone = failures.length ? 'error' : 'ok';
+    }
+    setStatus('[data-view-status]', summary, failures.length ? 'error' : 'ok');
+  } finally {
+    syncEasterPhotoUi();
+  }
+}
+
 async function renderGallery() {
   setHeader('图库与页面背景', 'MEDIA LIBRARY');
   const data = await request('/gallery');
@@ -1364,6 +2067,7 @@ async function renderGallery() {
   const studioConf = HERO_PAGE_LABELS[studioKey];
   const studioHero = heroes[studioKey] || null;
   const studioPosition = heroPosition(studioHero);
+  const studioDefaults = heroDefaultPosition(studioHero);
   const studioStops = heroMaskStops(studioPosition.maskWidth);
   const studioHasHero = Boolean(studioHero?.url);
   const studioMediaId = studioHero?.id ? String(studioHero.id) : '';
@@ -1443,7 +2147,7 @@ async function renderGallery() {
         usage.push('正文 / 封面');
       }
       for (const key of item.used_pages || []) {
-        usage.push(HERO_PAGE_LABELS[key]?.label || key);
+        usage.push(PAGE_USAGE_LABELS[key] || key);
       }
       const usageBadge = usage.length
         ? `<span class="admin-badge" data-tone="warn">使用中：${escapeHtml(usage.join('、'))}</span>`
@@ -1496,7 +2200,7 @@ async function renderGallery() {
         <div>
           <p class="eyebrow">VISUAL HERO EDITOR</p>
           <h2>整体页面背景配置</h2>
-          <p class="admin-muted">先选择页面，再在左侧大图预览中直接拖动背景图调整构图，拖动粉色竖线调整左侧渐变范围；放大图片可获得更大的拖动范围。预览会按当前窗口宽度模拟公开页抬头比例，右侧可点击缩略图切换背景图。方向键可微调，按住 Shift 每次移动 5%。</p>
+          <p class="admin-muted">先选择页面，再在左侧大图预览中直接拖动背景图调整构图，拖动粉色竖线调整左侧渐变范围。未设置自定义默认时，更换背景图会自动完整适配；点击「设为默认」后，更换背景图和「恢复默认」都会使用该页面的默认构图。右侧可点击缩略图切换背景图，方向键可微调，按住 Shift 每次移动 5%。</p>
         </div>
         <span class="admin-badge" data-tone="ok">图库 ${items.length} / ${limit}</span>
       </div>
@@ -1516,6 +2220,13 @@ async function renderGallery() {
               data-position-y="${studioPosition.y}"
               data-mask-width="${studioPosition.maskWidth}"
               data-zoom="${studioPosition.zoom}"
+              data-fit-mode="${studioPosition.fit}"
+              data-default-x="${studioDefaults.x}"
+              data-default-y="${studioDefaults.y}"
+              data-default-mask="${studioDefaults.maskWidth}"
+              data-default-zoom="${studioDefaults.zoom}"
+              data-default-fit="${studioDefaults.fit}"
+              data-default-custom="${studioDefaults.isCustom ? '1' : '0'}"
               tabindex="0"
               role="group"
               aria-label="拖动或使用方向键调整背景图位置"
@@ -1560,18 +2271,34 @@ async function renderGallery() {
             <div class="hero-studio-meta">
               <span class="admin-badge" data-tone="${studioHasHero ? 'ok' : 'muted'}">${studioHasHero ? '图库背景' : '默认背景'}</span>
               <span class="hero-studio-current">${studioCurrentLabel}</span>
-              <span class="hero-studio-readout" data-hero-position-readout>水平 ${studioPosition.x}% · 垂直 ${studioPosition.y}% · 渐变 ${studioPosition.maskWidth}% · 缩放 ${studioPosition.zoom}%</span>
+              <span class="hero-studio-readout" data-hero-position-readout>水平 ${studioPosition.x}% · 垂直 ${studioPosition.y}% · 渐变 ${studioPosition.maskWidth}% · 缩放 ${studioPosition.zoom}% · ${studioPosition.fit === 'contain' ? '完整适配' : '铺满裁切'}</span>
+            </div>
+            <div class="hero-studio-fit" role="group" aria-label="背景适配方式">
+              <button
+                class="hero-studio-fit-btn${studioPosition.fit === 'contain' ? ' is-active' : ''}"
+                type="button"
+                data-hero-fit-mode="contain"
+                aria-pressed="${studioPosition.fit === 'contain'}"
+                title="以 100% 显示整张图片，不裁切"
+              >完整适配</button>
+              <button
+                class="hero-studio-fit-btn${studioPosition.fit === 'cover' ? ' is-active' : ''}"
+                type="button"
+                data-hero-fit-mode="cover"
+                aria-pressed="${studioPosition.fit === 'cover'}"
+                title="铺满整个抬头页，必要时裁切边缘"
+              >铺满裁切</button>
             </div>
             <label class="hero-studio-zoom">
               <span>图片缩放</span>
               <input
                 type="range"
-                min="105"
-                max="220"
+                min="${HERO_ZOOM_MIN}"
+                max="${HERO_ZOOM_MAX}"
                 step="1"
                 value="${studioPosition.zoom}"
                 data-hero-zoom-input
-                aria-label="图片缩放，放大后可拖动更大范围"
+                aria-label="图片缩放，100% 为无额外放大"
               />
               <output data-hero-zoom-readout>${studioPosition.zoom}%</output>
             </label>
@@ -1579,7 +2306,18 @@ async function renderGallery() {
               <button class="btn btn-ghost btn-sm" type="button" data-hero-preview-theme>预览：${state.heroPreviewTheme === 'dark' ? '深色' : '浅色'}</button>
               <a class="btn btn-secondary btn-sm" href="${escapeHtml(studioConf.path)}" target="_blank" rel="noopener">打开页面</a>
               <button class="btn btn-secondary btn-sm" type="button" data-hero-position-save>保存构图</button>
-              <button class="btn btn-ghost btn-sm" type="button" data-hero-position-reset>恢复默认</button>
+              <button
+                class="btn btn-secondary btn-sm"
+                type="button"
+                data-hero-default-save
+                title="将当前水平、垂直、渐变、缩放与适配方式设为${studioConf.label}的默认构图"
+              >设为默认</button>
+              <button
+                class="btn btn-ghost btn-sm"
+                type="button"
+                data-hero-position-reset
+                title="${studioDefaults.isCustom ? '恢复管理台设定的自定义默认构图' : '恢复系统默认构图'}"
+              >恢复默认</button>
             </div>
           </div>
         </div>
@@ -4119,7 +4857,7 @@ function applyAssistantResult(payload) {
     setValue('bio', result.bio);
   }
 
-  if (kind === 'works' || kind === 'news') {
+  if (kind === 'works' || kind === 'news' || kind === 'team') {
     state.editor.body = Array.isArray(result.body) ? result.body : [];
     renderBodyDoc();
   } else {
@@ -4406,7 +5144,7 @@ async function renderEditor(kind, rawId) {
   const titleName = kind === 'team' ? 'name' : 'title';
   const summaryName = kind === 'team' ? 'bio' : 'summary';
   const isPage = kind === 'pages';
-  const hasBody = kind === 'works' || kind === 'news';
+  const hasBody = kind === 'works' || kind === 'news' || kind === 'team';
   const canPreview = kind === 'works' || kind === 'news' || kind === 'team';
   const hasPageDraft = isPage && Boolean(item.has_draft ?? item.draft_data);
   const hasContentDraft = !isPage && Boolean(item.has_draft);
@@ -4426,7 +5164,7 @@ async function renderEditor(kind, rawId) {
         <textarea
           class="editor-summary"
           name="${summaryName}"
-          placeholder="${kind === 'team' ? '成员简介' : '摘要，会显示在列表与卡片上'}"
+          placeholder="${kind === 'team' ? '成员摘要，会显示在团队卡片和页面描述中' : '摘要，会显示在列表与卡片上'}"
           aria-label="摘要"
         >${escapeHtml(summary)}</textarea>
         ${
@@ -4438,7 +5176,7 @@ async function renderEditor(kind, rawId) {
                   contenteditable="true"
                   role="textbox"
                   aria-multiline="true"
-                  aria-label="正文"
+                  aria-label="${kind === 'team' ? '成员介绍正文' : '正文'}"
                 ></div>
               `
             : ''
@@ -4635,6 +5373,7 @@ function readForm(form) {
       accent: value('accent') || 'pink',
       sort_order: number('sort_order'),
       bio: value('bio'),
+      body,
       skills: list('skills'),
       project_slugs: list('project_slugs'),
     };
@@ -4941,6 +5680,189 @@ async function renderAudit() {
   `;
 }
 
+function recruitmentStatusBadge(status) {
+  const tone =
+    status === 'admitted'
+      ? 'ok'
+      : ['rejected', 'withdrawn'].includes(status)
+        ? 'error'
+        : status === 'waitlisted'
+          ? 'muted'
+          : 'warn';
+  return `<span class="admin-badge" data-tone="${tone}">${escapeHtml(RECRUITMENT_STATUS_LABELS[status] || status)}</span>`;
+}
+
+async function renderRecruitmentApplications() {
+  setHeader('招新申请', 'RECRUITMENT');
+  const filters = state.recruitment;
+  const params = new URLSearchParams({
+    page: String(filters.page),
+    page_size: '20',
+  });
+  if (filters.status) {
+    params.set('status', filters.status);
+  }
+  if (filters.query) {
+    params.set('q', filters.query);
+  }
+  const data = await request(`/recruitment/applications?${params.toString()}`);
+  filters.page = data.page;
+  filters.status = data.status;
+  filters.query = data.query;
+  const totalCount = Object.values(data.status_counts || {}).reduce(
+    (sum, count) => sum + Number(count || 0),
+    0,
+  );
+  const statusOptions = [
+    ['', `全部状态 · ${totalCount}`],
+    ...Object.entries(RECRUITMENT_STATUS_LABELS).map(([value, label]) => [
+      value,
+      `${label} · ${data.status_counts?.[value] || 0}`,
+    ]),
+  ]
+    .map(
+      ([value, label]) =>
+        `<option value="${escapeHtml(value)}"${value === filters.status ? ' selected' : ''}>${escapeHtml(label)}</option>`,
+    )
+    .join('');
+  const rows = data.items
+    .map(
+      (item) => `
+        <article class="admin-list-row">
+          <div>
+            <div class="admin-list-title">
+              ${recruitmentStatusBadge(item.status)}
+              ${escapeHtml(item.name)}
+              <span class="admin-muted">${escapeHtml(item.application_no)}</span>
+            </div>
+            <div class="admin-list-meta">
+              <span>${escapeHtml(item.direction)}</span>
+              <span>${escapeHtml(item.grade)} · ${escapeHtml(item.major)}</span>
+              <span>${escapeHtml(formatTime(item.created_at))}</span>
+            </div>
+            <p class="admin-muted">${escapeHtml(item.skills || item.motivation.slice(0, 120))}</p>
+          </div>
+          <div class="admin-actions">
+            <a class="btn btn-secondary btn-sm" href="#/recruitment/${item.id}">查看</a>
+          </div>
+        </article>
+      `,
+    )
+    .join('');
+  $('[data-view-root]').innerHTML = `
+    <section class="admin-card">
+      <div class="admin-list-head">
+        <div>
+          <h2>报名记录</h2>
+          <span class="admin-muted">共 ${data.total} 条 · 公开页内容可在“页面 → 招新与培养”中编辑</span>
+        </div>
+        <form class="message-search" data-recruitment-search>
+          <input
+            type="search"
+            name="q"
+            value="${escapeHtml(filters.query)}"
+            maxlength="100"
+            placeholder="搜索编号、姓名、邮箱、专业或方向"
+            aria-label="搜索报名记录"
+          />
+          <select name="status" aria-label="报名状态">${statusOptions}</select>
+          <button class="btn btn-secondary btn-sm" type="submit">筛选</button>
+        </form>
+      </div>
+      <div class="admin-list">
+        ${rows || '<p class="admin-empty">当前条件下没有报名记录。</p>'}
+      </div>
+      <div class="admin-pagination">
+        <button class="btn btn-ghost btn-sm" type="button" data-recruitment-page="${data.page - 1}" ${data.page > 1 ? '' : 'disabled'}>上一页</button>
+        <span class="admin-muted">第 ${data.page} / ${data.pages} 页</span>
+        <button class="btn btn-ghost btn-sm" type="button" data-recruitment-page="${data.page + 1}" ${data.page < data.pages ? '' : 'disabled'}>下一页</button>
+      </div>
+    </section>
+  `;
+}
+
+async function renderRecruitmentApplication(applicationId) {
+  setHeader('报名详情', 'RECRUITMENT');
+  const item = await request(`/recruitment/applications/${encodeURIComponent(applicationId)}`);
+  const options = Object.entries(RECRUITMENT_STATUS_LABELS)
+    .map(
+      ([value, label]) =>
+        `<option value="${escapeHtml(value)}"${value === item.status ? ' selected' : ''}>${escapeHtml(label)}</option>`,
+    )
+    .join('');
+  const timeline = (item.events || [])
+    .map(
+      (event) => `
+        <li class="recruitment-event">
+          ${recruitmentStatusBadge(event.status)}
+          <div>
+            <strong>${escapeHtml(event.note || '状态已更新')}</strong>
+            <small>${escapeHtml(formatTime(event.created_at))}${event.actor ? ` · ${escapeHtml(event.actor)}` : ''}</small>
+          </div>
+        </li>
+      `,
+    )
+    .join('');
+  const replyAddress = String(item.email || '')
+    .split('@')
+    .map((part) => encodeURIComponent(part))
+    .join('@');
+  const replyHref = `mailto:${replyAddress}?subject=${encodeURIComponent(`招新报名：${item.application_no}`)}`;
+  $('[data-view-root]').innerHTML = `
+    <section class="admin-card">
+      <div class="admin-list-head">
+        <div>
+          <div class="admin-list-title">
+            ${recruitmentStatusBadge(item.status)}
+            ${escapeHtml(item.name)}
+          </div>
+          <span class="admin-muted">${escapeHtml(item.application_no)}</span>
+        </div>
+        <a class="btn btn-ghost btn-sm" href="#/recruitment">返回列表</a>
+      </div>
+      <dl class="page-meta-list">
+        <div><dt>邮箱</dt><dd>${escapeHtml(item.email)}</dd></div>
+        <div><dt>手机号</dt><dd>${escapeHtml(item.phone || '—')}</dd></div>
+        <div><dt>学号</dt><dd>${escapeHtml(item.student_id || '—')}</dd></div>
+        <div><dt>年级 / 专业</dt><dd>${escapeHtml(item.grade)} · ${escapeHtml(item.major)}</dd></div>
+        <div><dt>意向方向</dt><dd>${escapeHtml(item.direction)}</dd></div>
+        <div><dt>提交时间</dt><dd>${escapeHtml(formatTime(item.created_at))}</dd></div>
+      </dl>
+      <div class="recruitment-detail-grid">
+        <div>
+          <h3>已有基础</h3>
+          <p>${escapeHtml(item.skills || '未填写')}</p>
+        </div>
+        <div>
+          <h3>报名说明</h3>
+          <div class="admin-message-body">${escapeHtml(item.motivation)}</div>
+        </div>
+      </div>
+      <div class="recruitment-status-editor">
+        <h3>更新审核进度</h3>
+        <div class="admin-editor-fields">
+          <label class="page-field">
+            <span>状态</span>
+            <select data-recruitment-status>${options}</select>
+          </label>
+          <label class="page-field full">
+            <span>进度说明</span>
+            <textarea data-recruitment-note maxlength="1000" placeholder="填写给报名人查看的进度说明">${escapeHtml(item.status_note || '')}</textarea>
+          </label>
+        </div>
+        <div class="admin-actions">
+          <button class="btn btn-primary btn-sm" type="button" data-recruitment-update="${item.id}">保存进度</button>
+          <a class="btn btn-secondary btn-sm" href="${replyHref}">邮件回复</a>
+        </div>
+      </div>
+      <div class="recruitment-event-block">
+        <h3>进度记录</h3>
+        <ol class="recruitment-events">${timeline}</ol>
+      </div>
+    </section>
+  `;
+}
+
 async function renderMessages() {
   setHeader('留言', 'MESSAGES');
   const messageState = state.messages;
@@ -4983,6 +5905,11 @@ async function renderMessages() {
               <span>${escapeHtml(item.name)} · ${escapeHtml(item.email)}</span>
               <span>${escapeHtml(formatTime(item.created_at))}</span>
               ${item.archived_at ? '<span>已归档</span>' : ''}
+              ${
+                item.notification
+                  ? `<span class="admin-badge" data-tone="${notificationTone(item.notification)}">${escapeHtml(notificationLabel(item.notification))}</span>`
+                  : ''
+              }
             </div>
             <p class="admin-muted">${escapeHtml(item.excerpt)}</p>
           </div>
@@ -5046,6 +5973,19 @@ async function renderMessageDetail(messageId) {
   setHeader('留言详情', 'MESSAGES');
   const item = await request(`/messages/${encodeURIComponent(messageId)}`);
   const status = item.archived_at ? '已归档' : item.read_at ? '已读' : '未读';
+  const notification = item.notification;
+  const notificationStatus = notification ? notificationLabel(notification) : '无通知记录';
+  const notificationMeta = notification
+    ? `${notification.attempts}/${notification.max_attempts} 次尝试${
+        notification.sent_at
+          ? ` · 发送于 ${formatTime(notification.sent_at)}`
+          : notification.next_attempt_at
+            ? ` · 下次 ${formatTime(notification.next_attempt_at)}`
+            : ''
+      }`
+    : '';
+  const notificationCanRetry =
+    !notification || ['failed', 'disabled'].includes(notification.status);
   const replyHref = `mailto:${encodeURIComponent(item.email)}?subject=${encodeURIComponent(`回复：${item.subject}`)}`;
   $('[data-view-root]').innerHTML = `
     <section class="admin-card">
@@ -5057,15 +5997,46 @@ async function renderMessageDetail(messageId) {
         <div><dt>来自</dt><dd>${escapeHtml(item.name)} &lt;${escapeHtml(item.email)}&gt;</dd></div>
         <div><dt>时间</dt><dd>${escapeHtml(formatTime(item.created_at))}</dd></div>
         <div><dt>状态</dt><dd>${status}</dd></div>
+        <div>
+          <dt>邮件通知</dt>
+          <dd>
+            ${notification ? `<span class="admin-badge" data-tone="${notificationTone(notification)}">${escapeHtml(notificationStatus)}</span> ` : ''}
+            ${escapeHtml(notificationMeta)}
+            ${notification?.last_error ? `<br /><small class="admin-muted">${escapeHtml(notification.last_error)}</small>` : ''}
+          </dd>
+        </div>
       </dl>
       <div class="admin-message-body">${escapeHtml(item.message)}</div>
       <div class="admin-actions">
         <a class="btn btn-primary btn-sm" href="${replyHref}">邮件回复</a>
+        ${
+          notificationCanRetry
+            ? `<button class="btn btn-secondary btn-sm" type="button" data-message-notify-retry="${item.id}">${notification ? '重新发送通知' : '发送邮件通知'}</button>`
+            : ''
+        }
         <button class="btn btn-secondary btn-sm" type="button" data-message-read="${item.read_at ? 'false' : 'true'}">${item.read_at ? '标记未读' : '标记已读'}</button>
         <button class="btn btn-ghost btn-sm" type="button" data-message-archive="${item.archived_at ? 'false' : 'true'}">${item.archived_at ? '取消归档' : '归档'}</button>
       </div>
     </section>
   `;
+}
+
+function notificationLabel(notification) {
+  const label = NOTIFICATION_STATUS_LABELS[notification.status] || notification.status;
+  if (notification.status === 'retry' && notification.attempts > 0) {
+    return `${label} ${notification.attempts}/${notification.max_attempts}`;
+  }
+  return label;
+}
+
+function notificationTone(notification) {
+  if (notification.status === 'sent') {
+    return 'ok';
+  }
+  if (notification.status === 'failed') {
+    return 'error';
+  }
+  return ['pending', 'sending', 'retry'].includes(notification.status) ? 'warn' : 'muted';
 }
 
 async function renderCredentials(adminId) {
@@ -5106,6 +6077,74 @@ async function renderCredentials(adminId) {
 }
 
 async function handleViewClick(event) {
+  const easterSaveButton = event.target.closest('[data-easter-save]');
+  if (easterSaveButton) {
+    await saveEasterEggView(easterSaveButton.dataset.easterSave || 'draft');
+    return;
+  }
+
+  if (event.target.closest('[data-easter-preview]')) {
+    await previewEasterEgg();
+    return;
+  }
+
+  if (event.target.closest('[data-easter-discard-draft]')) {
+    await discardEasterEggDraft();
+    return;
+  }
+
+  const easterPick = event.target.closest('[data-easter-pick]');
+  if (easterPick) {
+    const mediaId = easterPick.dataset.mediaId || '';
+    const url = easterPick.dataset.url || '';
+    if ($$('[data-easter-photo-item]').length >= EASTER_EGG_PHOTO_LIMIT) {
+      setStatus('[data-view-status]', `彩蛋页最多保存 ${EASTER_EGG_PHOTO_LIMIT} 张照片。`, 'error');
+      return;
+    }
+    if (easterPhotoSelected(mediaId, url)) {
+      return;
+    }
+    const name = String(easterPick.dataset.name || '彩蛋照片').slice(0, 80);
+    const added = appendEasterPhoto(
+      {
+        media_id: mediaId || null,
+        url,
+        srcset: easterPick.dataset.srcset || '',
+        width: Number(easterPick.dataset.width) || 0,
+        height: Number(easterPick.dataset.height) || 0,
+        alt: easterPick.dataset.alt || name,
+        caption: name,
+        note: '',
+      },
+      { focus: true },
+    );
+    if (added) {
+      setStatus('[data-view-status]', '照片已加入彩蛋页，保存或发布后生效。', 'ok');
+    }
+    return;
+  }
+
+  const easterPhotoAction = event.target.closest('[data-easter-photo-action]');
+  if (easterPhotoAction) {
+    const item = easterPhotoAction.closest('[data-easter-photo-item]');
+    const list = item?.parentElement;
+    if (!item || !list) {
+      return;
+    }
+    const action = easterPhotoAction.dataset.easterPhotoAction;
+    if (action === 'remove') {
+      item.remove();
+    } else if (action === 'up' && item.previousElementSibling) {
+      list.insertBefore(item, item.previousElementSibling);
+    } else if (action === 'down' && item.nextElementSibling) {
+      list.insertBefore(item.nextElementSibling, item);
+    } else {
+      return;
+    }
+    renumberEasterPhotos();
+    return;
+  }
+
   const assistantFocus = event.target.closest('[data-assistant-focus]');
   if (assistantFocus) {
     const card = $('[data-assistant-card]');
@@ -5175,6 +6214,38 @@ async function handleViewClick(event) {
     return;
   }
 
+  const heroFitButton = event.target.closest('[data-hero-fit-mode]');
+  if (heroFitButton) {
+    const surface = $('[data-hero-drag-surface]');
+    if (surface) {
+      const fitMode = normalizeHeroFit(heroFitButton.dataset.heroFitMode);
+      const zoom = fitMode === 'contain' ? HERO_ZOOM_MIN : DEFAULT_HERO_ZOOM;
+      const mediaId = Number(surface.dataset.mediaId || 0) || null;
+      const x =
+        fitMode === 'contain' && normalizeHeroFit(surface.dataset.fitMode) !== 'contain'
+          ? 100
+          : surface.dataset.positionX;
+      applyStudioPosition(
+        surface,
+        x,
+        surface.dataset.positionY,
+        surface.dataset.maskWidth,
+        zoom,
+        fitMode,
+      );
+      persistStudioPosition(
+        surface.dataset.heroDragSurface,
+        mediaId,
+        x,
+        surface.dataset.positionY,
+        surface.dataset.maskWidth,
+        zoom,
+        fitMode,
+      ).catch(() => {});
+    }
+    return;
+  }
+
   const saveHeroPositionButton = event.target.closest('[data-hero-position-save]');
   if (saveHeroPositionButton) {
     const surface = $('[data-hero-drag-surface]');
@@ -5189,6 +6260,7 @@ async function handleViewClick(event) {
           surface.dataset.positionY,
           surface.dataset.maskWidth,
           surface.dataset.zoom,
+          surface.dataset.fitMode,
         );
       } catch {
         // persistStudioPosition has already shown the error.
@@ -5201,15 +6273,71 @@ async function handleViewClick(event) {
     return;
   }
 
+  const saveHeroDefaultButton = event.target.closest('[data-hero-default-save]');
+  if (saveHeroDefaultButton) {
+    const surface = $('[data-hero-drag-surface]');
+    if (surface) {
+      saveHeroDefaultButton.disabled = true;
+      try {
+        const result = await mutate(
+          `/heroes/${encodeURIComponent(surface.dataset.heroDragSurface)}/default`,
+          'PUT',
+          {
+            position_x: clampPosition(surface.dataset.positionX, 50),
+            position_y: clampPosition(surface.dataset.positionY, 45),
+            mask_width: normalizeMaskWidth(surface.dataset.maskWidth),
+            zoom: normalizeZoom(surface.dataset.zoom),
+            fit_mode: normalizeHeroFit(surface.dataset.fitMode),
+          },
+        );
+        cacheHeroSettings(result.heroes || {});
+        await renderGallery();
+        setStatus(
+          '[data-view-status]',
+          `已将当前构图设为${HERO_PAGE_LABELS[surface.dataset.heroDragSurface]?.label || surface.dataset.heroDragSurface}的默认构图。`,
+          'ok',
+        );
+      } catch (error) {
+        setStatus('[data-view-status]', error.message, 'error');
+        if (saveHeroDefaultButton.isConnected) {
+          saveHeroDefaultButton.disabled = false;
+        }
+      }
+    }
+    return;
+  }
+
   const resetHeroPosition = event.target.closest('[data-hero-position-reset]');
   if (resetHeroPosition) {
     const surface = $('[data-hero-drag-surface]');
     const mediaId = Number(surface?.dataset.mediaId || 0) || null;
     if (surface) {
       resetHeroPosition.disabled = true;
-      applyStudioPosition(surface, 50, 45, 68, 116);
+      const defaults = studioDefaultsFromSurface(surface);
+      applyStudioPosition(
+        surface,
+        defaults.x,
+        defaults.y,
+        defaults.maskWidth,
+        defaults.zoom,
+        defaults.fit,
+      );
       try {
-        await persistStudioPosition(surface.dataset.heroDragSurface, mediaId, 50, 45, 68, 116);
+        await persistStudioPosition(
+          surface.dataset.heroDragSurface,
+          mediaId,
+          defaults.x,
+          defaults.y,
+          defaults.maskWidth,
+          defaults.zoom,
+          defaults.fit,
+          { announce: false },
+        );
+        setStatus(
+          '[data-view-status]',
+          `已恢复${HERO_PAGE_LABELS[surface.dataset.heroDragSurface]?.label || surface.dataset.heroDragSurface}的${defaults.isCustom ? '自定义' : '系统'}默认构图。`,
+          'ok',
+        );
       } catch {
         // persistStudioPosition has already shown the error.
       } finally {
@@ -5495,6 +6623,38 @@ async function handleViewClick(event) {
     return;
   }
 
+  const recruitmentPage = event.target.closest('[data-recruitment-page]');
+  if (recruitmentPage) {
+    state.recruitment.page = Math.max(1, Number(recruitmentPage.dataset.recruitmentPage) || 1);
+    await renderRoute();
+    return;
+  }
+
+  const recruitmentUpdate = event.target.closest('[data-recruitment-update]');
+  if (recruitmentUpdate) {
+    const editor = recruitmentUpdate.closest('.recruitment-status-editor');
+    const statusControl = editor?.querySelector('[data-recruitment-status]');
+    const noteControl = editor?.querySelector('[data-recruitment-note]');
+    const status = statusControl instanceof HTMLSelectElement ? statusControl.value : '';
+    const note = noteControl instanceof HTMLTextAreaElement ? noteControl.value.trim() : '';
+    recruitmentUpdate.disabled = true;
+    try {
+      await mutate(
+        `/recruitment/applications/${encodeURIComponent(recruitmentUpdate.dataset.recruitmentUpdate || '')}`,
+        'PATCH',
+        { status, note },
+      );
+      await renderRoute();
+      setStatus('[data-view-status]', '报名进度已更新。', 'ok');
+    } catch (error) {
+      setStatus('[data-view-status]', error.message, 'error');
+      if (recruitmentUpdate.isConnected) {
+        recruitmentUpdate.disabled = false;
+      }
+    }
+    return;
+  }
+
   const messageBulk = event.target.closest('[data-message-bulk]');
   if (messageBulk) {
     const ids = [...state.messages.selected];
@@ -5536,6 +6696,26 @@ async function handleViewClick(event) {
       await refreshUnreadBadge();
     } catch (error) {
       setStatus('[data-view-status]', error.message, 'error');
+    }
+    return;
+  }
+
+  const retryNotification = event.target.closest('[data-message-notify-retry]');
+  if (retryNotification) {
+    retryNotification.disabled = true;
+    try {
+      await mutate(
+        `/messages/${encodeURIComponent(retryNotification.dataset.messageNotifyRetry)}/notification/retry`,
+        'POST',
+        {},
+      );
+      await renderRoute();
+      setStatus('[data-view-status]', '邮件通知已重新加入发送队列。', 'ok');
+    } catch (error) {
+      setStatus('[data-view-status]', error.message, 'error');
+      if (retryNotification.isConnected) {
+        retryNotification.disabled = false;
+      }
     }
     return;
   }
@@ -6870,6 +8050,12 @@ function setImageFieldValue(field, url) {
 }
 
 async function handleViewChange(event) {
+  const easterUpload = event.target.closest('[data-easter-upload-input]');
+  if (easterUpload) {
+    await handleEasterEggUpload(easterUpload);
+    return;
+  }
+
   const assistantFilesInput = event.target.closest('[data-assistant-files]');
   if (assistantFilesInput) {
     const files = Array.from(assistantFilesInput.files || []);
@@ -7115,6 +8301,7 @@ async function handleViewChange(event) {
         surface.dataset.positionY,
         surface.dataset.maskWidth,
         surface.dataset.zoom,
+        surface.dataset.fitMode,
       ).catch(() => {});
     }
     return;
@@ -7230,6 +8417,7 @@ function handleViewInput(event) {
         surface.dataset.positionY,
         surface.dataset.maskWidth,
         zoomInput.value,
+        surface.dataset.fitMode,
       );
     }
     return;
@@ -7388,6 +8576,21 @@ function wireEvents() {
       state.messages.page = 1;
       state.messages.selected.clear();
       await renderRoute();
+      return;
+    }
+    const recruitmentSearch = event.target.closest('[data-recruitment-search]');
+    if (recruitmentSearch) {
+      event.preventDefault();
+      const formData = new FormData(recruitmentSearch);
+      state.recruitment.query = String(formData.get('q') || '').trim();
+      state.recruitment.status = String(formData.get('status') || '');
+      state.recruitment.page = 1;
+      await renderRoute();
+      return;
+    }
+    if (event.target.matches('[data-easter-form]')) {
+      event.preventDefault();
+      await saveEasterEggView('draft');
       return;
     }
     if (event.target.matches('[data-editor-form]')) {

@@ -11,9 +11,9 @@ function updateText(selector, value) {
   }
 }
 
-function achievementItem(item) {
+function achievementItem(item, index) {
   return `
-    <li class="timeline-item">
+    <li class="timeline-item" id="achievement-${index + 1}">
       <span class="timeline-year">${escapeHtml(item.year)}</span>
       <div class="timeline-card">
         <span class="badge badge-${escapeHtml(item.accent || 'pink')}">${escapeHtml(item.award)}</span>
@@ -53,6 +53,12 @@ function render(data) {
       </div>
     </section>
   `;
+  if (window.location.hash.startsWith('#achievement-')) {
+    document.querySelector(window.location.hash)?.scrollIntoView({
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      block: 'center',
+    });
+  }
 }
 
 async function load() {

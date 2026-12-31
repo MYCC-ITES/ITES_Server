@@ -1,9 +1,11 @@
 import { getTheme, initTheme, toggleTheme, updateThemeControls } from './theme.js';
 import { initPageHeroSettings } from './hero-media.js';
+import { initSiteMotion } from './motion.js';
 import './scrollbar.js';
 
 initTheme();
 initPageHeroSettings();
+initSiteMotion();
 
 const header = document.querySelector('[data-site-header]');
 const menuToggle = document.querySelector('[data-menu-toggle]');
@@ -70,6 +72,7 @@ document.addEventListener(
 );
 
 const adminEntry = document.querySelector('[data-admin-entry]');
+const easterEntry = document.querySelector('[data-easter-entry]');
 
 function setSiteText(selector, value) {
   if (value === undefined || value === null) {
@@ -131,21 +134,24 @@ if (previewToken) {
     .catch(() => {});
 }
 
-if (adminEntry) {
+function bindSecretEntry(entry, resolveHref) {
+  if (!entry) {
+    return;
+  }
   const requiredClicks = 5;
   const resetDelay = 900;
   let clickCount = 0;
   let resetTimer = 0;
 
-  adminEntry.addEventListener('click', () => {
+  entry.addEventListener('click', () => {
     clickCount += 1;
     window.clearTimeout(resetTimer);
 
     if (clickCount >= requiredClicks) {
       clickCount = 0;
-      const adminHref = adminEntry.dataset.adminHref;
-      if (adminHref) {
-        window.location.assign(adminHref);
+      const href = resolveHref(entry);
+      if (href) {
+        window.location.assign(href);
       }
       return;
     }
@@ -155,6 +161,9 @@ if (adminEntry) {
     }, resetDelay);
   });
 }
+
+bindSecretEntry(adminEntry, (entry) => entry.dataset.adminHref);
+bindSecretEntry(easterEntry, (entry) => entry.dataset.easterHref || '/easter-egg');
 
 const path = window.location.pathname === '/' ? '/' : window.location.pathname.replace(/\/+$/, '');
 

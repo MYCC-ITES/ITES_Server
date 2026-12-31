@@ -15,7 +15,7 @@
 #   sudo ites logs -f
 
 # 脚本版本号（手动维护，每次修改后更新）
-ITES_VERSION="V0.1.11"
+ITES_VERSION="V0.1.12"
 
 set -euo pipefail
 
@@ -34,7 +34,7 @@ CALL_PWD="$(pwd -P 2>/dev/null || true)"
 
 show_help() {
     cat <<'EOF'
-用法: sudo ites [-d] [-h] [-v] {init|update|restart|deploy|nginx|doctor|status|logs|backup|admin|install}
+用法: sudo ites [-d] [-h] [-v] {init|update|restart|deploy|nginx|doctor|status|logs|backup|cleanup-media|prune-messages|timers|admin|install}
 
 可用命令:
   init      按 production/development 模板生成 /etc/ites/ites.conf 与项目 .env
@@ -46,6 +46,13 @@ show_help() {
   status    查看当前部署状态（路径、进程、健康检查、版本）
   logs      查看后端日志（-f 跟随，-n N 行数）
   backup    备份 PostgreSQL 数据库（pg_dump，默认保留最近 20 份）
+  cleanup-media [--grace-hours N] [--delete]
+            预演或清理超过保留时间且未被引用的媒体
+  prune-messages [--days N] [--delete]
+            预演或删除超过保留时间的已归档留言
+  timers    安装并启用每日备份、每周媒体清理、每月留言清理定时器
+  timers --status / --remove
+            查看或移除维护定时器
   admin     管理台账号：invite / list / disable / enable（透传 flask admin）
   install   将 ites 脚本安装到 ITES_INSTALL_DIR（默认 /usr/local/bin）
 
@@ -88,6 +95,7 @@ nginx 选项:
   ITES_NGINX_BIN ITES_NGINX_CONF ITES_NGINX_BACKUP_DIR
   ITES_INSTALL_DIR ITES_LOG_DIR ITES_LOG_FILE
   ITES_BACKUP_DIR ITES_BACKUP_KEEP
+  ITES_SYSTEMD_DIR=/etc/systemd/system
   ITES_NVM_DIR ITES_NODE_BIN ITES_NPM_CI=1 ITES_GIT_PROXY
   ITES_SKIP_NPM_INSTALL=1 ITES_REFRESH_INSTALLED=0
 
@@ -185,6 +193,7 @@ BT_PYTHON="${ITES_BT_PYTHON:-$BT_PANEL/pyenv/bin/python}"
 BT_PROJECT_DIR="${ITES_BT_PROJECT_DIR:-/www/server/python_project}"
 BACKUP_DIR="${ITES_BACKUP_DIR:-/var/backups/ites}"
 BACKUP_KEEP="${ITES_BACKUP_KEEP:-20}"
+SYSTEMD_DIR="${ITES_SYSTEMD_DIR:-/etc/systemd/system}"
 NGINX_BACKUP_DIR="${ITES_NGINX_BACKUP_DIR:-/var/backups/ites/nginx}"
 DB_URL="${ITES_DATABASE_URL:-}"
 APP_SECRET_KEY="${ITES_SECRET_KEY:-}"
@@ -2217,6 +2226,7 @@ cmd_install() {
     echo "[ites] 已安装: $INSTALLED_BIN"
     echo "[ites] 版本: $("$INSTALLED_BIN" --version 2>/dev/null || echo "$ITES_VERSION")"
     echo "[ites] 现在可以直接运行: sudo ites doctor"
+    echo "[ites] 安装维护定时器: sudo ites timers"
 }
 
 prompt_value() {
@@ -2642,17 +2652,120 @@ cmd_backup() {
     fi
 }
 
-cmd_admin() {
+run_flask_cli() {
+    local subcommand="$1"
+    shift
     require_root
     [ -n "${PY:-}" ] || die "找不到 Python venv"
     local url
     url="$(db_url || true)"
     [ -n "$url" ] || die "ITES_DATABASE_URL 未配置，且 $ROOT/.env 中没有 DATABASE_URL"
     local arg quoted=""
-    for arg in "${ARGS[@]:1}"; do
+    for arg in "$@"; do
         quoted+=" $(q "$arg")"
     done
-    run_as_user "cd $(q "$ROOT") && DATABASE_URL=$(q "$url") AUTO_MIGRATE=1 $(q "$PY") -m flask --app backend admin$quoted"
+    run_as_user "cd $(q "$ROOT") && DATABASE_URL=$(q "$url") AUTO_MIGRATE=1 $(q "$PY") -m flask --app backend $(q "$subcommand")$quoted"
+}
+
+cmd_admin() {
+    run_flask_cli admin "${ARGS[@]:1}"
+}
+
+cmd_cleanup_media() {
+    run_flask_cli cleanup-media "${ARGS[@]:1}"
+}
+
+cmd_prune_messages() {
+    run_flask_cli prune-messages "${ARGS[@]:1}"
+}
+
+render_systemd_unit() {
+    local name="$1"
+    local src="$ROOT/deploy/systemd/$name"
+    local dest="$SYSTEMD_DIR/$name"
+    local tmp
+    [ -f "$src" ] || die "缺少 systemd 模板：$src"
+    mkdir -p "$SYSTEMD_DIR" || die "无法创建 systemd 目录：$SYSTEMD_DIR"
+    tmp="$(mktemp "$SYSTEMD_DIR/.ites.XXXXXX")" || die "无法创建临时文件"
+    if ! sed "s|@ITES_BIN@|$INSTALLED_BIN|g" "$src" > "$tmp"; then
+        rm -f "$tmp"
+        die "渲染 systemd 单元失败：$name"
+    fi
+    chmod 644 "$tmp" || {
+        rm -f "$tmp"
+        die "设置 systemd 单元权限失败：$name"
+    }
+    if [ -f "$dest" ] && cmp -s "$tmp" "$dest"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    mv -f "$tmp" "$dest" || {
+        rm -f "$tmp"
+        die "写入 systemd 单元失败：$dest"
+    }
+}
+
+systemd_ready() {
+    command -v systemctl >/dev/null 2>&1 || die "找不到 systemctl，无法管理定时器"
+    [ -d /run/systemd/system ] || die "当前环境未使用 systemd，无法安装定时器"
+}
+
+cmd_timers() {
+    require_root
+    systemd_ready
+    local action="install" arg
+    for arg in "${ARGS[@]:1}"; do
+        case "$arg" in
+            --status) action="status" ;;
+            --remove|--disable) action="remove" ;;
+            *) die "timers 未知参数：$arg（用法：sudo ites timers [--status|--remove]）" ;;
+        esac
+    done
+    local units=(
+        ites-backup.service
+        ites-backup.timer
+        ites-media-cleanup.service
+        ites-media-cleanup.timer
+        ites-message-prune.service
+        ites-message-prune.timer
+    )
+    local timers=(
+        ites-backup.timer
+        ites-media-cleanup.timer
+        ites-message-prune.timer
+    )
+    if [ "$action" = "status" ]; then
+        local timer enabled active
+        for timer in "${timers[@]}"; do
+            enabled="$(systemctl is-enabled "$timer" 2>/dev/null || true)"
+            active="$(systemctl is-active "$timer" 2>/dev/null || true)"
+            printf '  %-28s enabled=%-10s active=%s\n' "$timer" "${enabled:-missing}" "${active:-inactive}"
+        done
+        systemctl list-timers --all --no-pager 'ites-*.timer'
+        return 0
+    fi
+    if [ "$action" = "remove" ]; then
+        systemctl disable --now "${timers[@]}" 2>/dev/null || true
+        local unit
+        for unit in "${units[@]}"; do
+            rm -f "$SYSTEMD_DIR/$unit"
+        done
+        systemctl daemon-reload
+        echo "[ites] 已移除 ITES 维护定时器"
+        return 0
+    fi
+
+    if [ ! -f "$ROOT/ites" ] || ! atomic_copy "$ROOT/ites" "$INSTALLED_BIN" 755; then
+        die "更新已安装 ites 失败"
+    fi
+    local unit
+    for unit in "${units[@]}"; do
+        render_systemd_unit "$unit"
+    done
+    systemctl daemon-reload
+    systemctl enable --now "${timers[@]}"
+    echo "[ites] 已启用维护定时器："
+    systemctl list-timers --all --no-pager 'ites-*.timer'
 }
 
 cmd_status() {
@@ -2721,6 +2834,17 @@ cmd_status() {
         fi
     fi
     echo "[ites] 后端日志: $(resolve_log_path 2>/dev/null || echo '未找到')"
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        local timer timer_state=""
+        for timer in ites-backup.timer ites-media-cleanup.timer ites-message-prune.timer; do
+            if systemctl is-active --quiet "$timer" 2>/dev/null; then
+                timer_state+="$timer=active "
+            else
+                timer_state+="$timer=inactive "
+            fi
+        done
+        echo "[ites] 维护定时器: $timer_state"
+    fi
 }
 
 cmd_doctor() {
@@ -2753,6 +2877,9 @@ cmd_doctor() {
     local f
     for f in wsgi.py backend/requirements.txt backend/__init__.py frontend/package.json \
              deploy/nginx.conf deploy/nginx-custom.conf \
+             deploy/systemd/ites-backup.service deploy/systemd/ites-backup.timer \
+             deploy/systemd/ites-media-cleanup.service deploy/systemd/ites-media-cleanup.timer \
+             deploy/systemd/ites-message-prune.service deploy/systemd/ites-message-prune.timer \
              deploy/env/production/ites.conf.example deploy/env/production/app.env.example \
              deploy/env/development/ites.conf.example deploy/env/development/app.env.example; do
         if [ -f "$ROOT/$f" ]; then
@@ -3315,6 +3442,23 @@ cmd_doctor() {
         warn "健康检查 /api/health 未通过"
     fi
 
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        local maintenance_timer
+        for maintenance_timer in \
+            ites-backup.timer \
+            ites-media-cleanup.timer \
+            ites-message-prune.timer; do
+            if systemctl is-enabled --quiet "$maintenance_timer" 2>/dev/null &&
+                systemctl is-active --quiet "$maintenance_timer" 2>/dev/null; then
+                ok "维护定时器: $maintenance_timer"
+            else
+                warn "维护定时器未启用: $maintenance_timer（运行 sudo ites timers）"
+            fi
+        done
+    else
+        warn "systemd 不可用，未检查备份与清理定时器"
+    fi
+
     echo ""
     if [ "$doctor_fail" -eq 0 ]; then
         echo "[ites] 自检通过"
@@ -3407,6 +3551,15 @@ case "$CMD" in
         ;;
     backup)
         cmd_backup
+        ;;
+    cleanup-media)
+        cmd_cleanup_media
+        ;;
+    prune-messages)
+        cmd_prune_messages
+        ;;
+    timers)
+        cmd_timers
         ;;
     admin)
         cmd_admin

@@ -777,9 +777,9 @@ content 字段：
 要求：若上下文已有 slug，必须保持原 slug；若为新建消息，请根据标题生成简短英文 slug。
 日期优先采用资料中的发布日期；资料未写日期时沿用上下文日期。不要输出封面图片地址字段。"""
     if kind == "team":
-        return """目标编辑界面：团队成员（team）
+        return f"""目标编辑界面：团队成员（team）
 content 字段：
-{
+{{
   "slug": "小写英文字母、数字和连字符组成的 URL 标识",
   "name": "成员姓名（必填）",
   "role": "在社团或项目中的角色（必填）",
@@ -787,10 +787,12 @@ content 字段：
   "initials": "1-3 个大写字母或姓名缩写（必填）",
   "accent": "pink | teal | yellow | purple",
   "bio": "成员简介，约 120-500 字，突出方向、经历与可贡献的能力",
-  "skills": ["3-6 个简短技能标签"]
-}
+  "skills": ["3-6 个简短技能标签"],
+  "body": {body_schema}
+}}
 要求：若上下文已有 slug，必须保持原 slug；若为新建成员，请尽量生成姓名拼音 slug。
-不要在 bio 中编造未出现的奖项或项目。不要输出 avatar_url 和 project_slugs。"""
+正文 body 可覆盖方向与职责、项目经历、协作贡献等小节。
+不要在 bio 或 body 中编造未出现的奖项或项目。不要输出 avatar_url 和 project_slugs。"""
     page_label = page_key or ""
     if page_key == "site":
         return """目标编辑界面：页面-站点信息（pages / site）
@@ -923,7 +925,7 @@ def _prompt_context(kind: str, context: Mapping[str, Any]) -> str:
     elif kind == "team":
         picked = _pick(
             context,
-            ("slug", "name", "role", "grade", "initials", "accent", "bio", "skills"),
+            ("slug", "name", "role", "grade", "initials", "accent", "bio", "body", "skills"),
         )
     else:
         picked = dict(context)
@@ -1263,6 +1265,7 @@ def _normalize_team(raw: Mapping[str, Any], context: Mapping[str, Any]) -> dict[
         "avatar_url": _media_url(context.get("avatar_url")),
         "accent": _accent(raw.get("accent"), context.get("accent")),
         "bio": _plain_text(raw.get("bio"), 3000) or _plain_text(context.get("bio"), 3000),
+        "body": _normalize_body(raw.get("body")) or _normalize_body(context.get("body")),
         "skills": (
             _text_list(raw.get("skills"), max_items=12, item_limit=40, split_string=True)
             if "skills" in raw

@@ -537,6 +537,10 @@ body.admin-modal-open {
   background: var(--memphis-yellow);
 }
 
+.admin-badge[data-tone='error'] {
+  background: var(--memphis-pink);
+}
+
 /* ---------- 表格 ---------- */
 .admin-table-wrap {
   width: 100%;
@@ -2635,7 +2639,7 @@ body.editor-image-dragging {
 /* ---------- 图库与页面背景 ---------- */
 .hero-studio-tabs {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 16px;
 }
@@ -2954,7 +2958,44 @@ body.editor-image-dragging {
   color: var(--muted);
   font-size: 12px;
   font-weight: 700;
-  white-space: nowrap;
+  white-space: normal;
+}
+
+.hero-studio-fit {
+  display: inline-flex;
+  flex: 0 0 auto;
+  overflow: hidden;
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.hero-studio-fit-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-right: 2px solid var(--line);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.hero-studio-fit-btn:last-child {
+  border-right: 0;
+}
+
+.hero-studio-fit-btn.is-active {
+  background: var(--memphis-teal);
+}
+
+.hero-studio-fit-btn:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 3px solid var(--memphis-pink);
+  outline-offset: -3px;
 }
 
 .hero-studio-zoom {
@@ -3458,11 +3499,108 @@ body.editor-image-dragging {
   line-height: 1.7;
 }
 
+.recruitment-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  gap: 14px;
+  margin: 18px 0;
+}
+
+.recruitment-detail-grid > div {
+  min-width: 0;
+  padding: 14px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.recruitment-detail-grid h3,
+.recruitment-status-editor h3,
+.recruitment-event-block h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+
+.recruitment-detail-grid p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.recruitment-detail-grid .admin-message-body {
+  margin: 0;
+}
+
+.recruitment-status-editor {
+  margin-top: 18px;
+  padding: 16px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.recruitment-status-editor .admin-editor-fields {
+  margin-top: 0;
+}
+
+.recruitment-status-editor .page-field textarea {
+  min-height: 92px;
+}
+
+.recruitment-status-editor .admin-actions {
+  margin-top: 12px;
+}
+
+.recruitment-event-block {
+  margin-top: 20px;
+}
+
+.recruitment-events {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recruitment-event {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.recruitment-event > .admin-badge {
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
+.recruitment-event strong {
+  display: block;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.recruitment-event small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 @media (max-width: 820px) {
   .admin-stat-grid,
   .admin-overview-grid,
   .admin-editor-fields,
-  .page-editor-grid {
+  .page-editor-grid,
+  .recruitment-detail-grid {
     grid-template-columns: 1fr;
   }
 
@@ -3577,6 +3715,228 @@ body.editor-image-dragging {
   }
 
   .work-plan-admin-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- 彩蛋页设置 ---------- */
+.easter-editor-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+
+.easter-upload-button {
+  position: relative;
+  cursor: pointer;
+}
+
+.easter-upload-button input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.easter-upload-button:focus-within {
+  outline: 3px solid var(--memphis-pink);
+  outline-offset: 2px;
+}
+
+.easter-photo-editor-list {
+  display: grid;
+  gap: 14px;
+}
+
+.easter-photo-editor-item {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 14px;
+  padding: 14px;
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.easter-photo-editor-preview {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 4 / 3;
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: 6px;
+}
+
+.easter-photo-editor-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.easter-photo-editor-preview span {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  padding: 2px 7px;
+  color: #111111;
+  background: var(--memphis-yellow);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.easter-photo-editor-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.easter-photo-editor-actions {
+  display: grid;
+  gap: 6px;
+}
+
+.easter-photo-editor-actions button {
+  min-width: 52px;
+  min-height: 34px;
+  padding: 4px 8px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.easter-photo-editor-actions button:hover {
+  background: var(--memphis-yellow);
+}
+
+.easter-photo-editor-actions button[data-easter-photo-action='remove']:hover {
+  background: var(--memphis-pink);
+}
+
+.easter-editor-empty {
+  margin: 0;
+  padding: 28px;
+  color: var(--muted);
+  text-align: center;
+  background: var(--paper-2);
+  border: 2px dashed var(--line);
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.easter-picker-section + .easter-picker-section {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 2px dashed var(--line);
+}
+
+.easter-picker-section h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+
+.easter-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.easter-picker-item {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 8px;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.easter-picker-item:hover:not(:disabled) {
+  background: var(--memphis-yellow);
+  box-shadow: var(--shadow-xs);
+}
+
+.easter-picker-item:disabled,
+.easter-picker-item.is-selected {
+  cursor: default;
+  background: var(--paper);
+  opacity: 0.64;
+}
+
+.easter-picker-item.is-selected {
+  border-color: var(--memphis-teal);
+  box-shadow: inset 0 0 0 2px var(--memphis-teal);
+}
+
+.easter-picker-item img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: 6px;
+}
+
+.easter-picker-name {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.easter-picker-item small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.easter-picker-empty {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 20px;
+  color: var(--muted);
+  background: var(--paper-2);
+  border: 2px dashed var(--line);
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .easter-photo-editor-item {
+    grid-template-columns: 96px minmax(0, 1fr);
+  }
+
+  .easter-photo-editor-actions {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .easter-photo-editor-fields {
     grid-template-columns: 1fr;
   }
 }

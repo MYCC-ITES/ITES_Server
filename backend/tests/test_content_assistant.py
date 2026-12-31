@@ -540,6 +540,40 @@ class ContentAssistantTestCase(unittest.TestCase):
         self.assertEqual(home["chips"], home_context["chips"])
         self.assertEqual(result["page_key"], "home")
 
+    def test_team_output_includes_normalized_body(self) -> None:
+        model_output = {
+            "content": {
+                "slug": "zhang-san",
+                "name": "张三",
+                "role": "嵌入式开发",
+                "grade": "2026 级",
+                "initials": "ZS",
+                "bio": "负责嵌入式项目开发。",
+                "body": [
+                    {
+                        "heading": "项目经历",
+                        "paragraphs": ["参与嵌入式竞赛项目。"],
+                        "bullets": ["负责传感器调试", "参与联调测试"],
+                    }
+                ],
+                "skills": ["嵌入式", "C"],
+            },
+            "notes": [],
+        }
+        result = preprocess_content(
+            kind="team",
+            context={"slug": "zhang-san", "name": "张三"},
+            uploads=[UploadedDocument("member.txt", "text/plain", "成员资料".encode())],
+            config=make_config(),
+            opener=lambda *_args, **_kwargs: completion_response(
+                json.dumps(model_output, ensure_ascii=False)
+            ),
+        )
+        team = result["result"]
+        self.assertEqual(team["body"][0]["heading"], "项目经历")
+        self.assertEqual(team["body"][0]["paragraphs"], ["参与嵌入式竞赛项目。"])
+        self.assertEqual(team["body"][0]["bullets"], ["负责传感器调试", "参与联调测试"])
+
     def test_model_output_accepts_reasoning_prefix_and_string_content(self) -> None:
         think_start = "<" + "think" + ">"
         think_end = "<" + "/" + "think" + ">"

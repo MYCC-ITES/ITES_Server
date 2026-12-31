@@ -136,6 +136,8 @@ def _seed_pages(conn: psycopg.Connection) -> None:
         },
         "about": content.ABOUT,
         "achievements": content.ACHIEVEMENTS,
+        "recruitment": content.RECRUITMENT,
+        "easter_egg": content.EASTER_EGG,
     }
     for key, data in pages.items():
         conn.execute(
@@ -246,13 +248,17 @@ def _seed_news(conn: psycopg.Connection) -> None:
 
 def _seed_team(conn: psycopg.Connection) -> None:
     for index, member in enumerate(content.TEAM):
+        bio = member.get("bio", "")
+        body = member.get("body") or (
+            [{"heading": "", "paragraphs": [bio], "bullets": []}] if bio else []
+        )
         row = conn.execute(
             """
             INSERT INTO team_members (
-                slug, name, role, grade, initials, accent, bio, skills,
+                slug, name, role, grade, initials, accent, bio, body, skills,
                 status, sort_order
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'published', %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'published', %s)
             ON CONFLICT (slug) WHERE deleted_at IS NULL DO NOTHING
             RETURNING id
             """,
@@ -263,7 +269,8 @@ def _seed_team(conn: psycopg.Connection) -> None:
                 member["grade"],
                 member["initials"],
                 member.get("accent", "pink"),
-                member.get("bio", ""),
+                bio,
+                _json(body),
                 _json(member.get("skills", [])),
                 index,
             ),
@@ -294,6 +301,9 @@ def seed_content(conn: psycopg.Connection) -> None:
         conn.execute(
             "INSERT INTO content_version (id, version) VALUES (1, 1) ON CONFLICT (id) DO NOTHING"
         )
+    from . import content_repo
+
+    content_repo.rebuild_search_index(conn)
 
 
 def bootstrap(app) -> list[str]:

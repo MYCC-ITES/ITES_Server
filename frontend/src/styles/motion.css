@@ -1,0 +1,491 @@
+/* ---------- Motion and page transitions ---------- */
+
+@view-transition {
+  navigation: auto;
+}
+
+.site-header {
+  view-transition-name: site-header;
+}
+
+::view-transition-group(site-header) {
+  z-index: 10;
+  animation-duration: var(--motion-base);
+  animation-timing-function: var(--ease-out);
+}
+
+::view-transition-old(site-header),
+::view-transition-new(site-header) {
+  animation: none;
+}
+
+::view-transition-old(site-header) {
+  opacity: 0;
+}
+
+::view-transition-new(site-header) {
+  opacity: 1;
+}
+
+::view-transition-old(root) {
+  animation: page-view-out 180ms var(--ease-out) both;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  animation: page-view-in 280ms var(--ease-out) both;
+  mix-blend-mode: normal;
+}
+
+/* 轻量顶部进度条：正常页面导航时立即给出反馈。 */
+.page-transition-bar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 1000;
+  display: flex;
+  height: 6px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.page-transition-bar.is-active {
+  opacity: 1;
+}
+
+.page-transition-bar span {
+  flex: 1;
+  transform: scaleX(0);
+  transform-origin: left center;
+  animation: page-transition-stripe 900ms var(--ease-soft) infinite;
+  animation-play-state: paused;
+}
+
+.page-transition-bar span:nth-child(1) {
+  background: var(--memphis-pink);
+}
+
+.page-transition-bar span:nth-child(2) {
+  background: var(--memphis-yellow);
+  animation-delay: 90ms;
+}
+
+.page-transition-bar span:nth-child(3) {
+  background: var(--memphis-teal);
+  animation-delay: 180ms;
+}
+
+.page-transition-bar.is-active span {
+  animation-play-state: running;
+}
+
+/* 原生跨文档过渡页面不再重复播放首屏入场动画，避免二次淡入。 */
+.view-transition-active body:not(.admin-body) > main,
+.view-transition-active body:not(.admin-body) > .site-header,
+.view-transition-active body:not(.admin-body) :is(.hero-copy, .page-hero-grid > :first-child) > *,
+.view-transition-active body:not(.admin-body) .section-head,
+.view-transition-active body:not(.admin-body) .hero-media-backdrop {
+  animation: none !important;
+}
+
+html.hero-loading .hero-media-backdrop {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.hero-media-backdrop {
+  opacity: 1;
+  transition: opacity 320ms var(--ease-out);
+}
+
+/* 页面正文和首屏文案入场。 */
+body:not(.admin-body) > .site-header {
+  animation: site-header-enter 280ms var(--ease-out) backwards;
+}
+
+body:not(.admin-body) > main {
+  animation: page-main-enter var(--motion-slow) var(--ease-out) backwards;
+}
+
+body:not(.admin-body) :is(.hero-copy, .page-hero-grid > :first-child) > * {
+  animation: content-rise 340ms var(--ease-out) backwards;
+}
+
+body:not(.admin-body) :is(.hero-copy, .page-hero-grid > :first-child) > :nth-child(2) {
+  animation-delay: 45ms;
+}
+
+body:not(.admin-body) :is(.hero-copy, .page-hero-grid > :first-child) > :nth-child(3) {
+  animation-delay: 90ms;
+}
+
+body:not(.admin-body) :is(.hero-copy, .page-hero-grid > :first-child) > :nth-child(4) {
+  animation-delay: 130ms;
+}
+
+body:not(.admin-body) :is(.hero-copy, .page-hero-grid > :first-child) > :nth-child(5) {
+  animation-delay: 165ms;
+}
+
+body:not(.admin-body) .section-head {
+  animation: section-head-enter 300ms var(--ease-out) backwards;
+}
+
+body:not(.admin-body)
+  :is(
+    .features-grid,
+    .works-grid,
+    .news-list,
+    .team-grid,
+    .photo-grid,
+    .stats-grid,
+    .swatch-grid,
+    .token-grid,
+    .timeline,
+    .faq-list,
+    .work-gallery-grid,
+    .work-plan-list,
+    .contact-info,
+    .detail-aside
+  )
+  > :not(.skeleton-card):not([hidden]) {
+  animation: card-enter 320ms var(--ease-out) backwards;
+}
+
+body:not(.admin-body)
+  :is(
+    .features-grid,
+    .works-grid,
+    .news-list,
+    .team-grid,
+    .photo-grid,
+    .stats-grid,
+    .swatch-grid,
+    .token-grid,
+    .timeline,
+    .faq-list,
+    .work-gallery-grid,
+    .work-plan-list,
+    .contact-info,
+    .detail-aside
+  )
+  > :not(.skeleton-card):not([hidden]):nth-child(2) {
+  animation-delay: 45ms;
+}
+
+body:not(.admin-body)
+  :is(
+    .features-grid,
+    .works-grid,
+    .news-list,
+    .team-grid,
+    .photo-grid,
+    .stats-grid,
+    .swatch-grid,
+    .token-grid,
+    .timeline,
+    .faq-list,
+    .work-gallery-grid,
+    .work-plan-list,
+    .contact-info,
+    .detail-aside
+  )
+  > :not(.skeleton-card):not([hidden]):nth-child(3) {
+  animation-delay: 90ms;
+}
+
+body:not(.admin-body)
+  :is(
+    .features-grid,
+    .works-grid,
+    .news-list,
+    .team-grid,
+    .photo-grid,
+    .stats-grid,
+    .swatch-grid,
+    .token-grid,
+    .timeline,
+    .faq-list,
+    .work-gallery-grid,
+    .work-plan-list,
+    .contact-info,
+    .detail-aside
+  )
+  > :not(.skeleton-card):not([hidden]):nth-child(4) {
+  animation-delay: 135ms;
+}
+
+body:not(.admin-body)
+  :is(
+    .features-grid,
+    .works-grid,
+    .news-list,
+    .team-grid,
+    .photo-grid,
+    .stats-grid,
+    .swatch-grid,
+    .token-grid,
+    .timeline,
+    .faq-list,
+    .work-gallery-grid,
+    .work-plan-list,
+    .contact-info,
+    .detail-aside
+  )
+  > :not(.skeleton-card):not([hidden]):nth-child(5),
+body:not(.admin-body)
+  :is(
+    .features-grid,
+    .works-grid,
+    .news-list,
+    .team-grid,
+    .photo-grid,
+    .stats-grid,
+    .swatch-grid,
+    .token-grid,
+    .timeline,
+    .faq-list,
+    .work-gallery-grid,
+    .work-plan-list,
+    .contact-info,
+    .detail-aside
+  )
+  > :not(.skeleton-card):not([hidden]):nth-child(n + 6) {
+  animation-delay: 180ms;
+}
+
+/* 长页面滚动到下一屏时，section 再轻轻上移进入。 */
+.motion-reveal {
+  opacity: 0;
+  transform: translateY(14px);
+  transition:
+    opacity 360ms var(--ease-out),
+    transform 420ms var(--ease-out);
+}
+
+.motion-reveal.is-revealed {
+  opacity: 1;
+  transform: none;
+}
+
+/* 交互控件的连续反馈，保持短促且只使用合成友好属性。 */
+.btn {
+  transition:
+    transform var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
+}
+
+.card {
+  transition:
+    transform var(--motion-base) var(--ease-out),
+    box-shadow var(--motion-base) var(--ease-out),
+    border-color var(--motion-fast) ease;
+}
+
+.icon-btn,
+.site-nav > a:not(.btn),
+.faq-item,
+.info-card,
+.aside-card,
+.work-plan-card,
+.work-gallery-trigger {
+  transition:
+    transform var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease;
+}
+
+.site-nav > a:not(.btn):hover,
+.site-nav > a:not(.btn)[aria-current='page'] {
+  transform: translateY(-1px);
+}
+
+.menu-bars span {
+  transition:
+    transform var(--motion-fast) var(--ease-out),
+    opacity var(--motion-fast) ease;
+}
+
+.site-header[data-menu-open='true'] .menu-bars span:nth-child(1) {
+  transform: translateY(7px) rotate(45deg);
+}
+
+.site-header[data-menu-open='true'] .menu-bars span:nth-child(2) {
+  opacity: 0;
+}
+
+.site-header[data-menu-open='true'] .menu-bars span:nth-child(3) {
+  transform: translateY(-7px) rotate(-45deg);
+}
+
+@media (max-width: 960px) {
+  .site-nav {
+    display: flex;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-8px);
+    transition:
+      opacity var(--motion-fast) ease,
+      transform var(--motion-fast) var(--ease-out),
+      visibility 0s linear var(--motion-fast);
+  }
+
+  .site-header[data-menu-open='true'] .site-nav {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+    transition-delay: 0s;
+  }
+}
+
+.card-link svg {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.card:hover .card-link svg,
+.work-card:focus-visible .card-link svg,
+.news-card:focus-visible .card-link svg {
+  transform: translateX(4px);
+}
+
+.work-cover img,
+.photo-card img {
+  transition: transform 420ms var(--ease-soft);
+}
+
+.work-card:hover .work-cover img,
+.work-card:focus-visible .work-cover img,
+.photo-card:hover img {
+  transform: scale(1.035);
+}
+
+.photo-card {
+  transition:
+    transform var(--motion-base) var(--ease-out),
+    box-shadow var(--motion-base) var(--ease-out);
+}
+
+.photo-card:hover {
+  transform: translateY(-3px) rotate(-0.4deg);
+  box-shadow: var(--shadow-teal);
+}
+
+/* 管理台 SPA 路由切页。 */
+.admin-view-enter {
+  animation: admin-view-enter 220ms var(--ease-out) backwards;
+}
+
+.admin-center:not([hidden]) {
+  animation: admin-panel-enter 260ms var(--ease-out) backwards;
+}
+
+@keyframes page-view-out {
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes page-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes page-transition-stripe {
+  0% {
+    transform: scaleX(0);
+  }
+
+  55%,
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes site-header-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes page-main-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes content-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@keyframes section-head-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@keyframes card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+@keyframes admin-view-enter {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes admin-panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-transition-bar {
+    display: none;
+  }
+
+  .motion-reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+
+  .site-nav > a:not(.btn):hover,
+  .site-nav > a:not(.btn)[aria-current='page'],
+  .photo-card:hover,
+  .work-card:hover .work-cover img,
+  .work-card:focus-visible .work-cover img,
+  .photo-card:hover img,
+  .card:hover .card-link svg,
+  .work-card:focus-visible .card-link svg,
+  .news-card:focus-visible .card-link svg {
+    transform: none;
+  }
+
+  ::view-transition-old(*),
+  ::view-transition-new(*),
+  ::view-transition-group(*) {
+    animation: none !important;
+  }
+}

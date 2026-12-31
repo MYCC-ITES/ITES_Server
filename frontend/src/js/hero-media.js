@@ -1,8 +1,12 @@
-const HERO_PAGE_KEYS = new Set(['home', 'news', 'works', 'about', 'team']);
+const HERO_PAGE_KEYS = new Set(['home', 'news', 'works', 'about', 'team', 'search', 'join']);
 const STORAGE_KEY = 'ites.hero.settings.v1';
 const DEFAULT_SIZES = '100vw';
 export const DEFAULT_HERO_MASK_WIDTH = 68;
 export const DEFAULT_HERO_ZOOM = 116;
+export const DEFAULT_HERO_FIT = 'cover';
+export const HERO_ZOOM_MIN = 100;
+export const HERO_ZOOM_MAX = 220;
+const HERO_FIT_MODES = new Set(['cover', 'contain']);
 
 export function localImageUrl(value) {
   const url = typeof value === 'string' ? value.trim() : '';
@@ -50,7 +54,14 @@ export function normalizeZoom(value, fallback = DEFAULT_HERO_ZOOM) {
   if (!Number.isFinite(number)) {
     return fallback;
   }
-  return Math.min(220, Math.max(105, Math.round(number)));
+  return Math.min(HERO_ZOOM_MAX, Math.max(HERO_ZOOM_MIN, Math.round(number)));
+}
+
+export function normalizeHeroFit(value, fallback = DEFAULT_HERO_FIT) {
+  if (typeof value === 'string' && HERO_FIT_MODES.has(value)) {
+    return value;
+  }
+  return typeof fallback === 'string' && HERO_FIT_MODES.has(fallback) ? fallback : DEFAULT_HERO_FIT;
 }
 
 export function heroImageLayout({
@@ -61,15 +72,23 @@ export function heroImageLayout({
   positionX = 50,
   positionY = 45,
   zoom = DEFAULT_HERO_ZOOM,
+  fit = DEFAULT_HERO_FIT,
 }) {
   if (!containerWidth || !containerHeight || !imageWidth || !imageHeight) {
     return null;
   }
   const containerAspect = containerWidth / containerHeight;
   const imageAspect = imageWidth / imageHeight;
+  const fitMode = normalizeHeroFit(fit);
   let baseWidthPct = 100;
   let baseHeightPct = 100;
-  if (imageAspect >= containerAspect) {
+  if (fitMode === 'contain') {
+    if (imageAspect >= containerAspect) {
+      baseHeightPct = (containerAspect / imageAspect) * 100;
+    } else {
+      baseWidthPct = (imageAspect / containerAspect) * 100;
+    }
+  } else if (imageAspect >= containerAspect) {
     baseWidthPct = (imageAspect / containerAspect) * 100;
   } else {
     baseHeightPct = (containerAspect / imageAspect) * 100;
@@ -82,6 +101,7 @@ export function heroImageLayout({
     heightPct,
     leftPct: (normalizePosition(positionX, 50) / 100) * (100 - widthPct),
     topPct: (normalizePosition(positionY, 45) / 100) * (100 - heightPct),
+    fit: fitMode,
   };
 }
 
@@ -89,6 +109,7 @@ function setImageLayoutState(image, media) {
   image.dataset.positionX = String(media.positionX);
   image.dataset.positionY = String(media.positionY);
   image.dataset.zoom = String(media.zoom);
+  image.dataset.fitMode = normalizeHeroFit(media.fit);
   if (media.width > 0) {
     image.dataset.imageWidth = String(media.width);
   } else {
@@ -114,6 +135,7 @@ function applyImageLayout(image) {
     positionX: image.dataset.positionX,
     positionY: image.dataset.positionY,
     zoom: image.dataset.zoom,
+    fit: image.dataset.fitMode,
   });
   if (!layout) {
     return false;
@@ -159,6 +181,7 @@ function normalizeMedia(media) {
           positionY: 45,
           maskWidth: DEFAULT_HERO_MASK_WIDTH,
           zoom: DEFAULT_HERO_ZOOM,
+          fit: DEFAULT_HERO_FIT,
           width: 0,
           height: 0,
         }
@@ -181,6 +204,7 @@ function normalizeMedia(media) {
     positionY: normalizePosition(media.position_y ?? media.positionY, 45),
     maskWidth: normalizeMaskWidth(media.mask_width ?? media.maskWidth),
     zoom: normalizeZoom(media.zoom ?? media.scale),
+    fit: normalizeHeroFit(media.fit_mode ?? media.fitMode ?? media.fit),
     width: Number(media.width) || 0,
     height: Number(media.height) || 0,
   };
@@ -196,6 +220,10 @@ function normalizeHeroConfig(media, fallback = {}) {
       fallback.maskWidth ?? DEFAULT_HERO_MASK_WIDTH,
     ),
     zoom: normalizeZoom(source.zoom ?? source.scale, fallback.zoom ?? DEFAULT_HERO_ZOOM),
+    fit: normalizeHeroFit(
+      source.fit_mode ?? source.fitMode ?? source.fit,
+      fallback.fit ?? DEFAULT_HERO_FIT,
+    ),
   };
 }
 
@@ -320,13 +348,11 @@ export async function initPageHeroSettings() {
   }
   const section = document.querySelector('.hero, .page-hero');
   if (!section) {
+    document.documentElement.classList.remove('hero-loading');
     return;
   }
   const defaults = readInitialMedia(section);
   const cached = readCache();
-  if (cached && Object.hasOwn(cached, pageKey)) {
-    applySelectedHero(section, defaults, cached[pageKey]);
-  }
   const refreshHeroLayout = () => {
     const image = section.querySelector(':scope > .hero-media-backdrop .hero-media-image');
     if (image) {
@@ -348,11 +374,19 @@ export async function initPageHeroSettings() {
     });
     const payload = await response.json();
     if (!response.ok || !payload?.ok || !payload.data) {
+      if (cached && Object.hasOwn(cached, pageKey)) {
+        applySelectedHero(section, defaults, cached[pageKey]);
+      }
       return;
     }
     cacheHeroSettings(payload.data);
     applySelectedHero(section, defaults, payload.data[pageKey]);
   } catch {
-    // 保留首屏默认图或本地缓存，不因设置接口失败而闪烁。
+    // 接口失败时才回退本地缓存或首屏默认图。
+    if (cached && Object.hasOwn(cached, pageKey)) {
+      applySelectedHero(section, defaults, cached[pageKey]);
+    }
+  } finally {
+    document.documentElement.classList.remove('hero-loading');
   }
 }

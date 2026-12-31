@@ -31,7 +31,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from . import auth, content_assistant, db, media, ratelimit
+from . import auth, content_assistant, db, media, ratelimit, recruitment
 from . import content_repo as repo
 from .api import fail, ok
 from .richtext import clean_body
@@ -823,6 +823,26 @@ def admin_credential_revoke(credential_id: str):
 # ---------- contact messages ----------
 
 
+def _message_notification(row) -> dict | None:
+    status = row.get("notification_status")
+    if not status:
+        return None
+    return {
+        "status": status,
+        "attempts": int(row.get("notification_attempts") or 0),
+        "max_attempts": int(row.get("notification_max_attempts") or 0),
+        "last_error": row.get("notification_last_error") or "",
+        "next_attempt_at": (
+            row["notification_next_attempt_at"].isoformat()
+            if row.get("notification_next_attempt_at")
+            else None
+        ),
+        "sent_at": (
+            row["notification_sent_at"].isoformat() if row.get("notification_sent_at") else None
+        ),
+    }
+
+
 def _message_row(row, *, include_body: bool) -> dict:
     data = {
         "id": row["id"],
@@ -832,6 +852,7 @@ def _message_row(row, *, include_body: bool) -> dict:
         "created_at": row["created_at"].isoformat(),
         "read_at": row["read_at"].isoformat() if row["read_at"] else None,
         "archived_at": row["archived_at"].isoformat() if row["archived_at"] else None,
+        "notification": _message_notification(row),
     }
     if include_body:
         data["message"] = row["message"]
@@ -841,13 +862,13 @@ def _message_row(row, *, include_body: bool) -> dict:
 
 
 MESSAGE_FILTER_SQL = {
-    "inbox": "archived_at IS NULL",
-    "unread": "archived_at IS NULL AND read_at IS NULL",
-    "read": "archived_at IS NULL AND read_at IS NOT NULL",
-    "archived": "archived_at IS NOT NULL",
+    "inbox": "m.archived_at IS NULL",
+    "unread": "m.archived_at IS NULL AND m.read_at IS NULL",
+    "read": "m.archived_at IS NULL AND m.read_at IS NOT NULL",
+    "archived": "m.archived_at IS NOT NULL",
     "all": "TRUE",
     # 兼容旧查询参数 unread=1&archived=1：未读且包含已归档。
-    "unread_all": "read_at IS NULL",
+    "unread_all": "m.read_at IS NULL",
 }
 
 
@@ -875,7 +896,8 @@ def _message_where(status: str, query: str) -> tuple[sql.Composed, list[str]]:
             [
                 sql.SQL(" AND "),
                 sql.SQL(
-                    "(name ILIKE %s OR email ILIKE %s OR subject ILIKE %s OR message ILIKE %s)"
+                    "(m.name ILIKE %s OR m.email ILIKE %s OR m.subject ILIKE %s "
+                    "OR m.message ILIKE %s)"
                 ),
             ]
         )
@@ -908,7 +930,7 @@ def admin_messages():
     where_sql, filter_params = _message_where(status, query)
     count_query = sql.Composed(
         [
-            sql.SQL("SELECT count(*) AS n FROM messages WHERE "),
+            sql.SQL("SELECT count(*) AS n FROM messages m WHERE "),
             where_sql,
         ]
     )
@@ -924,15 +946,25 @@ def admin_messages():
         [
             sql.SQL(
                 """
-                SELECT id, name, email, subject, message, read_at, archived_at, created_at
-                FROM messages
+                SELECT
+                    m.id, m.name, m.email, m.subject, m.message,
+                    m.read_at, m.archived_at, m.created_at,
+                    notification.status AS notification_status,
+                    notification.attempts AS notification_attempts,
+                    notification.max_attempts AS notification_max_attempts,
+                    notification.last_error AS notification_last_error,
+                    notification.next_attempt_at AS notification_next_attempt_at,
+                    notification.sent_at AS notification_sent_at
+                FROM messages m
+                LEFT JOIN contact_notification_outbox notification
+                    ON notification.message_id = m.id
                 WHERE
                 """
             ),
             where_sql,
             sql.SQL(
                 """
-                ORDER BY id DESC
+                ORDER BY m.id DESC
                 LIMIT %s OFFSET %s
                 """
             ),
@@ -1022,21 +1054,32 @@ def admin_messages_bulk_update():
     return ok({"updated": len(updated_ids), "ids": updated_ids})
 
 
+def _message_detail_row(conn, message_id: int):
+    return conn.execute(
+        """
+        SELECT
+            m.id, m.name, m.email, m.subject, m.message,
+            m.read_at, m.archived_at, m.created_at,
+            notification.status AS notification_status,
+            notification.attempts AS notification_attempts,
+            notification.max_attempts AS notification_max_attempts,
+            notification.last_error AS notification_last_error,
+            notification.next_attempt_at AS notification_next_attempt_at,
+            notification.sent_at AS notification_sent_at
+        FROM messages m
+        LEFT JOIN contact_notification_outbox notification
+            ON notification.message_id = m.id
+        WHERE m.id = %s
+        """,
+        (message_id,),
+    ).fetchone()
+
+
 @admin_bp.get("/messages/<int:message_id>")
 @auth.session_required
 @auth.role_required("owner", "editor")
 def admin_message_detail(message_id: int):
-    row = (
-        db.get_db()
-        .execute(
-            """
-        SELECT id, name, email, subject, message, read_at, archived_at, created_at
-        FROM messages WHERE id = %s
-        """,
-            (message_id,),
-        )
-        .fetchone()
-    )
+    row = _message_detail_row(db.get_db(), message_id)
     if row is None:
         return fail("not_found", "留言不存在", 404)
     return ok(_message_row(row, include_body=True))
@@ -1067,7 +1110,7 @@ def admin_message_update(message_id: int):
                 ELSE archived_at
             END
         WHERE id = %s
-        RETURNING id, name, email, subject, message, read_at, archived_at, created_at
+        RETURNING id
         """,
         (
             read_change,
@@ -1079,6 +1122,7 @@ def admin_message_update(message_id: int):
     ).fetchone()
     if row is None:
         return fail("not_found", "留言不存在", 404)
+    detail = _message_detail_row(conn, message_id)
     auth.audit(
         conn,
         "contact.message_update",
@@ -1090,7 +1134,144 @@ def admin_message_update(message_id: int):
         ua=auth.user_agent() or None,
     )
     conn.commit()
-    return ok(_message_row(row, include_body=True))
+    return ok(_message_row(detail, include_body=True))
+
+
+@admin_bp.post("/messages/<int:message_id>/notification/retry")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_message_notification_retry(message_id: int):
+    notifier = current_app.extensions.get("ites_contact_notifier")
+    if notifier is None or not getattr(notifier, "enabled", False):
+        return fail("smtp_not_configured", "SMTP 留言通知尚未配置或已禁用", 503)
+    conn = db.get_db()
+    message = conn.execute("SELECT id FROM messages WHERE id = %s", (message_id,)).fetchone()
+    if message is None:
+        return fail("not_found", "留言不存在", 404)
+    current = conn.execute(
+        """
+        SELECT status
+        FROM contact_notification_outbox
+        WHERE message_id = %s
+        """,
+        (message_id,),
+    ).fetchone()
+    if current is not None and current["status"] in {"pending", "retry", "sending", "sent"}:
+        return fail("notification_not_retryable", "该留言邮件已发送或正在发送队列中", 409)
+    row = conn.execute(
+        """
+        INSERT INTO contact_notification_outbox (
+            message_id, status, attempts, max_attempts, next_attempt_at, last_error
+        )
+        VALUES (%s, 'pending', 0, %s, now(), '')
+        ON CONFLICT (message_id) DO UPDATE SET
+            status = 'pending',
+            attempts = 0,
+            max_attempts = EXCLUDED.max_attempts,
+            next_attempt_at = now(),
+            locked_at = NULL,
+            sent_at = NULL,
+            last_error = '',
+            updated_at = now()
+        RETURNING id, status, attempts, max_attempts, next_attempt_at, last_error, sent_at
+        """,
+        (message_id, int(getattr(notifier, "max_attempts", 6))),
+    ).fetchone()
+    auth.audit(
+        conn,
+        "contact.message_notification_retry",
+        actor_admin_id=uuid.UUID(g.admin["id"]),
+        entity="message",
+        entity_id=str(message_id),
+        detail={"status": "pending"},
+        ip=auth.client_ip() or None,
+        ua=auth.user_agent() or None,
+    )
+    conn.commit()
+    notifier.wake()
+    return ok(
+        {
+            "message_id": message_id,
+            "notification": {
+                "status": row["status"],
+                "attempts": int(row["attempts"]),
+                "max_attempts": int(row["max_attempts"]),
+                "last_error": row["last_error"] or "",
+                "next_attempt_at": (
+                    row["next_attempt_at"].isoformat() if row["next_attempt_at"] else None
+                ),
+                "sent_at": row["sent_at"].isoformat() if row["sent_at"] else None,
+            },
+        }
+    )
+
+
+# ---------- recruitment applications ----------
+
+
+@admin_bp.get("/recruitment/applications")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_recruitment_applications():
+    status = request.args.get("status", "").strip()
+    if status and status not in recruitment.APPLICATION_STATUSES:
+        return fail("validation_error", "报名状态无效", 400)
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+    except ValueError:
+        page = 1
+    try:
+        page_size = int(request.args.get("page_size", "20"))
+    except ValueError:
+        page_size = 20
+    return ok(
+        recruitment.admin_applications(
+            status=status,
+            query=request.args.get("q", ""),
+            page=page,
+            page_size=page_size,
+        )
+    )
+
+
+@admin_bp.get("/recruitment/applications/<int:application_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_recruitment_application(application_id: int):
+    item = recruitment.admin_application(application_id)
+    if item is None:
+        return fail("not_found", "报名记录不存在", 404)
+    return ok(item)
+
+
+@admin_bp.patch("/recruitment/applications/<int:application_id>")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_recruitment_application_update(application_id: int):
+    payload = _body()
+    status = str(payload.get("status", "")).strip()
+    if status not in recruitment.APPLICATION_STATUSES:
+        return fail("validation_error", "报名状态无效", 400)
+    raw_note = payload.get("note", "")
+    if not isinstance(raw_note, str):
+        return fail("validation_error", "进度说明必须是字符串", 400)
+    note = raw_note.strip()
+    if len(note) > 1000:
+        return fail("validation_error", "进度说明不能超过 1000 个字符", 400)
+    item = recruitment.update_application_status(
+        application_id,
+        status,
+        note,
+        uuid.UUID(g.admin["id"]),
+    )
+    if item is None:
+        return fail("not_found", "报名记录不存在", 404)
+    _content_audit(
+        "recruitment.application.update",
+        "recruitment_application",
+        str(application_id),
+    )
+    return ok(item)
 
 
 @admin_bp.get("/audit")
@@ -1133,12 +1314,19 @@ def create_preview_token():
     kind = str(payload.get("kind", "")).strip()
     if kind == "pages":
         key = str(payload.get("key", "")).strip()
-        if key not in PAGE_KEYS:
+        if key not in PAGE_KEYS and key != "easter_egg":
             return fail("not_found", "页面不存在", 404)
         item = repo.admin_page(key)
         if item is None:
             return fail("not_found", "页面不存在", 404)
-        path = {"site": "/", "home": "/", "about": "/about", "achievements": "/achievements"}[key]
+        path = {
+            "site": "/",
+            "home": "/",
+            "about": "/about",
+            "achievements": "/achievements",
+            "recruitment": "/join",
+            "easter_egg": "/easter-egg",
+        }[key]
         base = str(current_app.config.get("PUBLIC_BASE_URL", "")).strip().rstrip("/")
         if not base:
             return fail("preview_unavailable", "主站地址未配置，暂时无法生成预览链接", 503)
@@ -1187,7 +1375,7 @@ def create_preview_token():
 
 # ---------- content CRUD ----------
 
-PAGE_KEYS = {"site", "home", "about", "achievements"}
+PAGE_KEYS = {"site", "home", "about", "achievements", "recruitment"}
 CONTENT_STATUSES = {"draft", "published", "archived"}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -1319,6 +1507,7 @@ TEAM_PUBLISH_FIELDS = frozenset(
         "avatar_url",
         "accent",
         "bio",
+        "body",
         "skills",
         "project_slugs",
         "sort_order",
@@ -1479,6 +1668,7 @@ def _team_payload(payload: dict, *, forced_status: str | None = None) -> dict:
         "avatar_url": _image_url(payload, "avatar_url"),
         "accent": _text(payload, "accent", required=False, max_len=20) or "pink",
         "bio": _text(payload, "bio", required=False, max_len=3000),
+        "body": _body_blocks(payload),
         "skills": [
             str(item).strip()[:40] for item in _list(payload, "skills") if str(item).strip()
         ],
@@ -1571,7 +1761,207 @@ def _validate_page_data(key: str, data: dict) -> list[str]:
     elif key == "achievements":
         need_list("stats", dict)
         need_list("items", dict)
+    elif key == "recruitment":
+        for field in ("eyebrow", "title", "lead"):
+            need_string(field)
+        application = data.get("application")
+        if not isinstance(application, dict):
+            problems.append("application")
+        else:
+            for field in ("deadline", "note"):
+                if not isinstance(application.get(field), str):
+                    problems.append(f"application.{field}")
+            if not isinstance(application.get("open"), bool):
+                problems.append("application.open")
+        for field in ("process", "directions", "schedule", "faq"):
+            need_list(field, dict)
     return problems
+
+
+EASTER_EGG_PHOTO_LIMIT = 12
+_EASTER_BUILTIN_MEDIA_RE = re.compile(r"^/media/[A-Za-z0-9._-]+$")
+EASTER_EGG_TEXT_FIELDS = (
+    ("eyebrow", "彩蛋页眉题", 80, True),
+    ("title", "主标题", 80, True),
+    ("title_highlight", "高亮标题", 80, True),
+    ("lead", "首屏说明", 1200, True),
+    ("hero_primary_label", "照片墙按钮文案", 40, True),
+    ("shuffle_label", "随机排列按钮文案", 40, True),
+    ("stamp_top", "印章顶部文案", 80, True),
+    ("stamp_number", "印章数字", 16, True),
+    ("stamp_bottom", "印章底部文案", 80, True),
+    ("wall_eyebrow", "照片墙眉题", 80, True),
+    ("wall_title", "照片墙标题", 120, True),
+    ("wall_note", "照片墙说明", 240, False),
+    ("outro_eyebrow", "结尾眉题", 80, True),
+    ("outro_title", "结尾标题", 160, True),
+    ("outro_note", "结尾说明", 400, False),
+    ("outro_button", "回主页按钮文案", 60, True),
+)
+
+
+def _easter_egg_text(
+    payload: dict,
+    key: str,
+    label: str,
+    max_length: int,
+    *,
+    required: bool,
+) -> str:
+    raw = payload.get(key)
+    if not isinstance(raw, str):
+        raise auth.AuthError("validation_error", f"{label}必须是字符串", 400)
+    value = raw.strip()
+    if required and not value:
+        raise auth.AuthError("validation_error", f"请填写{label}", 400)
+    if len(value) > max_length:
+        raise auth.AuthError(
+            "validation_error",
+            f"{label}不能超过 {max_length} 个字符",
+            400,
+        )
+    return value
+
+
+def _easter_egg_dimension(value: Any, label: str) -> int:
+    if value in (None, ""):
+        return 0
+    if isinstance(value, bool):
+        raise auth.AuthError("validation_error", f"{label}格式不正确", 400)
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise auth.AuthError("validation_error", f"{label}格式不正确", 400) from exc
+    if not 0 <= number <= 20_000:
+        raise auth.AuthError("validation_error", f"{label}超出有效范围", 400)
+    return number
+
+
+def _normalize_easter_egg_data(conn, data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise auth.AuthError("validation_error", "data 必须是 JSON 对象", 400)
+    normalized: dict[str, Any] = {}
+    for key, label, max_length, required in EASTER_EGG_TEXT_FIELDS:
+        normalized[key] = _easter_egg_text(
+            data,
+            key,
+            label,
+            max_length,
+            required=required,
+        )
+
+    raw_photos = data.get("photos")
+    if not isinstance(raw_photos, list):
+        raise auth.AuthError("validation_error", "photos 必须是数组", 400)
+    if len(raw_photos) > EASTER_EGG_PHOTO_LIMIT:
+        raise auth.AuthError(
+            "validation_error",
+            f"彩蛋页最多保存 {EASTER_EGG_PHOTO_LIMIT} 张照片",
+            400,
+        )
+
+    photos: list[dict[str, Any]] = []
+    for index, item in enumerate(raw_photos, start=1):
+        if not isinstance(item, dict):
+            raise auth.AuthError("validation_error", f"第 {index} 张照片格式不正确", 400)
+        caption = _easter_egg_text(
+            item,
+            "caption",
+            f"第 {index} 张照片标题",
+            80,
+            required=True,
+        )
+        alt = _easter_egg_text(
+            item,
+            "alt",
+            f"第 {index} 张照片替代文本",
+            200,
+            required=False,
+        )
+        note = _easter_egg_text(
+            item,
+            "note",
+            f"第 {index} 张照片说明",
+            300,
+            required=False,
+        )
+        raw_media_id = item.get("media_id")
+        if raw_media_id in (None, ""):
+            url = _easter_egg_text(
+                item,
+                "url",
+                f"第 {index} 张照片地址",
+                500,
+                required=True,
+            )
+            if not _EASTER_BUILTIN_MEDIA_RE.fullmatch(url) or ".." in url:
+                raise auth.AuthError(
+                    "validation_error",
+                    f"第 {index} 张照片不是有效的站点内置图片",
+                    400,
+                )
+            photos.append(
+                {
+                    "media_id": None,
+                    "url": url,
+                    "srcset": "",
+                    "width": _easter_egg_dimension(
+                        item.get("width"),
+                        f"第 {index} 张照片宽度",
+                    ),
+                    "height": _easter_egg_dimension(
+                        item.get("height"),
+                        f"第 {index} 张照片高度",
+                    ),
+                    "alt": alt or caption,
+                    "caption": caption,
+                    "note": note,
+                }
+            )
+            continue
+
+        if isinstance(raw_media_id, bool):
+            raise auth.AuthError("validation_error", f"第 {index} 张照片 media_id 无效", 400)
+        try:
+            media_id = int(raw_media_id)
+        except (TypeError, ValueError) as exc:
+            raise auth.AuthError(
+                "validation_error",
+                f"第 {index} 张照片 media_id 无效",
+                400,
+            ) from exc
+        if media_id <= 0:
+            raise auth.AuthError("validation_error", f"第 {index} 张照片 media_id 无效", 400)
+        row = conn.execute(
+            """
+            SELECT id, filename, original_name, mime, bytes, width, height,
+                   sha256, source_mime, source_bytes, variants, kind
+            FROM media
+            WHERE id = %s AND kind = 'image'
+            """,
+            (media_id,),
+        ).fetchone()
+        if row is None:
+            raise auth.AuthError(
+                "validation_error",
+                f"第 {index} 张照片不存在或已从图库删除",
+                400,
+            )
+        payload = media.media_payload(row)
+        photos.append(
+            {
+                "media_id": media_id,
+                "url": payload["url"],
+                "srcset": payload["srcset"],
+                "width": int(payload["width"] or 0),
+                "height": int(payload["height"] or 0),
+                "alt": alt or payload["original_name"] or caption,
+                "caption": caption,
+                "note": note,
+            }
+        )
+    normalized["photos"] = photos
+    return normalized
 
 
 _SLUG_QUERIES = {
@@ -2461,6 +2851,66 @@ def admin_upload_work_plan():
 # ---------- gallery and page heroes ----------
 
 
+def _parse_hero_range(
+    payload: dict,
+    field: str,
+    label: str,
+    minimum: int,
+    maximum: int,
+) -> int | None:
+    raw = payload.get(field)
+    if raw in (None, ""):
+        return None
+    if isinstance(raw, bool):
+        raise auth.AuthError(
+            "validation_error",
+            f"{label}必须是 {minimum}-{maximum} 的整数",
+            400,
+        )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise auth.AuthError(
+            "validation_error",
+            f"{label}必须是 {minimum}-{maximum} 的整数",
+            400,
+        ) from exc
+    if not minimum <= value <= maximum:
+        raise auth.AuthError(
+            "validation_error",
+            f"{label}必须在 {minimum}-{maximum} 之间",
+            400,
+        )
+    return value
+
+
+def _parse_hero_layout(payload: dict) -> dict:
+    raw_fit_mode = payload.get("fit_mode")
+    if raw_fit_mode in (None, ""):
+        fit_mode = None
+    elif isinstance(raw_fit_mode, str) and raw_fit_mode in repo.HERO_FIT_MODES:
+        fit_mode = raw_fit_mode
+    else:
+        raise auth.AuthError(
+            "validation_error",
+            "背景适配方式必须是 cover 或 contain",
+            400,
+        )
+    return {
+        "position_x": _parse_hero_range(payload, "position_x", "水平位置", 0, 100),
+        "position_y": _parse_hero_range(payload, "position_y", "垂直位置", 0, 100),
+        "mask_width": _parse_hero_range(payload, "mask_width", "渐变范围", 25, 95),
+        "zoom": _parse_hero_range(
+            payload,
+            "zoom",
+            "图片缩放",
+            repo.HERO_ZOOM_MIN,
+            repo.HERO_ZOOM_MAX,
+        ),
+        "fit_mode": fit_mode,
+    }
+
+
 @admin_bp.get("/gallery")
 @auth.session_required
 @auth.role_required("owner", "editor")
@@ -2542,32 +2992,7 @@ def admin_hero_update(page_key: str):
 
     try:
         payload = _body()
-
-        def parse_range(field: str, label: str, minimum: int, maximum: int) -> int | None:
-            raw = payload.get(field)
-            if raw in (None, ""):
-                return None
-            if isinstance(raw, bool):
-                raise auth.AuthError(
-                    "validation_error",
-                    f"{label}必须是 {minimum}-{maximum} 的整数",
-                    400,
-                )
-            try:
-                value = int(raw)
-            except (TypeError, ValueError) as exc:
-                raise auth.AuthError(
-                    "validation_error",
-                    f"{label}必须是 {minimum}-{maximum} 的整数",
-                    400,
-                ) from exc
-            if not minimum <= value <= maximum:
-                raise auth.AuthError(
-                    "validation_error",
-                    f"{label}必须在 {minimum}-{maximum} 之间",
-                    400,
-                )
-            return value
+        requested_layout = _parse_hero_layout(payload)
 
         raw_media_id = payload.get("media_id")
         conn = db.get_db()
@@ -2583,19 +3008,21 @@ def admin_hero_update(page_key: str):
             if media_id <= 0:
                 raise auth.AuthError("validation_error", "media_id 必须是正整数", 400)
 
-        requested_x = parse_range("position_x", "水平位置", 0, 100)
-        requested_y = parse_range("position_y", "垂直位置", 0, 100)
-        requested_mask = parse_range("mask_width", "渐变范围", 25, 95)
-        requested_zoom = parse_range("zoom", "图片缩放", 105, 220)
+        requested_x = requested_layout["position_x"]
+        requested_y = requested_layout["position_y"]
+        requested_mask = requested_layout["mask_width"]
+        requested_zoom = requested_layout["zoom"]
+        requested_fit_mode = requested_layout["fit_mode"]
 
         existing = conn.execute(
             """
-            SELECT media_id, position_x, position_y, mask_width, zoom
+            SELECT media_id, position_x, position_y, mask_width, zoom, fit_mode
             FROM page_heroes
             WHERE page_key = %s
             """,
             (page_key,),
         ).fetchone()
+        page_defaults = repo.hero_default_config(page_key, conn)
         same_target = existing is not None and (
             (media_id is None and existing["media_id"] is None)
             or (
@@ -2623,36 +3050,43 @@ def admin_hero_update(page_key: str):
         position_x = (
             requested_x
             if requested_x is not None
-            else (int(existing["position_x"]) if same_target else 50)
+            else (int(existing["position_x"]) if same_target else page_defaults["position_x"])
         )
         position_y = (
             requested_y
             if requested_y is not None
-            else (int(existing["position_y"]) if same_target else 45)
+            else (int(existing["position_y"]) if same_target else page_defaults["position_y"])
         )
         mask_width = (
             requested_mask
             if requested_mask is not None
-            else (int(existing["mask_width"]) if same_target else repo.DEFAULT_HERO_MASK_WIDTH)
+            else (int(existing["mask_width"]) if same_target else page_defaults["mask_width"])
         )
         zoom = (
             requested_zoom
             if requested_zoom is not None
-            else (int(existing["zoom"]) if same_target else repo.DEFAULT_HERO_ZOOM)
+            else (int(existing["zoom"]) if same_target else page_defaults["zoom"])
+        )
+        fit_mode = (
+            requested_fit_mode
+            if requested_fit_mode is not None
+            else (existing["fit_mode"] if same_target else page_defaults["fit_mode"])
         )
 
         conn.execute(
             """
             INSERT INTO page_heroes (
-                page_key, media_id, position_x, position_y, mask_width, zoom, updated_by, updated_at
+                page_key, media_id, position_x, position_y, mask_width, zoom, fit_mode,
+                updated_by, updated_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, now())
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now())
             ON CONFLICT (page_key) DO UPDATE SET
                 media_id = EXCLUDED.media_id,
                 position_x = EXCLUDED.position_x,
                 position_y = EXCLUDED.position_y,
                 mask_width = EXCLUDED.mask_width,
                 zoom = EXCLUDED.zoom,
+                fit_mode = EXCLUDED.fit_mode,
                 updated_by = EXCLUDED.updated_by,
                 updated_at = now()
             """,
@@ -2663,6 +3097,7 @@ def admin_hero_update(page_key: str):
                 position_y,
                 mask_width,
                 zoom,
+                fit_mode,
                 uuid.UUID(g.admin["id"]),
             ),
         )
@@ -2673,6 +3108,7 @@ def admin_hero_update(page_key: str):
             selected["position_y"] = position_y
             selected["mask_width"] = mask_width
             selected["zoom"] = zoom
+            selected["fit_mode"] = fit_mode
 
         auth.audit(
             conn,
@@ -2686,6 +3122,7 @@ def admin_hero_update(page_key: str):
                 "position_y": position_y,
                 "mask_width": mask_width,
                 "zoom": zoom,
+                "fit_mode": fit_mode,
             },
             ip=auth.client_ip() or None,
             ua=auth.user_agent() or None,
@@ -2698,6 +3135,101 @@ def admin_hero_update(page_key: str):
         {
             "page_key": page_key,
             "hero": selected,
+            "heroes": repo.hero_payloads(),
+        }
+    )
+
+
+@admin_bp.put("/heroes/<page_key>/default")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_hero_default_update(page_key: str):
+    if page_key not in repo.HERO_PAGE_KEYS:
+        return fail("not_found", "页面背景槽位不存在", 404)
+
+    try:
+        requested = _parse_hero_layout(_body())
+        conn = db.get_db()
+        current = conn.execute(
+            """
+            SELECT position_x, position_y, mask_width, zoom, fit_mode
+            FROM page_heroes
+            WHERE page_key = %s
+            """,
+            (page_key,),
+        ).fetchone()
+        previous_default = repo.hero_default_config(page_key, conn)
+
+        def resolve(field: str):
+            if requested[field] is not None:
+                return requested[field]
+            if current is not None:
+                return current[field] if field == "fit_mode" else int(current[field])
+            return previous_default[field]
+
+        position_x = resolve("position_x")
+        position_y = resolve("position_y")
+        mask_width = resolve("mask_width")
+        zoom = resolve("zoom")
+        fit_mode = resolve("fit_mode")
+
+        conn.execute(
+            """
+            INSERT INTO page_hero_defaults (
+                page_key, position_x, position_y, mask_width, zoom, fit_mode,
+                updated_by, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, now())
+            ON CONFLICT (page_key) DO UPDATE SET
+                position_x = EXCLUDED.position_x,
+                position_y = EXCLUDED.position_y,
+                mask_width = EXCLUDED.mask_width,
+                zoom = EXCLUDED.zoom,
+                fit_mode = EXCLUDED.fit_mode,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = now()
+            """,
+            (
+                page_key,
+                position_x,
+                position_y,
+                mask_width,
+                zoom,
+                fit_mode,
+                uuid.UUID(g.admin["id"]),
+            ),
+        )
+        auth.audit(
+            conn,
+            "page_hero.set_default",
+            actor_admin_id=uuid.UUID(g.admin["id"]),
+            entity="page_hero",
+            entity_id=page_key,
+            detail={
+                "position_x": position_x,
+                "position_y": position_y,
+                "mask_width": mask_width,
+                "zoom": zoom,
+                "fit_mode": fit_mode,
+            },
+            ip=auth.client_ip() or None,
+            ua=auth.user_agent() or None,
+        )
+        conn.commit()
+    except Exception as exc:
+        db.get_db().rollback()
+        return _content_error(exc)
+    return ok(
+        {
+            "page_key": page_key,
+            "defaults": {
+                "position_x": position_x,
+                "position_y": position_y,
+                "mask_width": mask_width,
+                "zoom": zoom,
+                "fit_mode": fit_mode,
+                "is_custom": True,
+            },
             "heroes": repo.hero_payloads(),
         }
     )
@@ -2792,6 +3324,74 @@ def admin_team_delete(member_id: int):
             return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
         _content_audit("content.delete.team", "team_member", str(member_id))
         return ok({"deleted": member_id})
+    except Exception as exc:
+        return _content_error(exc)
+
+
+# --- easter egg ---
+
+
+@admin_bp.get("/easter-egg")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_easter_egg():
+    limit = int(current_app.config.get("GALLERY_LIMIT", 100))
+    data = repo.easter_egg_admin_payload(limit)
+    if data is None:
+        return fail("not_found", "彩蛋页不存在", 404)
+    return ok(data)
+
+
+@admin_bp.put("/easter-egg")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_easter_egg_update():
+    try:
+        payload = _body()
+        conn = db.get_db()
+        data = _normalize_easter_egg_data(conn, payload.get("data"))
+        action = str(payload.get("action", "draft")).strip()
+        actor = uuid.UUID(g.admin["id"])
+        if action == "publish":
+            item = repo.publish_page(
+                "easter_egg",
+                data,
+                _version(payload),
+                actor,
+            )
+            audit_action = "content.publish.page"
+        elif action == "draft":
+            item = repo.save_page_draft(
+                "easter_egg",
+                data,
+                _version(payload),
+                actor,
+            )
+            audit_action = "content.save_page_draft"
+        else:
+            return fail("validation_error", "action 只能是 draft 或 publish", 400)
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit(audit_action, "page", "easter_egg")
+        return ok(item)
+    except Exception as exc:
+        return _content_error(exc)
+
+
+@admin_bp.delete("/easter-egg/draft")
+@auth.session_required
+@auth.role_required("owner", "editor")
+def admin_easter_egg_discard_draft():
+    try:
+        item = repo.discard_page_draft(
+            "easter_egg",
+            _version(_body()),
+            uuid.UUID(g.admin["id"]),
+        )
+        if item is None:
+            return fail("version_conflict", "内容已被他人修改，请刷新后重试", 409)
+        _content_audit("content.discard_page_draft", "page", "easter_egg")
+        return ok(item)
     except Exception as exc:
         return _content_error(exc)
 

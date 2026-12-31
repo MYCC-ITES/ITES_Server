@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <!-- @include head -->
+    <meta
+      name="description"
+      content="统一搜索信息技术探索者社的作品、消息、成员和历史成绩，可按类型、标签、年份和分类筛选。"
+    />
+    <link rel="canonical" href="https://www.mycc-ites.top/search" />
+    <title>站内搜索 · 信息技术探索者社</title>
+    <script type="module" src="/src/js/pages/search.js"></script>
+  </head>
+  <body data-page="search">
+    <!-- @include header -->
+
+    <main id="main">
+      <section class="page-hero is-media-hero" aria-labelledby="search-title">
+        <div class="container page-hero-grid">
+          <div>
+            <p class="eyebrow">SEARCH ITES</p>
+            <h1 id="search-title">找作品、消息、成员与成绩</h1>
+            <p class="page-lead">
+              输入关键词，或按内容类型、技术标签、年份和分类筛选，快速定位社团的项目、动态、成员与竞赛成果。
+            </p>
+          </div>
+          <div class="page-hero-art">
+            <!-- @include page-art -->
+          </div>
+        </div>
+        <div class="hero-media-backdrop">
+          <img
+            class="hero-media-image"
+            src="/media/activity-2026-07-02.jpg"
+            alt="社团成员在实验室协作查阅资料与调试项目设备"
+            decoding="async"
+            fetchpriority="high"
+          />
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="search-results-title">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">FIND ANYTHING</p>
+              <h2 id="search-results-title" class="section-title">全站检索</h2>
+            </div>
+            <p class="section-note">使用 PostgreSQL 三元组索引匹配</p>
+          </div>
+
+          <form class="search-workbench" data-search-form role="search">
+            <div class="search-main-row">
+              <label class="search-field search-field-main">
+                <span>关键词</span>
+                <input
+                  type="search"
+                  name="q"
+                  maxlength="80"
+                  placeholder="例如：嵌入式、STM32、迎新、蓝桥杯"
+                  autocomplete="off"
+                />
+              </label>
+              <button class="btn btn-primary" type="submit">搜索</button>
+            </div>
+            <div class="search-filter-grid">
+              <label class="search-field">
+                <span>内容类型</span>
+                <select name="type">
+                  <option value="">全部内容</option>
+                </select>
+              </label>
+              <label class="search-field">
+                <span>标签</span>
+                <select name="tag">
+                  <option value="">全部标签</option>
+                </select>
+              </label>
+              <label class="search-field">
+                <span>年份</span>
+                <select name="year">
+                  <option value="">全部年份</option>
+                </select>
+              </label>
+              <label class="search-field">
+                <span>分类</span>
+                <select name="category">
+                  <option value="">全部分类</option>
+                </select>
+              </label>
+            </div>
+          </form>
+
+          <div class="search-summary">
+            <p class="admin-muted" data-search-summary>正在加载可搜索内容…</p>
+            <button class="btn btn-ghost btn-sm" type="button" data-search-reset>清除筛选</button>
+          </div>
+          <div class="search-results" data-search-results aria-live="polite"></div>
+          <nav class="search-pagination" data-search-pagination aria-label="搜索结果分页" hidden>
+            <button class="btn btn-ghost btn-sm" type="button" data-search-page="prev">上一页</button>
+            <span data-search-page-label></span>
+            <button class="btn btn-ghost btn-sm" type="button" data-search-page="next">下一页</button>
+          </nav>
+        </div>
+      </section>
+    </main>
+
+    <!-- @include footer -->
+  </body>
+</html>

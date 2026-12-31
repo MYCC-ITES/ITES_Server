@@ -12,6 +12,7 @@ import unittest
 import uuid
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, quote, urlsplit
 
 import cbor2
 from cryptography.hazmat.primitives import hashes
@@ -359,6 +360,7 @@ class AdminAuthTestCase(unittest.TestCase):
                     "avatar_url": "/media/club-logo.png",
                     "accent": "teal",
                     "bio": "验证发布缺字段会被拒绝。",
+                    "body": [],
                     "skills": ["测试"],
                     "project_slugs": [],
                     "status": "draft",
@@ -567,6 +569,13 @@ class AdminAuthTestCase(unittest.TestCase):
             "avatar_url": "",
             "accent": "teal",
             "bio": "用于验证成员草稿不会下架。",
+            "body": [
+                {
+                    "heading": "个人简介",
+                    "paragraphs": ["用于验证成员富文本正文草稿不会下架。"],
+                    "bullets": [],
+                }
+            ],
             "skills": ["测试"],
             "project_slugs": [],
             "status": "published",
@@ -605,6 +614,10 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(public_member.status_code, 200, public_member.get_json())
             self.assertEqual(public_news.get_json()["data"]["title"], "线上消息")
             self.assertEqual(public_member.get_json()["data"]["name"], "线上成员")
+            self.assertEqual(
+                public_member.get_json()["data"]["body"][0]["paragraphs"],
+                ["用于验证成员富文本正文草稿不会下架。"],
+            )
 
             news_published = self.client.put(
                 f"/api/admin/news/{news_id}",
@@ -694,6 +707,55 @@ class AdminAuthTestCase(unittest.TestCase):
         finally:
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = %s", (slug,))
+
+    def test_team_rich_body_is_sanitized_and_returned(self) -> None:
+        _authenticator, csrf = self._register()
+        slug = "test-http-team-rich"
+        payload = {
+            "slug": slug,
+            "name": "富文本成员",
+            "role": "嵌入式开发",
+            "grade": "2026 级",
+            "initials": "RW",
+            "avatar_url": "",
+            "accent": "teal",
+            "bio": "成员卡片摘要。",
+            "body": [
+                {
+                    "heading": "个人简介",
+                    "html": (
+                        '<p onclick="alert(1)">负责嵌入式开发<script>alert(1)</script>'
+                        '<span style="color:red;position:fixed">重点成员</span></p>'
+                    ),
+                }
+            ],
+            "skills": ["嵌入式"],
+            "project_slugs": [],
+            "status": "published",
+            "sort_order": 99,
+        }
+        try:
+            created = self.client.post(
+                "/api/admin/team",
+                json=payload,
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(created.status_code, 201, created.get_json())
+            body_html = created.get_json()["data"]["body"][0]["html"]
+            self.assertIn("color:red", body_html)
+            self.assertNotIn("script", body_html)
+            self.assertNotIn("onclick", body_html)
+            self.assertNotIn("position", body_html)
+
+            detail = self.client.get(f"/api/team/{slug}")
+            self.assertEqual(detail.status_code, 200, detail.get_json())
+            public_item = detail.get_json()["data"]
+            self.assertEqual(public_item["bio"], "成员卡片摘要。")
+            self.assertEqual(public_item["body"][0]["heading"], "个人简介")
+            self.assertIn("负责嵌入式开发", public_item["body"][0]["html"])
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM team_members WHERE slug = %s", (slug,))
 
     def test_page_preview_token_reads_draft(self) -> None:
         _authenticator, csrf = self._register()
@@ -1102,6 +1164,90 @@ class AdminAuthTestCase(unittest.TestCase):
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM messages WHERE id = %s", (message_id,))
 
+    def test_message_notification_status_and_manual_retry(self) -> None:
+        _authenticator, csrf = self._register()
+
+        class FakeNotifier:
+            enabled = True
+            max_attempts = 6
+
+            def __init__(self) -> None:
+                self.wakes = 0
+
+            def wake(self) -> None:
+                self.wakes += 1
+
+        notifier = FakeNotifier()
+        self.app.extensions["ites_contact_notifier"] = notifier
+        with self.pool.connection() as conn:
+            message = conn.execute(
+                """
+                INSERT INTO messages (name, email, subject, message)
+                VALUES ('通知测试', 'notify@example.com', '邮件通知', '用于验证通知状态。')
+                RETURNING id
+                """
+            ).fetchone()
+            message_id = int(message["id"])
+            conn.execute(
+                """
+                INSERT INTO contact_notification_outbox (
+                    message_id, status, attempts, max_attempts, last_error
+                )
+                VALUES (%s, 'failed', 6, 6, 'SMTPAuthenticationError: bad credentials')
+                """,
+                (message_id,),
+            )
+        try:
+            listing = self.client.get("/api/admin/messages", headers=self._headers())
+            self.assertEqual(listing.status_code, 200, listing.get_json())
+            item = next(
+                entry for entry in listing.get_json()["data"]["items"] if entry["id"] == message_id
+            )
+            self.assertEqual(item["notification"]["status"], "failed")
+            self.assertEqual(item["notification"]["attempts"], 6)
+
+            detail = self.client.get(
+                f"/api/admin/messages/{message_id}",
+                headers=self._headers(),
+            )
+            self.assertEqual(detail.status_code, 200, detail.get_json())
+            self.assertIn(
+                "bad credentials", detail.get_json()["data"]["notification"]["last_error"]
+            )
+
+            retried = self.client.post(
+                f"/api/admin/messages/{message_id}/notification/retry",
+                json={},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(retried.status_code, 200, retried.get_json())
+            self.assertEqual(retried.get_json()["data"]["notification"]["status"], "pending")
+            self.assertEqual(retried.get_json()["data"]["notification"]["attempts"], 0)
+            self.assertEqual(notifier.wakes, 1)
+
+            duplicate = self.client.post(
+                f"/api/admin/messages/{message_id}/notification/retry",
+                json={},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(duplicate.status_code, 409, duplicate.get_json())
+            self.assertEqual(
+                duplicate.get_json()["error"]["code"],
+                "notification_not_retryable",
+            )
+
+            notifier.enabled = False
+            disabled = self.client.post(
+                f"/api/admin/messages/{message_id}/notification/retry",
+                json={},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(disabled.status_code, 503, disabled.get_json())
+            self.assertEqual(disabled.get_json()["error"]["code"], "smtp_not_configured")
+        finally:
+            with self.pool.connection() as conn:
+                conn.execute("DELETE FROM messages WHERE id = %s", (message_id,))
+
     def test_message_search_filters_and_bulk_actions(self) -> None:
         _authenticator, csrf = self._register()
         with self.pool.connection() as conn:
@@ -1467,6 +1613,7 @@ class AdminAuthTestCase(unittest.TestCase):
         work_slug = "test-gallery-hero-detail"
         with self.pool.connection() as conn:
             conn.execute("DELETE FROM page_heroes")
+            conn.execute("DELETE FROM page_hero_defaults")
             conn.execute("DELETE FROM media")
         try:
             uploaded = []
@@ -1508,7 +1655,7 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(gallery_data["count"], 2)
             self.assertEqual(
                 set(gallery_data["heroes"]),
-                {"home", "news", "works", "about", "team"},
+                {"home", "news", "works", "about", "team", "search", "join"},
             )
 
             first, second = uploaded
@@ -1538,6 +1685,7 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(selected.get_json()["data"]["hero"]["position_y"], 45)
             self.assertEqual(selected.get_json()["data"]["hero"]["mask_width"], 68)
             self.assertEqual(selected.get_json()["data"]["hero"]["zoom"], 116)
+            self.assertEqual(selected.get_json()["data"]["hero"]["fit_mode"], "cover")
             public_heroes = self.client.get("/api/heroes").get_json()["data"]
             self.assertEqual(public_heroes["home"]["url"], first["url"])
             self.assertEqual(public_heroes["home"]["alt"], "项目主图")
@@ -1546,6 +1694,40 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(public_heroes["works"]["position_y"], 45)
             self.assertEqual(public_heroes["works"]["mask_width"], 68)
             self.assertEqual(public_heroes["works"]["zoom"], 116)
+            self.assertEqual(public_heroes["works"]["fit_mode"], "cover")
+
+            for page_key in ("search", "join"):
+                new_page_hero = self.client.put(
+                    f"/api/admin/heroes/{page_key}",
+                    json={"media_id": second["id"]},
+                    headers=self._headers(csrf),
+                )
+                self.assertEqual(new_page_hero.status_code, 200, new_page_hero.get_json())
+                self.assertEqual(new_page_hero.get_json()["data"]["hero"]["url"], second["url"])
+                new_page_default = self.client.put(
+                    f"/api/admin/heroes/{page_key}/default",
+                    json={
+                        "position_x": 64,
+                        "position_y": 36,
+                        "mask_width": 62,
+                        "zoom": 108,
+                        "fit_mode": "contain",
+                    },
+                    headers=self._headers(csrf),
+                )
+                self.assertEqual(
+                    new_page_default.status_code,
+                    200,
+                    new_page_default.get_json(),
+                )
+                self.assertTrue(new_page_default.get_json()["data"]["defaults"]["is_custom"])
+                cleared = self.client.put(
+                    f"/api/admin/heroes/{page_key}",
+                    json={"media_id": None},
+                    headers=self._headers(csrf),
+                )
+                self.assertEqual(cleared.status_code, 200, cleared.get_json())
+                self.assertIsNone(cleared.get_json()["data"]["hero"])
 
             positioned = self.client.put(
                 "/api/admin/heroes/home",
@@ -1563,11 +1745,32 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(positioned.get_json()["data"]["hero"]["position_y"], 22)
             self.assertEqual(positioned.get_json()["data"]["hero"]["mask_width"], 76)
             self.assertEqual(positioned.get_json()["data"]["hero"]["zoom"], 140)
+            self.assertEqual(positioned.get_json()["data"]["hero"]["fit_mode"], "cover")
             public_heroes = self.client.get("/api/heroes").get_json()["data"]
             self.assertEqual(public_heroes["home"]["position_x"], 78)
             self.assertEqual(public_heroes["home"]["position_y"], 22)
             self.assertEqual(public_heroes["home"]["mask_width"], 76)
             self.assertEqual(public_heroes["home"]["zoom"], 140)
+            self.assertEqual(public_heroes["home"]["fit_mode"], "cover")
+
+            fitted = self.client.put(
+                "/api/admin/heroes/home",
+                json={
+                    "media_id": first["id"],
+                    "position_x": 50,
+                    "position_y": 45,
+                    "mask_width": 68,
+                    "zoom": 100,
+                    "fit_mode": "contain",
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(fitted.status_code, 200, fitted.get_json())
+            self.assertEqual(fitted.get_json()["data"]["hero"]["zoom"], 100)
+            self.assertEqual(fitted.get_json()["data"]["hero"]["fit_mode"], "contain")
+            public_heroes = self.client.get("/api/heroes").get_json()["data"]
+            self.assertEqual(public_heroes["home"]["zoom"], 100)
+            self.assertEqual(public_heroes["home"]["fit_mode"], "contain")
 
             invalid_position = self.client.put(
                 "/api/admin/heroes/home",
@@ -1597,6 +1800,26 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(invalid_zoom.status_code, 400, invalid_zoom.get_json())
             self.assertEqual(
                 invalid_zoom.get_json()["error"]["code"],
+                "validation_error",
+            )
+            zoom_too_small = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": first["id"], "zoom": 99},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(zoom_too_small.status_code, 400, zoom_too_small.get_json())
+            self.assertEqual(
+                zoom_too_small.get_json()["error"]["code"],
+                "validation_error",
+            )
+            invalid_fit_mode = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": first["id"], "fit_mode": "stretch"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(invalid_fit_mode.status_code, 400, invalid_fit_mode.get_json())
+            self.assertEqual(
+                invalid_fit_mode.get_json()["error"]["code"],
                 "validation_error",
             )
 
@@ -1643,6 +1866,7 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(reset_config["position_y"], 45)
             self.assertEqual(reset_config["mask_width"], 68)
             self.assertEqual(reset_config["zoom"], 116)
+            self.assertEqual(reset_config["fit_mode"], "cover")
 
             default_saved = self.client.put(
                 "/api/admin/heroes/home",
@@ -1663,11 +1887,13 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(default_config["position_y"], 60)
             self.assertEqual(default_config["mask_width"], 54)
             self.assertEqual(default_config["zoom"], 150)
+            self.assertEqual(default_config["fit_mode"], "cover")
             public_heroes = self.client.get("/api/heroes").get_json()["data"]
             self.assertEqual(public_heroes["home"]["position_x"], 32)
             self.assertEqual(public_heroes["home"]["position_y"], 60)
             self.assertEqual(public_heroes["home"]["mask_width"], 54)
             self.assertEqual(public_heroes["home"]["zoom"], 150)
+            self.assertEqual(public_heroes["home"]["fit_mode"], "cover")
 
             default_kept = self.client.put(
                 "/api/admin/heroes/home",
@@ -1691,6 +1917,69 @@ class AdminAuthTestCase(unittest.TestCase):
             self.assertEqual(reselected.get_json()["data"]["hero"]["position_y"], 45)
             self.assertEqual(reselected.get_json()["data"]["hero"]["mask_width"], 68)
             self.assertEqual(reselected.get_json()["data"]["hero"]["zoom"], 116)
+            self.assertEqual(reselected.get_json()["data"]["hero"]["fit_mode"], "cover")
+
+            custom_default = self.client.put(
+                "/api/admin/heroes/home/default",
+                json={
+                    "position_x": 72,
+                    "position_y": 18,
+                    "mask_width": 58,
+                    "zoom": 100,
+                    "fit_mode": "contain",
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(custom_default.status_code, 200, custom_default.get_json())
+            self.assertEqual(
+                custom_default.get_json()["data"]["defaults"],
+                {
+                    "position_x": 72,
+                    "position_y": 18,
+                    "mask_width": 58,
+                    "zoom": 100,
+                    "fit_mode": "contain",
+                    "is_custom": True,
+                },
+            )
+            public_heroes = self.client.get("/api/heroes").get_json()["data"]
+            self.assertEqual(public_heroes["home"]["position_x"], 50)
+            self.assertEqual(public_heroes["home"]["defaults"]["position_x"], 72)
+            self.assertEqual(public_heroes["home"]["defaults"]["position_y"], 18)
+            self.assertEqual(public_heroes["home"]["defaults"]["mask_width"], 58)
+            self.assertEqual(public_heroes["home"]["defaults"]["zoom"], 100)
+            self.assertEqual(public_heroes["home"]["defaults"]["fit_mode"], "contain")
+            self.assertTrue(public_heroes["home"]["defaults"]["is_custom"])
+
+            invalid_default = self.client.put(
+                "/api/admin/heroes/home/default",
+                json={"fit_mode": "stretch"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(invalid_default.status_code, 400, invalid_default.get_json())
+            self.assertEqual(
+                invalid_default.get_json()["error"]["code"],
+                "validation_error",
+            )
+            missing_default = self.client.put(
+                "/api/admin/heroes/missing/default",
+                json={},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(missing_default.status_code, 404, missing_default.get_json())
+
+            default_selected = self.client.put(
+                "/api/admin/heroes/home",
+                json={"media_id": second["id"]},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(default_selected.status_code, 200, default_selected.get_json())
+            default_hero = default_selected.get_json()["data"]["hero"]
+            self.assertEqual(default_hero["position_x"], 72)
+            self.assertEqual(default_hero["position_y"], 18)
+            self.assertEqual(default_hero["mask_width"], 58)
+            self.assertEqual(default_hero["zoom"], 100)
+            self.assertEqual(default_hero["fit_mode"], "contain")
             self.client.put(
                 "/api/admin/heroes/home",
                 json={"media_id": None},
@@ -1728,9 +2017,139 @@ class AdminAuthTestCase(unittest.TestCase):
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = %s", (work_slug,))
                 conn.execute("DELETE FROM page_heroes")
+                conn.execute("DELETE FROM page_hero_defaults")
                 conn.execute("DELETE FROM media WHERE sha256 = ANY(%s)", (digests,))
             for result in locals().get("uploaded", []):
                 (Path(self.app.instance_path) / "uploads" / result["filename"]).unlink(
+                    missing_ok=True
+                )
+
+    def test_easter_egg_admin_draft_publish_preview_and_media_usage(self) -> None:
+        _authenticator, csrf = self._register()
+        original_response = self.client.get("/api/admin/easter-egg")
+        self.assertEqual(original_response.status_code, 200, original_response.get_json())
+        original_page = original_response.get_json()["data"]["page"]
+        original_data = copy.deepcopy(original_page["data"])
+        generic_pages = self.client.get("/api/admin/pages").get_json()["data"]
+        self.assertNotIn("easter_egg", {item["key"] for item in generic_pages})
+
+        raw = image_bytes("PNG", size=(480, 320), color=(111, 45, 201))
+        uploaded = None
+        try:
+            upload = self.client.post(
+                "/api/admin/uploads",
+                data={"file": (io.BytesIO(raw), "easter-secret.png")},
+                headers=self._headers(csrf),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(upload.status_code, 200, upload.get_json())
+            uploaded = upload.get_json()["data"]
+
+            updated = copy.deepcopy(original_data)
+            updated["eyebrow"] = "ADMIN EASTER TEST"
+            updated["title"] = "管理台彩蛋"
+            updated["photos"] = [
+                {
+                    "media_id": uploaded["id"],
+                    "url": uploaded["url"],
+                    "srcset": uploaded.get("srcset", ""),
+                    "width": uploaded.get("width"),
+                    "height": uploaded.get("height"),
+                    "alt": "管理台测试彩蛋照片",
+                    "caption": "来自图库的彩蛋照片",
+                    "note": "这张照片正在被彩蛋页引用。",
+                },
+                copy.deepcopy(original_data["photos"][0]),
+            ]
+
+            saved_draft = self.client.put(
+                "/api/admin/easter-egg",
+                json={
+                    "data": updated,
+                    "version": original_page["version"],
+                    "action": "draft",
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(saved_draft.status_code, 200, saved_draft.get_json())
+            draft_page = saved_draft.get_json()["data"]
+            self.assertTrue(draft_page["has_draft"])
+            self.assertEqual(draft_page["draft_data"]["title"], "管理台彩蛋")
+
+            public_before = self.client.get("/api/easter-egg").get_json()["data"]
+            self.assertEqual(public_before["title"], original_data["title"])
+
+            preview = self.client.post(
+                "/api/admin/preview-token",
+                json={"kind": "pages", "key": "easter_egg"},
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(preview.status_code, 200, preview.get_json())
+            preview_url = preview.get_json()["data"]["url"]
+            self.assertIn("/easter-egg?preview=", preview_url)
+            preview_token = parse_qs(urlsplit(preview_url).query)["preview"][0]
+            preview_data = self.client.get(f"/api/preview/{quote(preview_token, safe='')}")
+            self.assertEqual(preview_data.status_code, 200, preview_data.get_json())
+            preview_payload = preview_data.get_json()["data"]
+            self.assertEqual(preview_payload["key"], "easter_egg")
+            self.assertEqual(preview_payload["data"]["title"], "管理台彩蛋")
+            self.assertEqual(
+                preview_payload["data"]["photos"][0]["media_id"],
+                uploaded["id"],
+            )
+
+            published = self.client.put(
+                "/api/admin/easter-egg",
+                json={
+                    "data": updated,
+                    "version": draft_page["version"],
+                    "action": "publish",
+                },
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(published.status_code, 200, published.get_json())
+            self.assertFalse(published.get_json()["data"]["has_draft"])
+
+            public_after = self.client.get("/api/easter-egg").get_json()["data"]
+            self.assertEqual(public_after["title"], "管理台彩蛋")
+            self.assertEqual(public_after["photos"][0]["caption"], "来自图库的彩蛋照片")
+            self.assertEqual(public_after["photos"][0]["url"], uploaded["url"])
+
+            gallery = self.client.get("/api/admin/gallery").get_json()["data"]
+            gallery_item = next(item for item in gallery["items"] if item["id"] == uploaded["id"])
+            self.assertFalse(gallery_item["used_by_content"])
+            self.assertIn("easter_egg", gallery_item["used_pages"])
+            self.assertTrue(gallery_item["in_use"])
+
+            protected = self.client.delete(
+                f"/api/admin/gallery/{uploaded['id']}",
+                headers=self._headers(csrf),
+            )
+            self.assertEqual(protected.status_code, 409, protected.get_json())
+            self.assertEqual(protected.get_json()["error"]["code"], "media_in_use")
+        finally:
+            current_response = self.client.get("/api/admin/easter-egg")
+            if current_response.status_code == 200:
+                current_page = current_response.get_json()["data"]["page"]
+                restore = self.client.put(
+                    "/api/admin/easter-egg",
+                    json={
+                        "data": original_data,
+                        "version": current_page["version"],
+                        "action": "publish",
+                    },
+                    headers=self._headers(csrf),
+                )
+                self.assertEqual(restore.status_code, 200, restore.get_json())
+            if uploaded is not None:
+                deleted = self.client.delete(
+                    f"/api/admin/gallery/{uploaded['id']}",
+                    headers=self._headers(csrf),
+                )
+                if deleted.status_code != 200:
+                    with self.pool.connection() as conn:
+                        conn.execute("DELETE FROM media WHERE id = %s", (uploaded["id"],))
+                (Path(self.app.instance_path) / "uploads" / uploaded["filename"]).unlink(
                     missing_ok=True
                 )
 
@@ -1801,6 +2220,7 @@ class AdminAuthTestCase(unittest.TestCase):
             with self.pool.connection() as conn:
                 conn.execute("DELETE FROM works WHERE slug = ANY(%s)", ([work_slug, stale_slug],))
                 conn.execute("DELETE FROM page_heroes")
+                conn.execute("DELETE FROM page_hero_defaults")
                 conn.execute("DELETE FROM media WHERE sha256 = %s", (digest,))
             if uploaded is not None:
                 (Path(self.app.instance_path) / "uploads" / uploaded["filename"]).unlink(

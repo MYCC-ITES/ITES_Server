@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly ITES orphan media cleanup
+
+[Timer]
+OnCalendar=Sun *-*-* 04:20:00
+RandomizedDelaySec=20m
+Persistent=true
+Unit=ites-media-cleanup.service
+
+[Install]
+WantedBy=timers.target
