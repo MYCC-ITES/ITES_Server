@@ -1093,43 +1093,42 @@ def search_documents(
     page = max(1, int(page or 1))
     page_size = min(50, max(1, int(page_size or 20)))
 
-    clauses = ["TRUE"]
+    clauses = [sql.SQL("TRUE")]
     params: list[Any] = []
     if query:
-        clauses.append("search_text ILIKE %s ESCAPE '\\'")
+        clauses.append(sql.SQL("search_text ILIKE %s ESCAPE '\\'"))
         params.append(_like_pattern(query))
     if kind:
-        clauses.append("kind = %s")
+        clauses.append(sql.SQL("kind = %s"))
         params.append(kind)
     if tag:
-        clauses.append("tags @> ARRAY[%s::text]")
+        clauses.append(sql.SQL("tags @> ARRAY[%s::text]"))
         params.append(tag)
     if year:
-        clauses.append("year = %s")
+        clauses.append(sql.SQL("year = %s"))
         params.append(year)
     if category:
-        clauses.append("category = %s")
+        clauses.append(sql.SQL("category = %s"))
         params.append(category)
-    where_sql = " AND ".join(clauses)
+    where_sql = sql.SQL(" AND ").join(clauses)
+    count_query = sql.SQL("SELECT count(*) AS n FROM search_documents WHERE {}").format(where_sql)
 
-    total = int(
-        conn.execute(
-            f"SELECT count(*) AS n FROM search_documents WHERE {where_sql}",
-            params,
-        ).fetchone()["n"]
-    )
+    total = int(conn.execute(count_query, params).fetchone()["n"])
     pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
     score_params = [query, query] if query else ["", ""]
-    rows = conn.execute(
-        f"""
+    rows_query = sql.SQL(
+        """
         SELECT kind, ref_id, title, summary, subtitle, url, tags, year, category, updated_at,
                CASE WHEN %s <> '' THEN similarity(search_text, %s) ELSE 0 END AS score
         FROM search_documents
-        WHERE {where_sql}
+        WHERE {}
         ORDER BY score DESC, updated_at DESC, kind, ref_id
         LIMIT %s OFFSET %s
-        """,
+        """
+    ).format(where_sql)
+    rows = conn.execute(
+        rows_query,
         (*score_params, *params, page_size, (page - 1) * page_size),
     ).fetchall()
     kind_rows = conn.execute(

@@ -107,27 +107,45 @@ def _public_application(row) -> dict[str, Any]:
     }
 
 
-def _events(conn, application_id: int) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        """
-        SELECT e.id, e.status, e.note, e.created_at, a.handle AS actor
-        FROM recruitment_application_events e
-        LEFT JOIN admins a ON a.id = e.actor_admin_id
-        WHERE e.application_id = %s
-        ORDER BY e.created_at, e.id
-        """,
-        (application_id,),
-    ).fetchall()
-    return [
-        {
+def _events(
+    conn,
+    application_id: int,
+    *,
+    include_actor: bool = False,
+) -> list[dict[str, Any]]:
+    if include_actor:
+        rows = conn.execute(
+            """
+            SELECT e.id, e.status, e.note, e.created_at, a.handle AS actor
+            FROM recruitment_application_events e
+            LEFT JOIN admins a ON a.id = e.actor_admin_id
+            WHERE e.application_id = %s
+            ORDER BY e.created_at, e.id
+            """,
+            (application_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT id, status, note, created_at
+            FROM recruitment_application_events
+            WHERE application_id = %s
+            ORDER BY created_at, id
+            """,
+            (application_id,),
+        ).fetchall()
+    events: list[dict[str, Any]] = []
+    for row in rows:
+        event = {
             "id": int(row["id"]),
             "status": row["status"],
             "note": row["note"],
-            "actor": row["actor"],
             "created_at": _iso(row["created_at"]),
         }
-        for row in rows
-    ]
+        if include_actor:
+            event["actor"] = row["actor"]
+        events.append(event)
+    return events
 
 
 def query_application_progress(application_no: str, email: str) -> dict[str, Any] | None:
@@ -178,42 +196,39 @@ def admin_applications(
     page_size = min(100, max(1, int(page_size or 20)))
     query = str(query or "").strip()[:100]
     status = str(status or "").strip()
-    clauses = ["TRUE"]
+    clauses = [sql.SQL("TRUE")]
     params: list[Any] = []
     if status:
-        clauses.append("AND status = %s")
+        clauses.append(sql.SQL("status = %s"))
         params.append(status)
     if query:
         pattern = f"%{query}%"
-        clauses.extend(
-            [
-                "AND (",
-                "application_no ILIKE %s OR name ILIKE %s OR email ILIKE %s "
-                "OR student_id ILIKE %s OR major ILIKE %s OR direction ILIKE %s",
-                ")",
-            ]
+        clauses.append(
+            sql.SQL(
+                "(application_no ILIKE %s OR name ILIKE %s OR email ILIKE %s "
+                "OR student_id ILIKE %s OR major ILIKE %s OR direction ILIKE %s)"
+            )
         )
         params.extend([pattern] * 6)
-    where_sql = sql.SQL(" ".join(clauses))
-    total = int(
-        conn.execute(
-            sql.SQL("SELECT count(*) AS n FROM recruitment_applications WHERE ") + where_sql,
-            params,
-        ).fetchone()["n"]
+    where_sql = sql.SQL(" AND ").join(clauses)
+    count_query = sql.SQL("SELECT count(*) AS n FROM recruitment_applications WHERE {}").format(
+        where_sql
     )
+    total = int(conn.execute(count_query, params).fetchone()["n"])
     pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
+    rows_query = sql.SQL(
+        """
+        SELECT id, application_no, name, student_id, email, phone, grade, major,
+               direction, skills, motivation, status, status_note, created_at, updated_at
+        FROM recruitment_applications
+        WHERE {}
+        ORDER BY id DESC
+        LIMIT %s OFFSET %s
+        """
+    ).format(where_sql)
     rows = conn.execute(
-        sql.SQL(
-            """
-            SELECT id, application_no, name, student_id, email, phone, grade, major,
-                   direction, skills, motivation, status, status_note, created_at, updated_at
-            FROM recruitment_applications
-            WHERE
-            """
-        )
-        + where_sql
-        + sql.SQL(" ORDER BY id DESC LIMIT %s OFFSET %s"),
+        rows_query,
         (*params, page_size, (page - 1) * page_size),
     ).fetchall()
     status_rows = conn.execute(
@@ -248,7 +263,10 @@ def admin_application(application_id: int) -> dict[str, Any] | None:
     ).fetchone()
     if row is None:
         return None
-    return {**_admin_application_row(row), "events": _events(conn, application_id)}
+    return {
+        **_admin_application_row(row),
+        "events": _events(conn, application_id, include_actor=True),
+    }
 
 
 def update_application_status(

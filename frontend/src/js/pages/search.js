@@ -24,6 +24,7 @@ const state = {
   page: Math.max(1, Number(getQuery('page')) || 1),
   pages: 1,
 };
+let loadToken = 0;
 
 function fillSelect(name, options, allLabel) {
   const select = form?.elements.namedItem(name);
@@ -136,6 +137,7 @@ function applyFormValues() {
 }
 
 async function loadResults() {
+  const token = ++loadToken;
   setLoading();
   if (summaryEl) {
     summaryEl.textContent = '正在检索…';
@@ -150,6 +152,9 @@ async function loadResults() {
       page: state.page,
       page_size: 12,
     });
+    if (token !== loadToken) {
+      return;
+    }
     state.page = data.page;
     state.pages = data.pages;
     renderFacets(data.facets);
@@ -189,6 +194,9 @@ async function loadResults() {
       }
     }
   } catch (error) {
+    if (token !== loadToken) {
+      return;
+    }
     renderError(error);
   }
 }

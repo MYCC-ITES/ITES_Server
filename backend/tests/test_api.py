@@ -830,6 +830,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(result["name"], payload["name"])
         self.assertEqual(result["status"], "submitted")
         self.assertEqual(len(result["events"]), 1)
+        self.assertNotIn("actor", result["events"][0])
 
         wrong_email = self.client.post(
             "/api/recruitment/progress",
@@ -949,6 +950,8 @@ class ApiTestCase(unittest.TestCase):
                 [event["status"] for event in updated_data["events"]],
                 ["submitted", "reviewing"],
             )
+            self.assertIsNone(updated_data["events"][0]["actor"])
+            self.assertEqual(updated_data["events"][1]["actor"], handle)
 
             progress = self.client.post(
                 "/api/recruitment/progress",
@@ -960,6 +963,7 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(progress["status"], "reviewing")
             self.assertEqual(progress["status_note"], "材料已收齐，进入初审。")
             self.assertEqual(len(progress["events"]), 2)
+            self.assertTrue(all("actor" not in event for event in progress["events"]))
 
             page = self.client.get("/api/admin/pages/recruitment")
             self.assertEqual(page.status_code, 200, page.get_json())
