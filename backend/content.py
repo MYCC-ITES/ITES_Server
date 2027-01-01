@@ -713,6 +713,199 @@ NEWS: list[dict[str, Any]] = [
     },
 ]
 
+RECRUITMENT: dict[str, Any] = {
+    "eyebrow": "JOIN & GROW",
+    "title": "从零基础，到把想法做成作品",
+    "lead": (
+        "不设技术门槛，先看学习意愿与行动力。报名后完成基础培训、任务考核和组队实践，"
+        "逐步进入嵌入式、智能车、人工智能、物联网等竞赛与项目方向。"
+    ),
+    "application": {
+        "open": True,
+        "deadline": "秋季招新进行中 · 长期接受咨询",
+        "note": "填写后请保存报名编号；审核进度可使用报名编号和邮箱随时查询。",
+    },
+    "process": [
+        {
+            "step": "01",
+            "title": "提交报名表",
+            "description": "填写年级、专业、兴趣方向和基础情况，不需要提前准备作品。",
+        },
+        {
+            "step": "02",
+            "title": "加入招新群",
+            "description": "关注培训、实验室开放和考核通知，及时确认时间与地点。",
+        },
+        {
+            "step": "03",
+            "title": "完成基础培训",
+            "description": "参加工具使用、安全规范和基础技能训练，建立共同的知识底座。",
+        },
+        {
+            "step": "04",
+            "title": "任务考核与交流",
+            "description": "通过一个小任务展示学习过程和协作习惯，再选择适合的项目方向。",
+        },
+        {
+            "step": "05",
+            "title": "进入项目组",
+            "description": "加入老带新项目组，参与真实赛题、阶段汇报与作品沉淀。",
+        },
+    ],
+    "directions": [
+        {
+            "key": "embedded",
+            "title": "嵌入式与硬件",
+            "summary": "围绕单片机、电路设计和硬件调试，完成从原理图到可运行原型的全过程。",
+            "skills": "STM32 · 电路设计 · 焊接 · 传感器调试",
+            "accent": "pink",
+        },
+        {
+            "key": "smart-car",
+            "title": "智能汽车与控制",
+            "summary": "学习视觉识别、运动控制和整车联调，在赛道任务中理解算法与系统的配合。",
+            "skills": "控制算法 · 机器视觉 · 运动控制",
+            "accent": "teal",
+        },
+        {
+            "key": "ai",
+            "title": "人工智能与软件",
+            "summary": "从 Python、数据处理和 Web 工具出发，尝试边缘 AI、模型部署与交互应用。",
+            "skills": "Python · 边缘 AI · Web · 数据",
+            "accent": "yellow",
+        },
+        {
+            "key": "iot",
+            "title": "物联网与系统集成",
+            "summary": "把传感器、通信、结构与应用连接起来，完成能够稳定运行的完整系统。",
+            "skills": "物联网 · 通信 · 结构 · 系统联调",
+            "accent": "purple",
+        },
+    ],
+    "schedule": [
+        {
+            "date": "第 1 周",
+            "time": "周六 14:00",
+            "title": "社团介绍与安全规范",
+            "location": "305 实验室",
+            "note": "介绍培养路径、实验室规则与常用工具。",
+        },
+        {
+            "date": "第 2 周",
+            "time": "周六 14:00",
+            "title": "嵌入式基础与 C 语言实践",
+            "location": "305 实验室",
+            "note": "完成第一个最小系统与基础外设任务。",
+        },
+        {
+            "date": "第 3 周",
+            "time": "周六 14:00",
+            "title": "电路设计与焊接训练",
+            "location": "308 实验室",
+            "note": "学习安全焊接、元器件识别与基础测量。",
+        },
+        {
+            "date": "第 4 周",
+            "time": "周六 14:00",
+            "title": "Python 与智能应用入门",
+            "location": "309 实验室",
+            "note": "体验数据采集、简单模型与可视化。",
+        },
+        {
+            "date": "第 5 周",
+            "time": "周六 14:00",
+            "title": "项目方向体验与任务说明",
+            "location": "305 实验室",
+            "note": "按兴趣体验嵌入式、智能车、AI 与物联网任务。",
+        },
+        {
+            "date": "第 6 周",
+            "time": "周六 14:00",
+            "title": "阶段展示与项目组双选",
+            "location": "305 实验室",
+            "note": "展示学习成果，确定后续项目与老带新安排。",
+        },
+    ],
+    "faq": [
+        {
+            "question": "零基础可以报名吗？",
+            "answer": "可以。基础培训从工具使用和安全规范开始，更看重持续投入、沟通和动手意愿。",
+        },
+        {
+            "question": "哪些年级和专业可以参加？",
+            "answer": "以人工智能学院各专业为主，也欢迎对嵌入式、软件和硬件感兴趣的其他专业同学。",
+        },
+        {
+            "question": "培训时间会与课程冲突吗？",
+            "answer": "培训通常安排在周末或晚自习时段，具体安排会结合成员课表并在招新群内确认。",
+        },
+        {
+            "question": "需要自己准备电脑或开发板吗？",
+            "answer": "基础培训以实验室设备和社团公共器材为主，个人电脑可用于编写代码和整理文档。",
+        },
+        {
+            "question": "多久可以查询报名进度？",
+            "answer": "提交后即可使用报名编号和邮箱查询；每次审核状态更新都会写入进度记录。",
+        },
+    ],
+}
+
+EASTER_EGG: dict[str, Any] = {
+    "eyebrow": "SECRET FOUND · 05 / 05",
+    "title": "你发现了",
+    "title_highlight": "隐藏彩蛋",
+    "lead": (
+        "在右上角连续点五下的人，才看得到这间秘密照片室。"
+        "这里收藏着实验室的普通一天、活动散场后的笑声，"
+        "以及那些没有写进正式新闻的小小瞬间。"
+    ),
+    "hero_primary_label": "看看照片墙",
+    "shuffle_label": "重新排列记忆",
+    "stamp_top": "ITES · SECRET ARCHIVE",
+    "stamp_number": "05",
+    "stamp_bottom": "CLICKS TO OPEN",
+    "wall_eyebrow": "PRIVATE MEMORY WALL",
+    "wall_title": "秘密照片墙",
+    "wall_note": "点击任意照片查看大图与说明",
+    "outro_eyebrow": "KEEP THE SECRET",
+    "outro_title": "嘘，别把入口告诉太多人。",
+    "outro_note": "真正的彩蛋，只留给愿意多点几下的人。",
+    "outro_button": "带着秘密回到主页",
+    "photos": [
+        {
+            "media_id": None,
+            "url": "/media/activity-2026-07.jpg",
+            "srcset": "",
+            "width": 1280,
+            "height": 720,
+            "alt": "社团成员在实验室围坐调试智能车项目",
+            "caption": "实验室的普通下午",
+            "note": "桌面摊着工具和代码，一个问题被拆成了好几个小步骤。",
+        },
+        {
+            "media_id": None,
+            "url": "/media/welcome-2026-09.jpg",
+            "srcset": "",
+            "width": 1280,
+            "height": 960,
+            "alt": "2026 迎新会现场，社团成员在教室交流",
+            "caption": "迎新会散场之前",
+            "note": "第一次见面的人，很快就聊到了想做的项目和想学的技术。",
+        },
+        {
+            "media_id": None,
+            "url": "/media/activity-2026-07-02.jpg",
+            "srcset": "",
+            "width": 1280,
+            "height": 720,
+            "alt": "社团成员在实验室协作讨论项目方案",
+            "caption": "把想法做成作品",
+            "note": "正式分享里没有拍下来的讨论、返工和击掌，都留在这里。",
+        },
+    ],
+}
+
+
 TEAM: list[dict[str, Any]] = [
     {
         "slug": "yu-yiru",
@@ -923,7 +1116,7 @@ def team_detail(slug: str) -> dict[str, Any] | None:
         for project_slug in member.get("project_slugs", [])
         if (work := get_work(project_slug)) is not None
     ]
-    return {**member, "projects": projects}
+    return {**member, "body": member.get("body", []), "projects": projects}
 
 
 def site_payload() -> dict[str, Any]:

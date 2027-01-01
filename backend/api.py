@@ -6,7 +6,7 @@ import re
 
 from flask import Blueprint, current_app, jsonify, request
 
-from . import auth, ratelimit
+from . import auth, ratelimit, recruitment
 from . import content_repo as repo
 from .db import get_db
 
@@ -21,6 +21,12 @@ RATE_WINDOW_SECONDS = 60
 # 预览令牌同样匿名可访问，限制无效令牌的尝试次数。
 PREVIEW_RATE_LIMIT = 20
 PREVIEW_RATE_WINDOW_SECONDS = 60
+SEARCH_RATE_LIMIT = 120
+SEARCH_RATE_WINDOW_SECONDS = 60
+RECRUITMENT_APPLY_LIMIT = 5
+RECRUITMENT_APPLY_WINDOW_SECONDS = 600
+RECRUITMENT_QUERY_LIMIT = 20
+RECRUITMENT_QUERY_WINDOW_SECONDS = 60
 
 
 def _client_ip() -> str:
@@ -83,6 +89,37 @@ def site():
 @api_bp.get("/heroes")
 def heroes():
     return ok(repo.hero_payloads())
+
+
+@api_bp.get("/search")
+def search():
+    retry_after = ratelimit.consume(
+        f"search:{_client_ip()}", SEARCH_RATE_LIMIT, SEARCH_RATE_WINDOW_SECONDS
+    )
+    if retry_after:
+        return rate_limited_response(retry_after, "搜索过于频繁，请稍后再试")
+    kind = request.args.get("type", "").strip()
+    if kind and kind not in repo.SEARCH_KINDS:
+        return fail("validation_error", "搜索类型无效", 400)
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+    except ValueError:
+        page = 1
+    try:
+        page_size = int(request.args.get("page_size", "20"))
+    except ValueError:
+        page_size = 20
+    return ok(
+        repo.search_documents(
+            query=request.args.get("q", ""),
+            kind=kind,
+            tag=request.args.get("tag", ""),
+            year=request.args.get("year", ""),
+            category=request.args.get("category", ""),
+            page=page,
+            page_size=page_size,
+        )
+    )
 
 
 @api_bp.get("/preview/<token>")
@@ -167,6 +204,128 @@ def team_detail(slug: str):
     return ok(data)
 
 
+@api_bp.get("/recruitment")
+def recruitment_info():
+    return ok(recruitment.recruitment_payload())
+
+
+@api_bp.get("/easter-egg")
+def easter_egg_info():
+    return ok(repo.easter_egg_payload())
+
+
+@api_bp.post("/recruitment/applications")
+def recruitment_apply():
+    if not request.is_json:
+        return fail("invalid_content_type", "请使用 application/json 提交", 415)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return fail("invalid_json", "请求体必须是 JSON 对象", 400)
+    retry_after = ratelimit.consume(
+        f"recruitment-apply:{_client_ip()}",
+        RECRUITMENT_APPLY_LIMIT,
+        RECRUITMENT_APPLY_WINDOW_SECONDS,
+    )
+    if retry_after:
+        return rate_limited_response(retry_after, "报名提交过于频繁，请稍后再试")
+    if payload.get("website"):
+        return ok({"application_no": None, "status": "submitted"}, 201)
+
+    fields = {}
+    values = {}
+    limits = {
+        "name": (50, True, "姓名"),
+        "student_id": (30, False, "学号"),
+        "email": (254, True, "邮箱"),
+        "phone": (30, False, "手机号"),
+        "grade": (50, True, "年级"),
+        "major": (80, True, "专业"),
+        "direction": (80, True, "方向"),
+        "skills": (500, False, "技能基础"),
+        "motivation": (2000, True, "报名说明"),
+    }
+    for key, (max_len, required, label) in limits.items():
+        value, ok_value = _text_field(payload, key)
+        if not ok_value:
+            fields[key] = f"{label}格式不正确"
+            continue
+        if required and not value:
+            fields[key] = f"请填写{label}"
+        elif len(value) > max_len:
+            fields[key] = f"{label}不能超过 {max_len} 个字符"
+        values[key] = value
+    email = values.get("email", "")
+    if email and not EMAIL_RE.match(email):
+        fields["email"] = "请输入有效的邮箱地址"
+    if len(values.get("motivation", "")) < 10:
+        fields["motivation"] = "报名说明至少 10 个字符"
+
+    info = recruitment.recruitment_payload()
+    if not info["application"]["open"]:
+        return fail("applications_closed", "当前招新报名暂未开放", 409)
+    directions = info.get("directions") if isinstance(info.get("directions"), list) else []
+    allowed_directions = {
+        str(item.get("key") or item.get("title") or "").strip()
+        for item in directions
+        if isinstance(item, dict) and str(item.get("key") or item.get("title") or "").strip()
+    }
+    selected_direction = values.get("direction", "")
+    if not allowed_directions:
+        fields["direction"] = "当前未配置有效的培养方向"
+    elif selected_direction and selected_direction not in allowed_directions:
+        fields["direction"] = "请选择有效的培养方向"
+    if fields:
+        return fail("validation_error", "请检查报名表内容", 400, fields)
+
+    conn = get_db()
+    created = recruitment.create_application(
+        {
+            "name": values["name"],
+            "student_id": values.get("student_id", ""),
+            "email": values["email"],
+            "phone": values.get("phone", ""),
+            "grade": values["grade"],
+            "major": values["major"],
+            "direction": selected_direction,
+            "skills": values.get("skills", ""),
+            "motivation": values["motivation"],
+        }
+    )
+    conn.commit()
+    return ok(created, 201)
+
+
+@api_bp.post("/recruitment/progress")
+def recruitment_progress():
+    if not request.is_json:
+        return fail("invalid_content_type", "请使用 application/json 提交", 415)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return fail("invalid_json", "请求体必须是 JSON 对象", 400)
+    retry_after = ratelimit.consume(
+        f"recruitment-query:{_client_ip()}",
+        RECRUITMENT_QUERY_LIMIT,
+        RECRUITMENT_QUERY_WINDOW_SECONDS,
+    )
+    if retry_after:
+        return rate_limited_response(retry_after, "进度查询过于频繁，请稍后再试")
+    application_no, no_ok = _text_field(payload, "application_no")
+    email, email_ok = _text_field(payload, "email")
+    fields = {}
+    if not no_ok or not application_no:
+        fields["application_no"] = "请填写报名编号"
+    elif len(application_no) > 40:
+        fields["application_no"] = "报名编号格式不正确"
+    if not email_ok or not email or not EMAIL_RE.match(email):
+        fields["email"] = "请输入报名时使用的邮箱"
+    if fields:
+        return fail("validation_error", "请检查查询信息", 400, fields)
+    result = recruitment.query_application_progress(application_no, email)
+    if result is None:
+        return fail("not_found", "未找到匹配的报名记录，请检查报名编号与邮箱", 404)
+    return ok(result)
+
+
 @api_bp.post("/contact")
 def contact():
     if not request.is_json:
@@ -234,17 +393,25 @@ def contact():
         """,
         (name, email, subject, message),
     ).fetchone()
-    db.commit()
     notifier = current_app.extensions.get("ites_contact_notifier")
     if notifier is not None:
-        notifier.submit(
-            {
-                "id": row["id"],
-                "name": name,
-                "email": email,
-                "subject": subject,
-                "message": message,
-                "created_at": row["created_at"].isoformat(),
-            }
-        )
+        record = {
+            "id": row["id"],
+            "name": name,
+            "email": email,
+            "subject": subject,
+            "message": message,
+            "created_at": row["created_at"].isoformat(),
+        }
+        try:
+            with db.transaction():
+                notifier.enqueue(db, record)
+        except Exception:
+            current_app.logger.exception(
+                "failed to enqueue contact notification for message id=%s",
+                row["id"],
+            )
+    db.commit()
+    if notifier is not None:
+        notifier.wake()
     return ok({"id": row["id"]}, 201)

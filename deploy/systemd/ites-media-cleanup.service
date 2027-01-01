@@ -1,0 +1,11 @@
+[Unit]
+Description=ITES orphan media cleanup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@ITES_BIN@ cleanup-media --grace-hours 24 --delete
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6

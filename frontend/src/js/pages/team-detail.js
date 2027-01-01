@@ -1,8 +1,10 @@
 import { api } from '../api.js';
+import { enhanceCodeBlocks } from '../code-blocks.js';
 import {
   escapeHtml,
   getQuery,
   renderDetailError,
+  renderSections,
   setPageMeta,
   slugFromPath,
   workCard,
@@ -20,6 +22,10 @@ function render(member) {
   });
 
   const projects = member.projects || [];
+  const bodyHtml =
+    Array.isArray(member.body) && member.body.length
+      ? renderSections(member.body)
+      : `<p>${escapeHtml(member.bio)}</p>`;
   const avatar = member.avatar_url
     ? `<img class="avatar avatar-photo" src="${escapeHtml(member.avatar_url)}"${member.avatar_srcset ? ` srcset="${escapeHtml(member.avatar_srcset)}" sizes="128px"` : ''} alt="" aria-hidden="true" loading="lazy" data-avatar-fallback data-initials="${escapeHtml(member.initials)}" data-accent="${escapeHtml(member.accent)}" />`
     : `<div class="avatar avatar-${escapeHtml(member.accent)}" aria-hidden="true">${escapeHtml(member.initials)}</div>`;
@@ -51,7 +57,7 @@ function render(member) {
       <div class="container detail-layout">
         <article class="prose">
           <h2>关于 ${escapeHtml(member.name)}</h2>
-          <p>${escapeHtml(member.bio)}</p>
+          ${bodyHtml}
         </article>
         <aside class="detail-aside">
           <div class="aside-card">
@@ -80,6 +86,7 @@ function render(member) {
         : ''
     }
   `;
+  enhanceCodeBlocks(contentEl.querySelector('.prose'));
 }
 
 async function load() {

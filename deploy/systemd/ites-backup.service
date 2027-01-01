@@ -1,0 +1,11 @@
+[Unit]
+Description=ITES PostgreSQL and uploads backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@ITES_BIN@ backup
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6

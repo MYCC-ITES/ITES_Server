@@ -20,7 +20,14 @@ SESSION_COOKIE_DEFAULT = "admin_session"
 CEREMONY_TTL_SECONDS = 5 * 60
 PREVIEW_TOKEN_SALT = "ites-preview"
 PREVIEW_TOKEN_TTL_SECONDS = 10 * 60
-PAGE_PREVIEW_KEYS = {"site", "home", "about", "achievements"}
+PAGE_PREVIEW_KEYS = {
+    "site",
+    "home",
+    "about",
+    "achievements",
+    "recruitment",
+    "easter_egg",
+}
 
 
 class AuthError(Exception):

@@ -55,6 +55,29 @@ export const api = {
   newsItem: (slug) => request(`/news/${encodeURIComponent(slug)}`),
   team: () => request('/team'),
   teamMember: (slug) => request(`/team/${encodeURIComponent(slug)}`),
+  search: (filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+      const text = String(value ?? '').trim();
+      if (text) {
+        params.set(key, text);
+      }
+    });
+    const query = params.toString();
+    return request(`/search${query ? `?${query}` : ''}`);
+  },
+  recruitment: () => request('/recruitment'),
+  recruitmentApply: (payload) =>
+    request('/recruitment/applications', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  recruitmentProgress: (payload) =>
+    request('/recruitment/progress', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  easterEgg: () => request('/easter-egg'),
   preview: (token) => request(`/preview/${encodeURIComponent(token)}`),
   contact: (payload) => request('/contact', { method: 'POST', body: JSON.stringify(payload) }),
 };

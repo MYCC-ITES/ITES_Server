@@ -486,12 +486,10 @@ def content_referenced_media(conn) -> set[str]:
         WHERE deleted_at IS NULL
         UNION ALL
         SELECT
-            COALESCE(avatar_url, '') || COALESCE(draft_data::text, '')
+            COALESCE(avatar_url, '') || COALESCE(body::text, '') ||
+            COALESCE(draft_data::text, '')
         FROM team_members
         WHERE deleted_at IS NULL
-        UNION ALL
-        SELECT COALESCE(data::text, '') || COALESCE(draft_data::text, '')
-        FROM pages
         """
     ).fetchall()
     referenced: set[str] = set()
@@ -500,8 +498,27 @@ def content_referenced_media(conn) -> set[str]:
     return referenced
 
 
+def pages_referenced_media(conn) -> dict[str, set[str]]:
+    rows = conn.execute(
+        """
+        SELECT key, COALESCE(data::text, '') || COALESCE(draft_data::text, '') AS content
+        FROM pages
+        """
+    ).fetchall()
+    referenced: dict[str, set[str]] = {}
+    for row in rows:
+        names = set(_REFERENCE_RE.findall(row["content"] or ""))
+        if names:
+            referenced[str(row["key"])] = names
+    return referenced
+
+
+def page_referenced_media(conn) -> set[str]:
+    return set().union(*pages_referenced_media(conn).values())
+
+
 def referenced_media(conn) -> set[str]:
-    referenced = content_referenced_media(conn)
+    referenced = content_referenced_media(conn) | page_referenced_media(conn)
     rows = conn.execute(
         """
         SELECT m.filename

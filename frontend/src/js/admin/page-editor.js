@@ -220,6 +220,80 @@ export const PAGE_DEFS = {
       },
     ],
   },
+  recruitment: {
+    label: '招新与培养',
+    description: '招新页的页头、报名说明、加入流程、培养方向、培训日程和常见问题。',
+    viewPath: '/join',
+    sections: [
+      {
+        title: '页头',
+        fields: [
+          { label: '眉题', path: 'eyebrow', type: 'text', full: true },
+          { label: '标题', path: 'title', type: 'text', full: true },
+          { label: '导语', path: 'lead', type: 'textarea', full: true },
+        ],
+      },
+      {
+        title: '报名设置',
+        fields: [
+          { label: '开放报名', path: 'application.open', type: 'checkbox' },
+          { label: '报名时间说明', path: 'application.deadline', type: 'text' },
+          { label: '报名提示', path: 'application.note', type: 'textarea', full: true },
+        ],
+      },
+      {
+        title: '加入流程',
+        list: {
+          path: 'process',
+          itemLabel: '步骤',
+          fields: [
+            { key: 'step', label: '序号', type: 'text' },
+            { key: 'title', label: '步骤名称', type: 'text' },
+            { key: 'description', label: '说明', type: 'textarea', full: true },
+          ],
+        },
+      },
+      {
+        title: '培养方向',
+        list: {
+          path: 'directions',
+          itemLabel: '方向',
+          fields: [
+            { key: 'key', label: '标识', type: 'text' },
+            { key: 'title', label: '方向名称', type: 'text' },
+            { key: 'accent', label: '强调色', type: 'select', options: ACCENT_OPTIONS },
+            { key: 'summary', label: '方向说明', type: 'textarea', full: true },
+            { key: 'skills', label: '关键词（中点分隔）', type: 'text', full: true },
+          ],
+        },
+      },
+      {
+        title: '培训日程',
+        list: {
+          path: 'schedule',
+          itemLabel: '培训',
+          fields: [
+            { key: 'date', label: '日期 / 周次', type: 'text' },
+            { key: 'time', label: '时间', type: 'text' },
+            { key: 'title', label: '培训主题', type: 'text', full: true },
+            { key: 'location', label: '地点', type: 'text' },
+            { key: 'note', label: '补充说明', type: 'textarea', full: true },
+          ],
+        },
+      },
+      {
+        title: '常见问题',
+        list: {
+          path: 'faq',
+          itemLabel: '问题',
+          fields: [
+            { key: 'question', label: '问题', type: 'text', full: true },
+            { key: 'answer', label: '回答', type: 'textarea', full: true },
+          ],
+        },
+      },
+    ],
+  },
 };
 
 export function pageLabel(key) {

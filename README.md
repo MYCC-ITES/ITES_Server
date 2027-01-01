@@ -24,7 +24,7 @@
 
 它不是单一展示页，而是一套完整的轻量内容平台：
 
-- **访客侧**：响应式门户、作品图集、PDF 项目计划书、消息与团队成员档案。
+- **访客侧**：响应式门户、统一站内搜索、招新报名与进度查询、作品图集、PDF 项目计划书、消息与团队成员档案。
 - **管理侧**：Passkey-only 管理台、OCGA 内容预处理助手、独立草稿、预览链接、发布/下架、图库与页面主视觉配置。
 - **工程侧**：原生多页前端、Flask JSON API、PostgreSQL 迁移、媒体处理管线与生产运维 CLI。
 
@@ -50,6 +50,8 @@
 </p>
 
 门户采用**孟菲斯设计（Memphis Design）**视觉语言，将粗黑描边、硬偏移阴影、点阵纸背景、几何图形与高饱和色块融入校园工程社团气质，而不是套用通用企业模板。
+
+页面跳转使用跨文档 View Transitions，并在不支持的环境提供入场、卡片错峰、滚动显现与顶部导航进度反馈；所有动效均尊重系统的减弱动效设置。
 
 ### 设计系统
 
@@ -81,7 +83,9 @@
 | 优秀作品 | 标签筛选、列表、详情、相关作品、项目图集和多份计划书下载 |
 | 最新消息 | 分类筛选、日期视觉块、详情正文、相关消息 |
 | 团队成员 | 成员列表、头像/缩写色块、技能标签、参与项目与详情页 |
-| 联系我们 | 表单校验、蜜罐、PostgreSQL 共享限流、可选 SMTP 异步通知 |
+| 站内搜索 | 统一搜索作品、消息、成员与竞赛成绩，支持类型、标签、年份、分类筛选与分页 |
+| 招新与培养 | 加入流程、培养方向、培训日程、常见问题、在线报名表与报名进度查询 |
+| 联系我们 | 表单校验、蜜罐、PostgreSQL 共享限流、可选 SMTP 持久化 outbox 与自动重试通知 |
 | 品牌规范 | 按钮、表单、开关、徽标、字体、色彩与阴影展示 |
 
 ### 作品图集与项目文档
@@ -99,13 +103,14 @@
 - 输出主图与 480px / 1280px 响应式变体，按文件哈希去重。
 - 全局图库默认上限 **100 张图片**；PDF 文档不计入图片图库名额。
 - 支持批量上传、压缩、排序、重命名、引用锁定和孤儿媒体清理。
-- 页面背景工作台可调整首页、消息、作品、关于、成员页的焦点位置、渐变范围与缩放。
+- 页面背景工作台可调整首页、消息、作品、关于、成员、站内搜索与招新培养页的适配方式、焦点位置、渐变范围与缩放，并可将当前构图设为该页默认构图；恢复默认和后续更换图片都会复用该默认，未设置时更换图片自动完整适配整张图片。
 
 ### 管理台与发布流程
 
 - 仅支持 WebAuthn / Passkey，无密码、TOTP 或恢复码。
 - 一次性绑定邀请、管理员角色、会话管理与审计日志。
 - 作品、消息、团队成员与页面都采用独立工作草稿。
+- 作品、消息、团队成员共用同一套富文本正文编辑器，支持格式、图片、表格、代码块与目录导航。
 - 编辑作品、消息、团队成员或结构化页面时，可上传项目计划书、人员简介、公众号文章等资料，由内容预处理助手按当前编辑页字段生成可回填的草稿内容。
 - 预处理在后台任务中执行，管理台实时显示上传、文件解析、OCGA 生成、字段整理和回填进度，避免长请求在代理层超时后只留下模糊的网络错误。
 - 文件上传阶段显示已上传大小、实时速度和预计剩余时间；较大的 TXT / Markdown / HTML 会在浏览器中自动 gzip 压缩后再上传。
@@ -116,6 +121,10 @@
 - 保存草稿或生成预览不会修改线上版本；只有显式发布才更新公开内容。
 - 支持版本冲突检测、显式下架、工作草稿保留与 10 分钟只读预览 Token。
 - 富文本正文由服务端白名单清洗，列表、表格、代码块、Mermaid 图表与图片可安全渲染。
+- 联系留言邮件通知使用 PostgreSQL 持久化 outbox，支持多 worker 安全领取、指数退避重试、进程重启恢复，以及管理台状态查看与手动重试。
+- 统一搜索索引保存在 `search_documents`，通过 `pg_trgm` GIN 索引匹配；作品、消息、成员、成绩发布、更新、下架或删除后自动同步，无需手工重建。
+- 招新页面、报名设置、流程、方向、日程与 FAQ 可在管理台“页面 → 招新与培养”维护；管理员在“招新申请”中按状态筛选、查看详情并写入进度时间线，报名人凭报名编号与邮箱查询。
+- 隐藏彩蛋页可在管理台“彩蛋页”中编辑首屏、照片墙和结尾文案，并支持从图库选图、直接上传、排序、填写标题与说明；草稿、预览、发布及图库引用保护与其他页面一致。
 
 ## 系统架构
 
@@ -193,10 +202,11 @@ ITES_Server/
 │   ├── media.py             # 图片/PDF 处理、去重与孤儿清理
 │   ├── migrations/          # 编号 SQL 迁移
 │   ├── notifications.py     # SMTP 留言通知
+│   ├── recruitment.py       # 招新报名、进度查询与管理员审核
 │   └── tests/               # API、鉴权、内容仓储与媒体回归测试
 ├── frontend/
 │   ├── *.html               # 门户、详情页、品牌规范与管理台入口
-│   ├── public/              # 本地媒体、robots、sitemap、主题初始化
+│   ├── public/              # 本地媒体、robots、主题初始化
 │   └── src/
 │       ├── partials/        # 公共 head / header / footer
 │       ├── styles/          # tokens、base、components、pages、admin
@@ -334,6 +344,11 @@ sh scripts/test.sh
 | `OCGA_MODEL` | `deepseek-v4.1-flash` | 预处理模型，也可配置为 `deepseek-v4.1-flash-fast` |
 | `SMTP_HOST` / `SMTP_PORT` | 空 / `0` | 可选留言通知 SMTP |
 | `CONTACT_NOTIFY_TO` | 空 | 新留言通知收件人 |
+| `SMTP_MAX_ATTEMPTS` | `6` | 邮件通知最大尝试次数 |
+| `SMTP_RETRY_BASE_SECONDS` | `30` | 首次重试等待秒数，之后指数退避 |
+| `SMTP_RETRY_MAX_SECONDS` | `3600` | 单次重试等待上限 |
+| `SMTP_POLL_SECONDS` | `15` | 后台 outbox 轮询间隔 |
+| `SMTP_BATCH_SIZE` | `20` | 每轮最多处理的通知数量 |
 
 完整模板见 [`.env.example`](.env.example) 与 [`deploy/env/`](deploy/env/)。
 
@@ -348,6 +363,16 @@ sh scripts/test.sh
 - 文件内容会发送到所配置的 OCGA 中转站；生成说明会提示缺失信息与需人工核实项。
 - 生产环境请重新执行 `sudo ites nginx` 以同步 24MB 上传与 100 秒回源超时；由宝塔托管的 Python 项目还需确保 Gunicorn 启动参数包含 `--timeout 120`。
 
+### 启用留言邮件通知
+
+在服务端配置 `SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURITY`、`SMTP_USERNAME`、`SMTP_PASSWORD`、`SMTP_FROM` 与 `CONTACT_NOTIFY_TO`，然后执行 `sudo ites restart`。
+
+- 留言与待发通知在同一数据库事务中写入；进程重启不会丢失待发送任务。
+- 后台 worker 使用 `FOR UPDATE SKIP LOCKED` 领取任务，多 Gunicorn worker 不会重复发送。
+- 失败默认最多尝试 6 次，按 30 秒起指数退避，单次等待上限 1 小时。
+- 管理台留言列表和详情会显示未启用、待发送、重试中、已发送或发送失败状态，并支持手动重新发送。
+- 未配置 SMTP 时留言仍会正常保存，通知状态记录为“未启用”。
+
 ## 页面与 API
 
 ### 公开页面
@@ -360,6 +385,8 @@ sh scripts/test.sh
 | `/works`、`/works/<slug>` | 作品列表与作品详情 |
 | `/news`、`/news/<slug>` | 消息列表与消息详情 |
 | `/team`、`/team/<slug>` | 团队成员列表与成员详情 |
+| `/search` | 统一站内搜索 |
+| `/join` | 招新与培养专区、报名与进度查询 |
 | `/contact` | 联系我们 |
 | `/brand` | 品牌规范 |
 | 其他 | 自定义 404 页面 |
@@ -369,14 +396,18 @@ sh scripts/test.sh
 | 分组 | 主要接口 |
 |------|----------|
 | 健康与站点 | `GET /api/health`、`GET /api/site`、`GET /api/heroes` |
+| 统一搜索 | `GET /api/search?q=&type=&tag=&year=&category=&page=` |
+| 站点地图 | `GET /sitemap.xml`（按已发布内容动态生成） |
 | 门户内容 | `/api/home`、`/api/about`、`/api/achievements` |
 | 作品与消息 | `/api/works`、`/api/works/<slug>`、`/api/news`、`/api/news/<slug>` |
 | 团队 | `GET /api/team`、`GET /api/team/<slug>` |
+| 招新 | `GET /api/recruitment`、`POST /api/recruitment/applications`、`POST /api/recruitment/progress` |
 | 联系表单 | `POST /api/contact` |
 | 草稿预览 | `GET /api/preview/<token>` |
 | 文件下载 | `GET /api/work-files/<filename>` |
 | 管理台鉴权 | `/api/admin/webauthn/*`、`/api/admin/session` |
 | 内容管理 | `/api/admin/works`、`/api/admin/news`、`/api/admin/team`、`/api/admin/pages` |
+| 招新管理 | `GET/PATCH /api/admin/recruitment/applications`、`GET /api/admin/recruitment/applications/<id>` |
 | 内容预处理 | `POST /api/admin/content-assistant/preprocess`、`GET /api/admin/content-assistant/jobs/<job_id>` |
 | 媒体与文档 | `/api/admin/uploads`、`/api/admin/work-plan`、`/api/admin/gallery`、`/api/admin/heroes` |
 | 留言管理 | `/api/admin/messages` 与批量状态更新 |
@@ -407,18 +438,35 @@ sh scripts/test.sh
 - 本地与测试环境可设置 `AUTO_MIGRATE=1`；生产环境由健康检查和 `ites doctor` 校验迁移版本。
 - 上传文件位于 `ITES_INSTANCE_PATH/uploads`，数据库中只保存哈希文件名、尺寸、大小、变体与引用。
 - 相同 SHA-256 的图片或 PDF 自动复用已有记录，不重复占用存储或图库名额。
+- `0022_search_index_metadata.sql` 为统一搜索补充副标题、跳转地址、标签、年份、分类与筛选索引；`0023_recruitment.sql` 增加招新页面键、报名主表和进度事件表。
+- 搜索索引会随内容写入事务同步刷新；招新报名进度采用追加事件记录，便于管理员回看每次状态变更。
 
-常用维护命令：
+安装或查看自动维护定时器：
+
+```bash
+# 每日 03:15 备份数据库与上传目录
+# 每周日 04:20 清理超过 24 小时的无引用媒体
+# 每月 1 日 05:10 清理超过 365 天的已归档留言
+sudo ites timers
+
+# 只读查看定时器与下次执行时间
+sudo ites timers --status
+```
+
+也可以手动执行维护命令，清理命令默认仅预演：
 
 ```bash
 # 预演清理超过 24 小时且未被引用的媒体
 .venv/bin/flask --app backend cleanup-media --grace-hours 24
 
 # 实际删除
-.venv/bin/flask --app backend cleanup-media --grace-hours 24 --delete
+sudo ites cleanup-media --grace-hours 24 --delete
 
 # 预演清理过期归档留言
 .venv/bin/flask --app backend prune-messages --days 365
+
+# 实际删除
+sudo ites prune-messages --days 365 --delete
 ```
 
 ## 安全与质量
@@ -427,7 +475,7 @@ sh scripts/test.sh
 - **一次性邀请**：绑定链接 10 分钟有效且只能使用一次。
 - **服务端会话**：不透明 token，Cookie 使用 `HttpOnly`、`Secure`、`SameSite=Strict`。
 - **CSRF 与 Origin**：所有管理写请求校验 CSRF token 与允许的 Origin。
-- **共享限流**：联系表单、预览 Token、WebAuthn 与上传限流存放在 PostgreSQL，多 worker 共享。
+- **共享限流**：联系表单、搜索、招新提交与进度查询、预览 Token、WebAuthn 与上传限流存放在 PostgreSQL，多 worker 共享。
 - **内容清洗**：后端 Bleach 白名单与前端 DOMPurify 双重处理。
 - **预处理边界**：OCGA 密钥只保存在服务端环境变量；上传文档作为不可信资料发送，模型输出经 JSON 解析、字段白名单与内容清洗后才会回填，且不会自动保存或发布。
 - **上传防护**：校验文件头、解码能力、像素数、大小与 PDF 结束标记；移除图片 EXIF/GPS。
@@ -470,6 +518,12 @@ sudo ites update
 
 # 备份数据库与上传目录
 sudo ites backup
+
+# 安装每日备份、每周媒体清理、每月留言清理定时器
+sudo ites timers
+
+# 查看定时器状态
+sudo ites timers --status
 ```
 
 ### 常用命令
@@ -482,6 +536,9 @@ sudo ites backup
 | `sudo ites nginx --diff` | 只读比较 Nginx 模板差异 |
 | `sudo ites logs -f` | 跟随后端日志 |
 | `sudo ites backup` | 备份 PostgreSQL 与上传文件 |
+| `sudo ites cleanup-media --grace-hours 24 --delete` | 清理超过 24 小时的无引用媒体 |
+| `sudo ites prune-messages --days 365 --delete` | 清理超过 365 天的归档留言 |
+| `sudo ites timers` | 安装并启用备份、媒体清理、留言清理定时器 |
 | `sudo ites admin invite --handle <账号> --role owner` | 生成管理员绑定链接 |
 
 ### 生产检查清单
@@ -490,6 +547,7 @@ sudo ites backup
 - 设置强随机 `SECRET_KEY`、独立数据库密码与最小权限账号。
 - 配置 `WEBAUTHN_ORIGINS`、`ADMIN_BASE_URL` 与 `PUBLIC_BASE_URL`。
 - 设置 `GALLERY_LIMIT=100`，确认上传目录可写并纳入备份。
+- 运行 `sudo ites timers`，确认备份、媒体清理和归档留言清理定时器均已启用。
 - 开启 HSTS、WAF、缓存策略与 404 `no-store`。
 - 部署后执行 `sudo ites doctor`，确认迁移、管理台 vhost、端口与健康检查。
 
@@ -514,7 +572,7 @@ GitHub Actions 包含两条工作流：
 
 当前内容整理自社团公开资料与年度总结，仓库不包含原始 `docs/实验室资料`。`backend/content.py` 仅作为首次启动的种子数据，之后的内容维护全部通过管理台写入 PostgreSQL。
 
-新增作品、消息或成员后，应同步更新 [`frontend/public/sitemap.xml`](frontend/public/sitemap.xml) 并重新构建站点。站点邮箱目前为域名邮箱配置项，正式对外使用前请确认其是否启用。
+`/sitemap.xml` 由后端根据已发布的作品、消息、成员及基础页面实时生成，包含 `/search` 与 `/join`，新增、下架或删除内容后无需手工维护。统一搜索索引会在应用启动和内容变更时自动重建对应类型，无需额外定时任务。站点邮箱目前为域名邮箱配置项，正式对外使用前请确认其是否启用。
 
 ## 贡献指南
 

@@ -105,6 +105,10 @@
   margin-left: 8px;
 }
 
+.nav-mobile-link {
+  display: none !important;
+}
+
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -571,6 +575,14 @@
 }
 
 .form-status.is-error {
+  color: var(--error);
+}
+
+.form-status[data-tone='ok'] {
+  color: var(--success);
+}
+
+.form-status[data-tone='error'] {
   color: var(--error);
 }
 

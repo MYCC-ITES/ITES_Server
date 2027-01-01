@@ -1,0 +1,11 @@
+[Unit]
+Description=Monthly ITES archived message pruning
+
+[Timer]
+OnCalendar=*-*-01 05:10:00
+RandomizedDelaySec=30m
+Persistent=true
+Unit=ites-message-prune.service
+
+[Install]
+WantedBy=timers.target

@@ -79,6 +79,7 @@
 # ITES_LOG_FILE=/www/wwwlogs/python/backend/error.log
 # ITES_BACKUP_DIR=/var/backups/ites
 # ITES_BACKUP_KEEP=20
+# ITES_SYSTEMD_DIR=/etc/systemd/system
 
 # ---------- 前端构建 ----------
 # ITES_NVM_DIR=/home/qq341/.nvm

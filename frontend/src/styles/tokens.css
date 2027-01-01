@@ -57,6 +57,12 @@
   --pattern-size: 20px;
   --shape-rotation: 15deg;
 
+  --motion-fast: 140ms;
+  --motion-base: 240ms;
+  --motion-slow: 380ms;
+  --ease-out: cubic-bezier(0.2, 0.75, 0.25, 1);
+  --ease-soft: cubic-bezier(0.32, 0.72, 0, 1);
+
   --scrollbar-size: 18px;
   --scrollbar-pattern-size: 9px;
   --scrollbar-track: var(--paper-2);

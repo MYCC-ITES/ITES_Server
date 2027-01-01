@@ -32,6 +32,9 @@ PAGE_FILES = {
     "/team": "team.html",
     "/contact": "contact.html",
     "/brand": "brand.html",
+    "/search": "search.html",
+    "/join": "join.html",
+    "/easter-egg": "easter-egg.html",
 }
 
 DETAIL_ROUTES = [
@@ -128,7 +131,11 @@ def create_app(test_config: dict | None = None) -> Flask:
         SMTP_PASSWORD=os.environ.get("SMTP_PASSWORD", ""),
         SMTP_FROM=os.environ.get("SMTP_FROM", ""),
         SMTP_TIMEOUT=int(os.environ.get("SMTP_TIMEOUT", "10") or 10),
-        SMTP_MAX_PENDING=int(os.environ.get("SMTP_MAX_PENDING", "100") or 100),
+        SMTP_MAX_ATTEMPTS=int(os.environ.get("SMTP_MAX_ATTEMPTS", "6") or 6),
+        SMTP_RETRY_BASE_SECONDS=int(os.environ.get("SMTP_RETRY_BASE_SECONDS", "30") or 30),
+        SMTP_RETRY_MAX_SECONDS=int(os.environ.get("SMTP_RETRY_MAX_SECONDS", "3600") or 3600),
+        SMTP_POLL_SECONDS=int(os.environ.get("SMTP_POLL_SECONDS", "15") or 15),
+        SMTP_BATCH_SIZE=int(os.environ.get("SMTP_BATCH_SIZE", "20") or 20),
         CONTACT_NOTIFY_TO=os.environ.get("CONTACT_NOTIFY_TO", ""),
         GALLERY_LIMIT=gallery_limit,
         OCGA_API_BASE=assistant_config.api_base,
@@ -296,7 +303,31 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.get("/sitemap.xml")
     def sitemap():
-        return send_from_directory(str(DIST_DIR), "sitemap.xml")
+        base_url = str(app.config.get("PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
+        if not base_url:
+            base_url = str(content_repo.site_payload().get("base_url") or "").strip().rstrip("/")
+        if not base_url:
+            base_url = "https://www.mycc-ites.top"
+        lines = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ]
+        for entry in content_repo.sitemap_entries():
+            path = str(entry["path"] or "/")
+            location = f"{base_url}/" if path == "/" else f"{base_url}{path}"
+            lastmod = str(entry.get("lastmod") or "")
+            lastmod_xml = f"<lastmod>{html.escape(lastmod)}</lastmod>" if lastmod else ""
+            lines.append(
+                f"  <url><loc>{html.escape(location, quote=True)}</loc>{lastmod_xml}</url>"
+            )
+        lines.append("</urlset>")
+        response = app.response_class(
+            "\n".join(lines) + "\n",
+            status=200,
+            mimetype="application/xml",
+        )
+        response.headers["Cache-Control"] = "public, max-age=300"
+        return response
 
     @app.get("/<staticpath:filename>")
     def static_files(filename: str):
